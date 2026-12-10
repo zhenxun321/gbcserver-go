@@ -736,7 +736,27 @@ func parseStatusServers(value string) ([]httpapi.StatusServerConfig, error) {
 		if err := validateStatusName(name); err != nil {
 			return nil, err
 		}
-		host, portText, err := net.SplitHostPort(strings.TrimSpace(parts[1]))
+		endpoint := strings.TrimSpace(parts[1])
+		if strings.HasPrefix(strings.ToLower(endpoint), "srv://") {
+			rawSRV := strings.TrimSpace(endpoint[len("srv://"):])
+			host := rawSRV
+			port := 0
+			if parsedHost, parsedPort, splitErr := net.SplitHostPort(rawSRV); splitErr == nil {
+				host = parsedHost
+				parsed, convErr := strconv.Atoi(parsedPort)
+				if convErr != nil || parsed < 1 || parsed > 65535 {
+					return nil, fmt.Errorf("目标端口无效: %s", item)
+				}
+				port = parsed
+			}
+			normalizedHost, hostErr := normalizeStatusHost(host)
+			if hostErr != nil || net.ParseIP(strings.Trim(normalizedHost, "[]")) != nil {
+				return nil, fmt.Errorf("SRV 目标主机必须是有效域名: %s", item)
+			}
+			servers = append(servers, httpapi.StatusServerConfig{Name: name, Host: normalizedHost, DefaultPort: port, RecordType: httpapi.StatusRecordTypeSRV})
+			continue
+		}
+		host, portText, err := net.SplitHostPort(endpoint)
 		if err != nil || strings.TrimSpace(host) == "" {
 			return nil, fmt.Errorf("目标地址无效: %s", item)
 		}
@@ -744,7 +764,7 @@ func parseStatusServers(value string) ([]httpapi.StatusServerConfig, error) {
 		if err != nil || port < 1 || port > 65535 {
 			return nil, fmt.Errorf("目标端口无效: %s", item)
 		}
-		servers = append(servers, httpapi.StatusServerConfig{Name: name, Host: host, DefaultPort: port})
+		servers = append(servers, httpapi.StatusServerConfig{Name: name, Host: host, DefaultPort: port, RecordType: httpapi.StatusRecordTypeA})
 	}
 	return servers, nil
 }
@@ -890,12 +910,16 @@ func minInt(left, right int) int {
 	return right
 }
 
-// statusServerJSON 同时兼容 Go 管理页保存的 port 和旧 Node 配置的 defaultPort。
+// statusServerJSON 同时兼容 Go 管理页保存的 port、recordType 和旧 Node 配置的 defaultPort。
+// statusServerJSON accepts port and recordType from the Go admin UI and defaultPort from legacy Node configuration.
 type statusServerJSON struct {
 	Name        string          `json:"name"`
 	Host        string          `json:"host"`
 	Port        json.RawMessage `json:"port"`
 	DefaultPort json.RawMessage `json:"defaultPort"`
+	RecordType  string          `json:"recordType"`
+	Type        string          `json:"type"`
+	UseSRV      bool            `json:"useSRV"`
 }
 
 type statusAPIJSON struct {
@@ -932,6 +956,20 @@ func parseStatusServersJSON(value string) ([]httpapi.StatusServerConfig, bool, e
 		if hostErr != nil {
 			return nil, true, fmt.Errorf("状态目标 %s 主机无效: %w", name, hostErr)
 		}
+		rawType := strings.TrimSpace(entry.RecordType)
+		if rawType == "" {
+			rawType = strings.TrimSpace(entry.Type)
+		}
+		if rawType == "" && entry.UseSRV {
+			rawType = httpapi.StatusRecordTypeSRV
+		}
+		recordType, typeErr := httpapi.NormalizeStatusRecordType(rawType)
+		if typeErr != nil {
+			return nil, true, fmt.Errorf("状态目标 %s %w", name, typeErr)
+		}
+		if recordType == httpapi.StatusRecordTypeSRV && net.ParseIP(strings.Trim(host, "[]")) != nil {
+			return nil, true, fmt.Errorf("状态目标 %s 使用 SRV 记录时主机必须是域名，不能是 IP", name)
+		}
 		port, err := statusJSONPort(entry.Port)
 		if err != nil {
 			return nil, true, fmt.Errorf("状态目标 %s 端口无效: %w", name, err)
@@ -948,10 +986,14 @@ func parseStatusServersJSON(value string) ([]httpapi.StatusServerConfig, bool, e
 				port, _ = strconv.Atoi(parsedPort)
 			}
 		}
-		if port < 1 || port > 65535 {
+		if recordType == httpapi.StatusRecordTypeSRV {
+			if port != 0 && (port < 1 || port > 65535) {
+				return nil, true, fmt.Errorf("状态目标 %s 端口必须是 1-65535 或留空", name)
+			}
+		} else if port < 1 || port > 65535 {
 			return nil, true, fmt.Errorf("状态目标 %s 端口必须是 1-65535", name)
 		}
-		servers = append(servers, httpapi.StatusServerConfig{Name: name, Host: host, DefaultPort: port})
+		servers = append(servers, httpapi.StatusServerConfig{Name: name, Host: host, DefaultPort: port, RecordType: recordType})
 	}
 	return servers, true, nil
 }

@@ -1,42 +1,26 @@
-# Gbcserver-Go v1.0.3
+# Gbcserver-Go v1.0.4
 
-Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、管理页面和插件接口。
+Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
-Gbcserver-Go provides player login, daily check-ins, a shop, an administration panel, and plugin APIs for Minecraft Java servers.
+Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, an administration panel, and plugin APIs for Minecraft Java servers.
 
 ## 更新日志
 
-- [重构] 重建管理端、玩家端和登录页的页面外壳与响应式布局。
-- [修复] 限制宽屏内容宽度，修复插件接入页面错位、令牌表单对齐和状态页品牌图标裁切。
-- [修复] 登录页主题与语言按钮聚集在工具栏右侧，侧栏显示项目图标。
-- [新增] 用户列表无数据时显示空状态。
-- [新增] 管理员可手动创建并立即激活玩家账户。
-- [修复] 调整管理端商城留白、统计卡片、筛选控件和侧栏分隔线。
-- [修复] 修正兑换码过期日期格式，按配置时区有效至所选日期结束；恢复生成结果弹窗并收紧表格宽度。
-- [修复] 修复玩家内容外框和管理员双重验证布局，状态查询失败时停止绑定，并标记移除开机自启为危险操作。
-- [修复] 完整显示发布版服务器配置，恢复 SMTP、插件接口、目录证书和 Mojang 参数；保存管理员及 SMTP 新密码。
-- [新增] 管理员可输入自定义 TOTP 密钥；只有验证码校验成功后才启用。
-- [修复] 兑换码筛选区与表格跟随商城宽度对齐，修复宽屏缩放与筛选间距。
-- [移除] 站点文案自定义入口及其公开读取和保存接口；旧数据库配置保留但不再使用。
-- [更新] 状态页显示软件版本 v1.0.3。
-- [更新] 九个平台 ZIP 统一命名为 `gbcserver-<系统>-<架构>.zip`，压缩包内主程序统一为 `gbcserver`，并附带 Minecraft 插件及部署/API 文档。
+- [新增] 状态监控支持可选 Minecraft SRV 记录解析，并在解析失败时使用回退端口；SRV 线路不接受端口 webhook 更新。
+- [新增] SMTP 邮件支持可视化模板和自定义 HTML 模板，可预览并发送测试邮件，覆盖注册验证、密码重置和状态告警。
+- [新增] 管理端危险操作统一使用二次确认，并用语义颜色区分危险、警告和成功操作。
+- [更新] 管理端下拉菜单支持键盘操作；补齐 Material 3 动效与中英文动态翻译，并支持减少动态效果设置。
+- [修复] 修复兑换码状态列未居中及多处管理端布局问题；清理已弃用的 CSS 写法并改善 HTML 语义。
+- [更新] 状态页显示软件版本 v1.0.4；构建脚本同步网页资源，打包时检查每个 ZIP 是否包含程序、文档和插件文件。
 
 ## Changelog
 
-- [Refactored] Rebuilt the admin, player, and login page shells with responsive layouts.
-- [Fixed] Capped wide-screen content, corrected the misplaced plugin access page and token form alignment, and prevented status-page logo clipping.
-- [Fixed] Grouped login theme and language controls on the right and added the project icon to the sidebar.
-- [Added] Displayed an empty state when the user list has no entries.
-- [Added] Allowed administrators to create and immediately activate player accounts.
-- [Fixed] Adjusted admin shop spacing, summary cards, filters and sidebar dividers.
-- [Fixed] Accepted coupon expiry dates through the selected day in the configured timezone, restored the result dialog and constrained the coupon table width.
-- [Fixed] Restored frameless player content, corrected the admin two-factor layout, stopped enrollment when status lookup fails, and marked startup removal as a dangerous action.
-- [Fixed] Showed all release server settings, including SMTP, plugin listeners, paths, certificates and Mojang options, and enabled saving new admin and SMTP passwords.
-- [Added] Allowed administrators to enter a custom TOTP secret. Authentication remains disabled until its verification code succeeds.
-- [Fixed] Aligned the coupon filters and table to the shop width and restored spacing on wide screens.
-- [Removed] Site copy customization and its public read and save paths. Existing database values are retained but ignored.
-- [Updated] The status page shows software version v1.0.3.
-- [Updated] Standardized all nine ZIP names as `gbcserver-<system>-<architecture>.zip`. Each archive names its main executable `gbcserver` and includes Minecraft plugins plus deployment and API documentation.
+- [Added] Optional Minecraft SRV resolution for status monitoring, with a fallback port when lookup fails. SRV targets do not accept port webhook updates.
+- [Added] Visual and custom HTML email templates with previews and test emails for registration, password resets, and status alerts.
+- [Added] A shared confirmation dialog for dangerous admin actions, with semantic colors for dangerous, warning, and successful operations.
+- [Updated] Added keyboard support to admin dropdowns, completed Material 3 motion and dynamic Chinese/English translations, and honored reduced-motion preferences.
+- [Fixed] Centered the coupon status column, corrected admin layouts, removed deprecated CSS usage, and improved HTML semantics.
+- [Updated] The status page shows software version v1.0.4. The build script syncs web assets, and packaging checks that every ZIP contains the required executable, documents, and plugin files.
 
 ## 安装与启动
 

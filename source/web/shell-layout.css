@@ -145,7 +145,11 @@ html[data-theme="dark"] .nav-item.active {
     border-color: var(--line);
     border-radius: 8px;
     background: var(--surface);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
+}
+
+.admin-page .admin-panel-accent {
+    border-top: 3px solid var(--primary);
 }
 
 .admin-page .admin-panel {
@@ -449,6 +453,12 @@ html[data-theme="dark"] .nav-item.active {
 .admin-page #shop .coupon-table-wrap th:nth-child(5) { width: 13%; }
 .admin-page #shop .coupon-table-wrap th:nth-child(6) { width: 13%; }
 
+.admin-page #shop .coupon-table-wrap th:nth-child(5),
+.admin-page #shop .coupon-table-wrap td:nth-child(5) {
+    text-align: center;
+    vertical-align: middle;
+}
+
 .admin-page #shop .coupon-table-wrap td {
     overflow-wrap: anywhere;
 }
@@ -580,9 +590,9 @@ html .system-page .login-container {
 
 .system-page .login-toolbar {
     grid-row: 1;
-    position: static;
+    position: relative;
     inset: auto;
-    z-index: auto;
+    z-index: 1;
     width: 100%;
     max-width: none;
     min-height: 72px;
@@ -609,6 +619,8 @@ html .system-page .login-container {
 }
 
 .system-page .admin-setup-card {
+    position: relative;
+    z-index: 1;
     grid-row: 2;
     align-self: center;
     justify-self: center;
@@ -616,6 +628,8 @@ html .system-page .login-container {
 }
 
 .system-page .login-footer {
+    position: relative;
+    z-index: 1;
     grid-row: 3;
     margin: 20px 0 0;
 }

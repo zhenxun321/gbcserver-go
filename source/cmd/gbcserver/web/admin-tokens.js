@@ -81,7 +81,15 @@
         revoke.type = 'button';
         revoke.textContent = '撤销';
         revoke.addEventListener('click', async () => {
-          if (!window.confirm(`撤销令牌 ${item.token_id}？`)) return;
+          const ok = await (window.confirmAdminAction
+            ? window.confirmAdminAction({
+              title: '确认撤销插件令牌',
+              message: `确定要撤销令牌 ${item.token_id} 吗？使用该令牌的游戏服插件将立即失去访问权限。`,
+              confirmText: '确认撤销',
+              tone: 'danger'
+            })
+            : Promise.resolve(window.confirm(`撤销令牌 ${item.token_id}？`)));
+          if (!ok) return;
           revoke.disabled = true;
           try {
             await request(`/api/admin/plugin-tokens/${encodeURIComponent(item.token_id)}`, 'DELETE');

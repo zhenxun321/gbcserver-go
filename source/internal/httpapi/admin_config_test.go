@@ -25,7 +25,7 @@ func TestValidateAdminStatusListsSupportsChineseNames(t *testing.T) {
 		key   string
 		value string
 	}{
-		{"statusServers", `[{"name":"电信线路","host":"v4.242774835.xyz","port":1259},{"name":"移动IPv6","host":"mc.242774835.xyz","defaultPort":25565}]`},
+		{"statusServers", `[{"name":"电信线路","host":"v4.242774835.xyz","port":1259},{"name":"移动IPv6","host":"mc.242774835.xyz","defaultPort":25565},{"name":"SRV主线","recordType":"srv","host":"play.example.test"},{"name":"SRV带回退","recordType":"srv","host":"play2.example.test","port":25566}]`},
 		{"statusAPIs", `[{"name":"默认状态接口","url":"https://api.mcsrvstat.us/3/{hostport}"}]`},
 	}
 	for _, item := range values {
@@ -37,6 +37,8 @@ func TestValidateAdminStatusListsSupportsChineseNames(t *testing.T) {
 		{"statusServers", `[{"name":"","host":"127.0.0.1","port":25565}]`},
 		{"statusServers", `[{"name":"无效主机","host":"127.0.0.1/path","port":25565}]`},
 		{"statusServers", `[{"name":"坏端口","host":"127.0.0.1","port":70000}]`},
+		{"statusServers", `[{"name":"SRV填IP","recordType":"srv","host":"127.0.0.1"}]`},
+		{"statusServers", `[{"name":"未知类型","recordType":"cname","host":"play.example.test","port":25565}]`},
 		{"statusAPIs", `[{"name":"错误 URL","url":"file:///etc/passwd"}]`},
 	} {
 		if _, err := validateAdminConfigValue(item.key, item.value); err == nil {
@@ -90,9 +92,9 @@ func TestGitHubReleaseKeepsAdminConfigAndServerFeatures(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	var result struct {
-		Success      bool           `json:"success"`
-		GitHubRelease bool          `json:"githubRelease"`
-		Config       map[string]any `json:"config"`
+		Success       bool           `json:"success"`
+		GitHubRelease bool           `json:"githubRelease"`
+		Config        map[string]any `json:"config"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)

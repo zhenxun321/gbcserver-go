@@ -5,6 +5,7 @@
   const globalStatus = document.querySelector('#globalStatus');
   const updatedAt = document.querySelector('#updatedAt');
   let nextSampleAt = 0;
+  let lastCheckedAt = 0;
   let isRefreshing = false;
 
   function element(tag, className, text) {
@@ -16,13 +17,21 @@
 
   function formatTime(value) {
     const date = new Date(Number(value));
-    return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString('zh-CN', { hour12: false });
+    const locale = window.GBCI18N?.locale?.() || 'zh-CN';
+    return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString(locale, { hour12: false });
   }
 
   function formatAddress(host, port) {
     const address = String(host || '');
     const wrapped = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address;
     return `${wrapped}:${port || ''}`;
+  }
+
+  function formatDisplayAddress(server) {
+    if (server.recordType === 'srv') {
+      return String(server.address || server.host || '');
+    }
+    return formatAddress(server.host, server.port);
   }
 
   function renderHistory(samples = []) {
@@ -61,6 +70,17 @@
       ['玩家', `${Number(players.online) || 0} / ${Number(players.max) || 0}`],
       ['描述', server.motd || '--']
     ];
+    if (server.recordType === 'srv') {
+      const resolvedTarget = server.resolvedHost && server.resolvedPort
+        ? formatAddress(server.resolvedHost, server.resolvedPort)
+        : '--';
+      values.splice(
+        1,
+        0,
+        ['记录类型', 'SRV'],
+        ['解析目标', server.resolvedViaSRV ? resolvedTarget : `${resolvedTarget} (回退)`]
+      );
+    }
     values.forEach(([label, value]) => {
       rows.append(element('dt', '', label), element('dd', '', value));
     });
@@ -75,7 +95,7 @@
     const identity = element('div', 'server-identity');
     identity.append(
       element('h2', 'server-name', server.name || '未命名线路'),
-      element('p', 'server-address', formatAddress(server.host, server.port))
+      element('p', 'server-address', formatDisplayAddress(server))
     );
     heading.append(identity, element('span', `status-indicator ${online ? 'online' : 'offline'}`, online ? '在线' : '离线'));
 
@@ -126,8 +146,8 @@
           : '所有线路正常';
         data.servers.forEach(server => board.appendChild(renderServer(server)));
       }
-      const lastChecked = Math.max(0, ...data.servers.map(server => Number(server.checkedAt) || 0));
-      updatedAt.textContent = lastChecked ? formatTime(lastChecked) : '--';
+      lastCheckedAt = Math.max(0, ...data.servers.map(server => Number(server.checkedAt) || 0));
+      updatedAt.textContent = lastCheckedAt ? formatTime(lastCheckedAt) : '--';
       nextSampleAt = Number(data.nextSampleAt) || 0;
       updateCountdown();
     } catch (error) {
@@ -155,6 +175,10 @@
   }
 
   document.querySelector('#refreshStatus')?.addEventListener('click', updateStatus);
+  document.addEventListener('gbcserver:languagechange', () => {
+    if (lastCheckedAt) updatedAt.textContent = formatTime(lastCheckedAt);
+    updateCountdown();
+  });
   window.setInterval(updateCountdown, 1000);
   window.setInterval(updateStatus, 15000);
   updateStatus();

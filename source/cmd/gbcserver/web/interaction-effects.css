@@ -137,11 +137,13 @@ html[data-theme="dark"] {
 .effect-ripple {
     position: absolute;
     z-index: 20;
-    border: 1px solid rgba(var(--effect-blue-rgb), 0.75);
+    border: 0;
     border-radius: 50%;
-    background: rgba(var(--effect-blue-rgb), 0.2);
+    background: rgba(var(--effect-blue-rgb), 0.18);
     pointer-events: none;
-    animation: effect-ripple 0.52s ease-out forwards;
+    transform-origin: center;
+    will-change: transform, opacity;
+    animation: effect-ripple 480ms var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) forwards;
 }
 
 .effect-reticle {
@@ -178,13 +180,15 @@ html[data-theme="dark"] {
 
 .effect-reveal {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
 }
 
 .effect-reveal.effect-visible {
     opacity: 1;
     transform: translateY(0);
-    transition: opacity 0.48s ease, transform 0.48s ease;
+    transition:
+        opacity var(--md-sys-motion-duration-medium2, 300ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) var(--reveal-delay, 0ms),
+        transform var(--md-sys-motion-duration-medium2, 300ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) var(--reveal-delay, 0ms);
 }
 
 .inline-status-loader {
@@ -227,8 +231,9 @@ html[data-theme="dark"] {
 }
 
 @keyframes effect-ripple {
-    from { opacity: 0.85; transform: scale(0.08); }
-    to { opacity: 0; transform: scale(1); }
+    0% { opacity: 0.36; transform: scale(0); }
+    45% { opacity: 0.22; }
+    100% { opacity: 0; transform: scale(1); }
 }
 
 @keyframes effect-reticle {

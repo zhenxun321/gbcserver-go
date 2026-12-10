@@ -218,6 +218,100 @@
                 dialogTriggers.delete(id);
                 if (trigger instanceof HTMLElement && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
             }
+
+            // 统一的 MD3 管理员二次确认弹窗（支持危险/警告/主色语义及高危防误触勾选）
+            let activeConfirmResolve = null;
+            window.confirmAdminAction = function confirmAdminAction(options = {}) {
+                const modal = document.getElementById('admin-confirm-modal');
+                if (!modal) {
+                    return Promise.resolve(window.confirm(options.message || options.title || '确认继续？'));
+                }
+                if (activeConfirmResolve) {
+                    activeConfirmResolve(false);
+                    activeConfirmResolve = null;
+                }
+                const t = (text) => (window.GBCI18N?.t ? window.GBCI18N.t(text) : text);
+                const tone = options.tone === 'warning' ? 'warning' : (options.tone === 'primary' ? 'primary' : 'danger');
+                const titleEl = document.getElementById('admin-confirm-title');
+                const msgEl = document.getElementById('admin-confirm-message');
+                const iconWrap = document.getElementById('admin-confirm-icon-wrap');
+                const iconEl = document.getElementById('admin-confirm-icon');
+                const ackWrap = document.getElementById('admin-confirm-ack-wrap');
+                const ackBox = document.getElementById('admin-confirm-ack');
+                const ackText = document.getElementById('admin-confirm-ack-text');
+                const cancelBtn = document.getElementById('admin-confirm-cancel');
+                const okBtn = document.getElementById('admin-confirm-ok');
+                const closeBtn = document.getElementById('admin-confirm-close');
+
+                if (titleEl) titleEl.textContent = t(options.title || (tone === 'danger' ? '确认危险操作' : '确认操作'));
+                if (msgEl) msgEl.textContent = t(options.message || '');
+                if (cancelBtn) cancelBtn.textContent = t(options.cancelText || '取消');
+                if (okBtn) {
+                    okBtn.textContent = t(options.confirmText || '确认执行');
+                    okBtn.className = tone === 'danger'
+                        ? 'server-button danger-solid'
+                        : (tone === 'warning' ? 'server-button warning' : 'login-button');
+                }
+                if (iconWrap) {
+                    iconWrap.className = `modal-heading-icon ${tone === 'danger' ? 'is-danger' : (tone === 'warning' ? 'is-warning' : '')}`.trim();
+                }
+                if (iconEl) {
+                    iconEl.className = tone === 'danger'
+                        ? 'fas fa-triangle-exclamation'
+                        : (tone === 'warning' ? 'fas fa-circle-exclamation' : 'fas fa-circle-check');
+                }
+
+                const needAck = Boolean(options.requireAck);
+                if (ackWrap && ackBox) {
+                    ackWrap.hidden = !needAck;
+                    ackBox.checked = false;
+                    if (ackText) ackText.textContent = t(options.ackText || '我已了解此操作后果并确认继续');
+                }
+                if (okBtn) okBtn.disabled = needAck;
+
+                return new Promise((resolve) => {
+                    activeConfirmResolve = resolve;
+
+                    function cleanup(result) {
+                        if (activeConfirmResolve !== resolve) return;
+                        activeConfirmResolve = null;
+                        cancelBtn?.removeEventListener('click', onCancel);
+                        closeBtn?.removeEventListener('click', onCancel);
+                        okBtn?.removeEventListener('click', onOk);
+                        ackBox?.removeEventListener('change', onAckChange);
+                        modal.removeEventListener('click', onBackdrop);
+                        document.removeEventListener('keydown', onKeydown, true);
+                        closeDialog('admin-confirm-modal');
+                        resolve(result);
+                    }
+                    function onCancel() { cleanup(false); }
+                    function onOk() {
+                        if (needAck && ackBox && !ackBox.checked) return;
+                        cleanup(true);
+                    }
+                    function onAckChange() {
+                        if (okBtn && ackBox) okBtn.disabled = needAck && !ackBox.checked;
+                    }
+                    function onBackdrop(event) {
+                        if (event.target === modal) cleanup(false);
+                    }
+                    function onKeydown(event) {
+                        if (event.key === 'Escape') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            cleanup(false);
+                        }
+                    }
+
+                    cancelBtn?.addEventListener('click', onCancel);
+                    closeBtn?.addEventListener('click', onCancel);
+                    okBtn?.addEventListener('click', onOk);
+                    ackBox?.addEventListener('change', onAckChange);
+                    modal.addEventListener('click', onBackdrop);
+                    document.addEventListener('keydown', onKeydown, true);
+                    openDialog('admin-confirm-modal', '#admin-confirm-cancel');
+                });
+            };
             // 打开商品弹窗
             // 打开商品弹窗
             function openItemModal(item = null) {
@@ -331,7 +425,13 @@
             // 删除商品
 
             async function deleteItem(itemId) {
-                if (!confirm('确定要删除这个商品吗？')) return;
+                const ok = await window.confirmAdminAction({
+                    title: '确认删除商品',
+                    message: '确定要删除这个商品吗？删除后无法恢复。',
+                    confirmText: '确认删除',
+                    tone: 'danger'
+                });
+                if (!ok) return;
 
                 const session = getAdminSession();
                 if (!session) {
@@ -851,8 +951,10 @@
                     }
 
                     const tdStatus = document.createElement('td');
-                    tdStatus.className = `coupon-status ${status.className}`;
-                    safeSetText(tdStatus, status.text);
+                    const statusBadge = document.createElement('span');
+                    statusBadge.className = `coupon-status ${status.className}`;
+                    safeSetText(statusBadge, status.text);
+                    tdStatus.appendChild(statusBadge);
 
                     const tdAct = document.createElement('td');
                     const actionWrap = document.createElement('div');
@@ -1056,7 +1158,13 @@
             }
             // 删除兑换码
             async function deleteCoupon(code) {
-                if (!confirm('确定要删除这个兑换码吗？')) return;
+                const ok = await window.confirmAdminAction({
+                    title: '确认删除兑换码',
+                    message: `确定要删除兑换码 ${code} 吗？删除后将无法再被兑换。`,
+                    confirmText: '确认删除',
+                    tone: 'danger'
+                });
+                if (!ok) return;
 
                 try {
                     showLoading(true);
@@ -1445,7 +1553,7 @@
 
                         const activateBtn = document.createElement('button');
                         activateBtn.type = 'button';
-                        activateBtn.className = `server-button ${user.status !== 'active' ? '' : 'disabled'}`.trim();
+                        activateBtn.className = `server-button success ${user.status !== 'active' ? '' : 'disabled'}`.trim();
                         activateBtn.textContent = '激活';
                         activateBtn.disabled = user.status === 'active';
                         activateBtn.addEventListener('click', () => adminAction('activate', user.name));
@@ -1453,7 +1561,7 @@
 
                         const banBtn = document.createElement('button');
                         banBtn.type = 'button';
-                        banBtn.className = `server-button danger ${user.status !== 'banned' ? '' : 'disabled'}`.trim();
+                        banBtn.className = `server-button warning ${user.status !== 'banned' ? '' : 'disabled'}`.trim();
                         banBtn.textContent = '封禁';
                         banBtn.disabled = user.status === 'banned';
                         banBtn.addEventListener('click', () => adminAction('ban', user.name));
@@ -1510,7 +1618,16 @@
                         break;
                 }
 
-                if (!confirm(`确定要${actionText}用户 ${username} 吗？`)) {
+                const isBan = action === 'ban';
+                const ok = await window.confirmAdminAction({
+                    title: isBan ? '确认封禁用户' : `确认${actionText}用户`,
+                    message: isBan
+                        ? `确定要封禁用户 ${username} 吗？封禁后该玩家将无法登录网页与服务器。`
+                        : `确定要${actionText}用户 ${username} 吗？`,
+                    confirmText: `确认${actionText}`,
+                    tone: isBan ? 'warning' : 'primary'
+                });
+                if (!ok) {
                     return;
                 }
 
@@ -1547,7 +1664,15 @@
             }
             // 添加删除用户函数
             async function deleteUser(username) {
-                if (!confirm(`确定要永久删除用户 ${username} 吗？此操作不可撤销！`)) {
+                const ok = await window.confirmAdminAction({
+                    title: '永久删除用户',
+                    message: `确定要永久删除用户 ${username} 吗？该用户的账户、签到与积分数据将被彻底移除且无法恢复。`,
+                    confirmText: '永久删除',
+                    tone: 'danger',
+                    requireAck: true,
+                    ackText: '我已了解此操作不可撤销，确认永久删除该用户'
+                });
+                if (!ok) {
                     return;
                 }
 
@@ -1608,7 +1733,7 @@
 
                 const cancelBtn = document.createElement('button');
                 cancelBtn.type = 'button';
-                cancelBtn.className = 'server-button danger small';
+                cancelBtn.className = 'server-button small';
                 cancelBtn.title = '取消编辑';
                 cancelBtn.setAttribute('aria-label', '取消编辑');
                 appendIcon(cancelBtn, 'fas fa-times');

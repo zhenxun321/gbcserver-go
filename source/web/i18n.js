@@ -10,6 +10,8 @@
   const originalText = new WeakMap();
   const renderedText = new WeakMap();
   const originalAttributes = new WeakMap();
+  let originalDocumentTitle = document.title;
+  let isApplyingAttributes = false;
   const detectedLanguage = (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh-CN';
   let language = localStorage.getItem(storageKey) || detectedLanguage;
   if (language !== 'en' && language !== 'zh-CN') language = detectedLanguage;
@@ -40,7 +42,7 @@
 
   function translateNode(node) {
     if (node.nodeType !== Node.TEXT_NODE || !node.nodeValue.trim()) return;
-    if (node.parentElement?.closest('[data-user-content], #username-display, .user-name, .player-name, .username, .item-name, .server-name, .dynamic-value')) return;
+    if (node.parentElement?.closest('[data-user-content], #username-display, #mail-preview-subject, .user-name, .player-name, .username, .item-name, .server-name, .dynamic-value')) return;
     if (node.parentElement?.closest('script, style, code, pre, textarea, [contenteditable="true"]')) return;
     const current = node.nodeValue;
     if (!originalText.has(node) || (renderedText.has(node) && renderedText.get(node) !== current)) originalText.set(node, current);
@@ -50,24 +52,32 @@
   }
 
   function translateAttributes(root = document) {
-    const selector = 'input[placeholder], textarea[placeholder], [title], [aria-label], img[alt]';
-    const elements = [];
-    if (root.nodeType === Node.ELEMENT_NODE && root.matches(selector)) elements.push(root);
-    if (root.querySelectorAll) elements.push(...root.querySelectorAll(selector));
-    for (const element of elements) {
-      let values = originalAttributes.get(element);
-      if (!values) {
-        values = new Map();
-        originalAttributes.set(element, values);
+    if (isApplyingAttributes) return;
+    isApplyingAttributes = true;
+    try {
+      const selector = 'input[placeholder], textarea[placeholder], [title], [aria-label], img[alt]';
+      const elements = [];
+      if (root.nodeType === Node.ELEMENT_NODE && root.matches(selector)) elements.push(root);
+      if (root.querySelectorAll) elements.push(...root.querySelectorAll(selector));
+      for (const element of elements) {
+        if (element.closest?.('[data-user-content]')) continue;
+        let values = originalAttributes.get(element);
+        if (!values) {
+          values = new Map();
+          originalAttributes.set(element, values);
+        }
+        for (const name of ['placeholder', 'title', 'aria-label', 'alt']) {
+          if (!element.hasAttribute(name)) continue;
+          const current = element.getAttribute(name);
+          const rendered = values.get(`${name}:rendered`);
+          if (!values.has(name) || (rendered !== undefined && rendered !== current)) values.set(name, current);
+          const nextValue = translate(values.get(name));
+          if (current !== nextValue) element.setAttribute(name, nextValue);
+          values.set(`${name}:rendered`, nextValue);
+        }
       }
-      for (const name of ['placeholder', 'title', 'aria-label', 'alt']) {
-        if (!element.hasAttribute(name)) continue;
-        const current = element.getAttribute(name);
-        const rendered = values.get(`${name}:rendered`);
-        if (!values.has(name) || (rendered !== undefined && rendered !== current)) values.set(name, current);
-        element.setAttribute(name, translate(values.get(name)));
-        values.set(`${name}:rendered`, element.getAttribute(name));
-      }
+    } finally {
+      isApplyingAttributes = false;
     }
   }
 
@@ -91,6 +101,7 @@
     language = nextLanguage;
     document.documentElement.lang = language;
     if (persist) localStorage.setItem(storageKey, language);
+    if (originalDocumentTitle) document.title = translate(originalDocumentTitle);
     translateTree();
     refreshLanguageControls();
     document.dispatchEvent(new CustomEvent('gbcserver:languagechange', { detail: { language } }));
@@ -117,13 +128,20 @@
     const observer = new MutationObserver(records => {
       for (const record of records) {
         if (record.type === 'characterData') translateNode(record.target);
+        else if (record.type === 'attributes') translateAttributes(record.target);
         for (const node of record.addedNodes) {
           if (node.nodeType === Node.TEXT_NODE) translateNode(node);
           else if (node.nodeType === Node.ELEMENT_NODE) translateTree(node);
         }
       }
     });
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['placeholder', 'title', 'aria-label', 'alt']
+    });
     window.addEventListener('storage', event => {
       if (event.key === storageKey) setLanguage(event.newValue || detectedLanguage, false);
     });

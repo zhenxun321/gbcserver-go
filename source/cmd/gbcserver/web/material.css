@@ -49,6 +49,9 @@ video {
 }
 
 html .system-page .login-container {
+    position: relative;
+    isolation: isolate;
+    overflow-x: clip;
     min-height: 100vh;
     min-height: 100svh;
     height: auto;
@@ -56,18 +59,48 @@ html .system-page .login-container {
     justify-content: center;
     gap: 18px;
     padding: max(88px, calc(env(safe-area-inset-top) + 76px)) 20px max(24px, env(safe-area-inset-bottom));
-    background: var(--page);
+    background:
+        radial-gradient(640px 380px at 14% 12%, color-mix(in srgb, var(--primary) 8%, transparent), transparent 68%),
+        radial-gradient(560px 340px at 88% 86%, color-mix(in srgb, var(--primary) 6%, transparent), transparent 70%),
+        var(--page);
 }
 
-.system-page .login-decoration,
-.system-page .login-container::before,
-.system-page .login-card::before,
-.system-page .login-card::after {
+.system-page .login-card::before {
     display: none;
+}
+
+.system-page .login-card::after {
+    display: block;
+    top: 18px;
+    right: 18px;
+    bottom: auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--primary) 42%, transparent);
+    box-shadow:
+        -10px 0 0 color-mix(in srgb, var(--primary) 24%, transparent),
+        -20px 0 0 color-mix(in srgb, var(--primary) 12%, transparent);
+    pointer-events: none;
+}
+
+.system-page .login-decoration {
+    display: block;
+    z-index: 0;
 }
 
 html .system-page .login-container::before {
-    display: none;
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    height: auto;
+    background:
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: linear-gradient(transparent, #000 18%, #000 68%, transparent 98%);
+    pointer-events: none;
 }
 
 .system-page .login-toolbar {
@@ -105,19 +138,21 @@ html .system-page .login-container::before {
 }
 
 html .system-page .login-card {
+    position: relative;
+    z-index: 1;
     width: min(100%, 440px);
     min-width: 0;
     padding: clamp(24px, 6vw, 36px);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 12px;
     background: var(--surface);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow-raised), inset 0 1px 0 var(--card-sheen);
     backdrop-filter: none;
     animation-duration: 250ms;
 }
 
 html[data-theme="dark"] .system-page .login-card {
-    box-shadow: var(--shadow);
+    box-shadow: 0 18px 54px rgba(0, 0, 0, 0.36), inset 0 1px 0 var(--card-sheen);
 }
 
 .system-page .login-logo {
@@ -129,8 +164,8 @@ html .system-page .login-logo-image {
     height: 60px;
     margin-bottom: 16px;
     border: 1px solid var(--line);
-    border-radius: 8px;
-    box-shadow: none;
+    border-radius: 10px;
+    box-shadow: 0 0 0 4px var(--surface), 0 6px 16px rgba(15, 23, 42, 0.14);
 }
 
 html .system-page .login-logo-kicker {
@@ -148,7 +183,7 @@ html .system-page .login-logo-kicker {
 .system-page .login-logo h2 {
     margin: 0;
     color: var(--ink-strong);
-    font-size: 24px;
+    font-size: var(--type-headline);
     line-height: 1.35;
     overflow-wrap: anywhere;
 }
@@ -293,6 +328,93 @@ html .system-page .login-logo-kicker {
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
+/* 语义按钮色阶（恢复并强化 MD3 Error / Warning / Success 区分） */
+.system-page .server-button.danger,
+.system-page .action-button.danger,
+.admin-page .admin-button.danger {
+    border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.system-page .server-button.danger:hover:not(:disabled),
+.system-page .server-button.danger:focus-visible:not(:disabled),
+.system-page .action-button.danger:hover:not(:disabled),
+.system-page .action-button.danger:focus-visible:not(:disabled),
+.admin-page .admin-button.danger:hover:not(:disabled),
+.admin-page .admin-button.danger:focus-visible:not(:disabled) {
+    border-color: var(--danger);
+    background: var(--danger);
+    color: var(--on-danger);
+}
+
+.system-page .server-button.danger-solid,
+.system-page .action-button.danger-solid,
+.admin-page .admin-button.danger-solid {
+    border-color: var(--danger);
+    background: var(--danger);
+    color: var(--on-danger);
+}
+
+.system-page .server-button.danger-solid:hover:not(:disabled),
+.system-page .server-button.danger-solid:focus-visible:not(:disabled),
+.system-page .action-button.danger-solid:hover:not(:disabled),
+.system-page .action-button.danger-solid:focus-visible:not(:disabled),
+.admin-page .admin-button.danger-solid:hover:not(:disabled),
+.admin-page .admin-button.danger-solid:focus-visible:not(:disabled) {
+    border-color: color-mix(in srgb, var(--danger) 85%, var(--ink-strong));
+    background: color-mix(in srgb, var(--danger) 88%, var(--ink-strong));
+    color: var(--on-danger);
+}
+
+.system-page .server-button.warning,
+.system-page .action-button.warning,
+.admin-page .admin-button.warning {
+    border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+
+.system-page .server-button.warning:hover:not(:disabled),
+.system-page .server-button.warning:focus-visible:not(:disabled),
+.system-page .action-button.warning:hover:not(:disabled),
+.system-page .action-button.warning:focus-visible:not(:disabled),
+.admin-page .admin-button.warning:hover:not(:disabled),
+.admin-page .admin-button.warning:focus-visible:not(:disabled) {
+    border-color: var(--warning);
+    background: var(--warning);
+    color: var(--on-warning);
+}
+
+.system-page .server-button.success,
+.system-page .action-button.success,
+.admin-page .admin-button.success {
+    border-color: color-mix(in srgb, var(--success) 55%, transparent);
+    background: var(--success-soft);
+    color: var(--success);
+}
+
+.system-page .server-button.success:hover:not(:disabled),
+.system-page .server-button.success:focus-visible:not(:disabled),
+.system-page .action-button.success:hover:not(:disabled),
+.system-page .action-button.success:focus-visible:not(:disabled),
+.admin-page .admin-button.success:hover:not(:disabled),
+.admin-page .admin-button.success:focus-visible:not(:disabled) {
+    border-color: var(--success);
+    background: var(--success);
+    color: var(--on-success);
+}
+
+.system-page .server-button:disabled,
+.system-page .action-button:disabled,
+.admin-page .admin-button:disabled,
+.system-page .login-button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+}
+
 .system-page .login-options,
 .system-page .register-link,
 .system-page .login-logo p,
@@ -323,8 +445,10 @@ html .system-page .main-system {
 }
 
 .system-page .sidebar-header {
+    position: relative;
+    overflow: hidden;
     border-color: var(--sidebar-line);
-    background: transparent;
+    background: color-mix(in srgb, var(--surface-soft) 72%, var(--sidebar));
 }
 
 .system-page .sidebar-header h2,
@@ -341,7 +465,10 @@ html .system-page .main-system {
     min-height: 44px;
     border: 0;
     border-radius: 8px;
-    transition: background-color 150ms ease, color 150ms ease;
+    transition:
+        color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        background-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        transform var(--md-sys-motion-duration-short2, 100ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .system-page .nav-item:hover {
@@ -353,12 +480,26 @@ html .system-page .main-system {
 .system-page .nav-item.active {
     background: var(--primary-soft);
     color: var(--ink-strong);
+    box-shadow: inset 3px 0 0 var(--primary);
 }
 
 .system-page .nav-item.active::before,
-.system-page .nav-item.active::after,
-.system-page .sidebar-header::after {
+.system-page .nav-item.active::after {
     display: none;
+}
+
+.system-page .sidebar-header::after {
+    content: "";
+    position: absolute;
+    top: 22px;
+    right: -18px;
+    width: 58px;
+    height: 58px;
+    border: 1px solid var(--decor-line);
+    border-radius: 6px;
+    box-shadow: 0 0 0 12px var(--decor-fill);
+    transform: rotate(25deg);
+    pointer-events: none;
 }
 
 .system-page .nav-divider {
@@ -366,6 +507,8 @@ html .system-page .main-system {
 }
 
 .system-page .main-content {
+    position: relative;
+    isolation: isolate;
     min-width: 0;
 }
 
@@ -406,18 +549,50 @@ html .admin-page .user-center-header {
 .system-page .info-card,
 .system-page .admin-summary-strip > div,
 .system-page .shop-item-card {
+    position: relative;
     min-width: 0;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
 }
 
 .system-page .connection-panel::before,
 .system-page .account-summary-panel::before,
-.system-page .admin-summary-strip > div::before,
-.system-page .server-card::before,
-.system-page .page-title::after {
+.system-page .admin-summary-strip > div::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: 24px;
+    width: 34px;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--primary);
+    pointer-events: none;
+}
+
+.system-page .account-summary-panel::before,
+.system-page .admin-summary-strip > div:nth-child(2)::before {
+    background: var(--success);
+}
+
+.system-page .admin-summary-strip > div:nth-child(3)::before {
+    background: var(--warning);
+}
+
+.system-page .admin-summary-strip > div:nth-child(4)::before {
+    background: var(--danger);
+}
+
+.system-page .server-card {
+    border-top: 3px solid var(--success);
+}
+
+.system-page .server-card.offline {
+    border-top-color: var(--danger);
+}
+
+.system-page .server-card::before {
     display: none;
 }
 
@@ -457,7 +632,7 @@ html .admin-page .user-center-header {
 html .system-page .modal {
     padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
     background: var(--overlay);
-    backdrop-filter: none;
+    backdrop-filter: blur(6px);
 }
 
 html .system-page .modal-content {
@@ -513,11 +688,11 @@ html .system-page .modal-content {
     border-color: var(--line);
     border-radius: 8px;
     background: var(--surface);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
 }
 
 .admin-page .admin-panel-accent {
-    border-top: 1px solid var(--line);
+    border-top: 3px solid var(--primary);
 }
 
 .admin-page .admin-config-group,
@@ -646,7 +821,23 @@ html[data-theme="light"] .status-page {
 }
 
 .status-page .status-main {
+    position: relative;
+    isolation: isolate;
     min-width: 0;
+}
+
+.status-page .status-main::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 190px;
+    background:
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 32px 32px;
+    mask-image: linear-gradient(#000, transparent);
+    pointer-events: none;
 }
 
 .status-page .page-heading {
@@ -662,18 +853,38 @@ html[data-theme="light"] .status-page {
     border-color: var(--status-line);
     border-radius: 8px;
     background: var(--status-accent-soft);
-    box-shadow: none;
+    box-shadow: 5px 5px 0 var(--surface-hover);
 }
 
 .status-page .page-heading::after {
-    display: none;
+    content: "";
+    position: absolute;
+    top: 4px;
+    right: 0;
+    display: block;
+    width: 96px;
+    height: 64px;
+    border: 0;
+    opacity: 0.72;
+    background:
+        linear-gradient(var(--decor-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--decor-line) 1px, transparent 1px);
+    background-size: 16px 16px;
+    pointer-events: none;
+}
+
+.status-page .status-board {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
 }
 
 .status-page .server-item,
 .status-page .status-message {
     min-width: 0;
     border-radius: 8px;
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
 }
 
 .status-page .server-name,
@@ -689,6 +900,7 @@ html[data-theme="light"] .status-page {
 
 .status-page .status-history-bar {
     min-width: 0;
+    transition: transform var(--md-sys-motion-duration-short3, 150ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .status-page footer {
@@ -696,18 +908,22 @@ html[data-theme="light"] .status-page {
 }
 
 .system-page .main-content::before {
-    display: none;
-    content: none;
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 190px;
+    background:
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 32px 32px;
+    mask-image: linear-gradient(#000, transparent);
+    pointer-events: none;
 }
 
 .system-page .page-title {
     font-size: var(--type-headline);
     line-height: 1.3;
-}
-
-.system-page .login-logo h1,
-.system-page .login-logo h2 {
-    font-size: var(--type-headline);
 }
 
 .system-page .card-header h2,
@@ -823,6 +1039,11 @@ html[data-theme="light"] .status-page {
     .system-page .nav-item.active {
         border-top-color: var(--primary);
         border-radius: 0;
+        box-shadow: none;
+    }
+
+    .status-page .page-heading::after {
+        display: none;
     }
 
     .system-page .nav-text {
@@ -929,6 +1150,440 @@ html[data-theme="light"] .status-page {
     }
 }
 
+/* Google Material Design 3 动效层：均衡克制的 Emphasized / Standard 曲线与触觉反馈。 */
+@keyframes md-fade-through {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes md-dialog-enter {
+    from {
+        opacity: 0;
+        transform: translateY(12px) scale(0.96);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes md-scrim-in {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes md-status-pulse {
+    0%,
+    100% {
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-good, var(--success)) 36%, transparent);
+    }
+
+    60% {
+        box-shadow: 0 0 0 7px color-mix(in srgb, var(--status-good, var(--success)) 0%, transparent);
+    }
+}
+
+.system-page .page-content,
+.system-page .auth-form,
+.admin-page #admin-totp-enrollment:not([hidden]),
+.admin-page #admin-totp-disable-form:not([hidden]),
+.admin-page #issued-plugin-token:not([hidden]),
+.admin-page .mail-visual-fields:not([hidden]),
+.admin-page .mail-html-fields:not([hidden]) {
+    animation: md-fade-through var(--md-sys-motion-duration-medium1, 250ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) both;
+}
+
+.admin-page .admin-config-details[open] > :not(summary),
+.status-page .status-details[open] > :not(summary) {
+    animation: md-fade-through var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard-decelerate, cubic-bezier(0, 0, 0, 1)) both;
+}
+
+.system-page .modal[aria-hidden="false"] {
+    animation: md-scrim-in var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard-decelerate, cubic-bezier(0, 0, 0, 1)) both;
+}
+
+.system-page .modal[aria-hidden="false"] .modal-content {
+    animation: md-dialog-enter var(--md-sys-motion-duration-medium2, 300ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) both;
+}
+
+.system-page .notification {
+    transition:
+        transform var(--md-sys-motion-duration-medium1, 250ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)),
+        opacity var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.system-page .login-button,
+.system-page .action-button,
+.system-page .server-button,
+.system-page .upload-button,
+.admin-page .admin-button,
+.status-page .status-refresh,
+.admin-page .mail-scene-tab,
+.admin-page .mail-mode-btn,
+.admin-page .mail-vp-btn,
+.admin-page .mail-var-chip {
+    transition:
+        color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        background-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        border-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        box-shadow var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        transform var(--md-sys-motion-duration-short2, 100ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.system-page .login-button:active:not(:disabled),
+.system-page .action-button:active:not(:disabled),
+.system-page .server-button:active:not(:disabled),
+.system-page .upload-button:active:not(:disabled),
+.admin-page .admin-button:active:not(:disabled),
+.system-page .nav-item:active,
+.status-page .status-refresh:active,
+.status-page .status-login:active,
+.admin-page .mail-scene-tab:active,
+.admin-page .mail-mode-btn:active,
+.admin-page .mail-vp-btn:active,
+.admin-page .mail-var-chip:active {
+    transform: scale(0.98);
+}
+
+.system-page .nav-item .nav-icon {
+    transition: transform var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.system-page .nav-item:hover .nav-icon,
+.system-page .nav-item.active .nav-icon {
+    transform: scale(1.06);
+}
+
+.system-page .connection-panel,
+.system-page .account-summary-panel,
+.system-page .info-card,
+.system-page .shop-item-card,
+.system-page .server-card,
+.system-page .shop-stat,
+.system-page .admin-summary-strip > div,
+.admin-page .admin-panel,
+.status-page .server-item {
+    transition:
+        border-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        box-shadow var(--md-sys-motion-duration-medium1, 250ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        background-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        transform var(--md-sys-motion-duration-medium1, 250ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+@media (hover: hover) {
+    .system-page .shop-stat:hover,
+    .system-page .calendar-day:not(.empty):hover {
+        border-color: var(--line-strong);
+        box-shadow: var(--shadow-raised);
+        transform: translateY(-2px);
+    }
+}
+
+.system-page .calendar-day {
+    transition:
+        background-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        border-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        box-shadow var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        transform var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.status-page .server-item {
+    animation: md-fade-through var(--md-sys-motion-duration-medium2, 300ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) both;
+}
+
+.status-page .server-item:nth-child(2) {
+    animation-delay: 35ms;
+}
+
+.status-page .server-item:nth-child(3) {
+    animation-delay: 70ms;
+}
+
+.status-page .server-item:nth-child(4) {
+    animation-delay: 105ms;
+}
+
+.status-page .server-item:nth-child(5) {
+    animation-delay: 140ms;
+}
+
+.status-page .server-item:nth-child(n+6) {
+    animation-delay: 175ms;
+}
+
+.status-page .global-status.is-healthy .global-status-mark {
+    animation: md-status-pulse 2.8s var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)) infinite;
+}
+
+.status-page .status-history-bar:hover {
+    transform: scaleY(1.18);
+}
+
+/* MD3 美化下拉菜单组件（渐进增强原生 select，浮层防裁切） */
+.md-select {
+    position: relative;
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
+.md-select-native {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+    pointer-events: none;
+}
+
+.md-select-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 8px 12px 8px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--ink-strong);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition:
+        border-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        background-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        box-shadow var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.md-select-trigger:hover:not(:disabled) {
+    border-color: var(--primary);
+    background: var(--surface-raised);
+}
+
+.md-select-trigger:focus-visible,
+.md-select.is-open .md-select-trigger {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--focus);
+    outline: none;
+}
+
+.md-select-trigger:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.md-select-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.md-select-arrow {
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
+    color: var(--muted);
+    transition:
+        transform var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-emphasized, cubic-bezier(0.2, 0, 0, 1)),
+        color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.md-select.is-open .md-select-arrow {
+    color: var(--primary);
+    transform: rotate(180deg);
+}
+
+.status-list-control .md-select-trigger {
+    min-height: 38px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    font-size: 13px;
+}
+
+.shop-filter .md-select {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.shop-filter .md-select-trigger {
+    min-height: 40px;
+    padding: 6px 8px 6px 2px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    box-shadow: none;
+    font-size: 13px;
+}
+
+.shop-filter .md-select-trigger:hover:not(:disabled),
+.shop-filter .md-select.is-open .md-select-trigger,
+.shop-filter .md-select-trigger:focus-visible {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.md-select-menu {
+    position: fixed;
+    z-index: 12000;
+    min-width: 160px;
+    max-height: 280px;
+    padding: 6px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+    transform-origin: top center;
+    animation: md-menu-open var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1)) both;
+}
+
+html[data-theme="dark"] .md-select-menu {
+    background: var(--md-sys-color-surface-container);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+.md-select-menu.is-above {
+    transform-origin: bottom center;
+}
+
+@keyframes md-menu-open {
+    from {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.97);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.md-select-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 38px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-strong);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition:
+        background-color var(--md-sys-motion-duration-short3, 150ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        color var(--md-sys-motion-duration-short3, 150ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.md-select-option:hover:not(:disabled),
+.md-select-option.is-active:not(:disabled) {
+    background: var(--surface-hover);
+}
+
+.md-select-option[aria-selected="true"] {
+    background: var(--primary-soft);
+    color: var(--md-sys-color-on-primary-container, var(--primary));
+    font-weight: 600;
+}
+
+.md-select-option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.md-select-check {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    opacity: 0;
+    color: var(--primary);
+}
+
+.md-select-option[aria-selected="true"] .md-select-check {
+    opacity: 1;
+}
+
+/* 管理员危险操作二次确认弹窗样式 */
+.modal-heading-icon.is-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.modal-heading-icon.is-warning {
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+
+.admin-confirm-body {
+    display: grid;
+    gap: 14px;
+}
+
+.admin-confirm-message {
+    margin: 0;
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.65;
+    white-space: pre-line;
+}
+
+.admin-confirm-ack {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface));
+    color: var(--ink-strong);
+    font-size: 13px;
+    line-height: 1.5;
+    cursor: pointer;
+}
+
+.admin-confirm-ack[hidden] {
+    display: none !important;
+}
+
+.admin-confirm-ack input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    accent-color: var(--danger);
+    cursor: pointer;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -938,4 +1593,52 @@ html[data-theme="light"] .status-page {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
     }
+}
+
+/* 管理卡片细节与弹窗磨砂 / Admin card details and frosted modal surfaces. */
+html .admin-page .content-card {
+    background: var(--surface);
+    background: linear-gradient(
+        145deg,
+        color-mix(in srgb, var(--surface) 97%, transparent),
+        color-mix(in srgb, var(--surface) 92%, transparent)
+    );
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+html .admin-page .content-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 24px;
+    width: 36px;
+    height: 2px;
+    border-radius: 0 0 2px 2px;
+    background: color-mix(in srgb, var(--primary) 58%, transparent);
+    pointer-events: none;
+}
+
+html .admin-page .content-card::after {
+    content: "";
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    width: 12px;
+    height: 12px;
+    border-right: 1px solid color-mix(in srgb, var(--line-strong) 42%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--line-strong) 42%, transparent);
+    pointer-events: none;
+}
+
+html .system-page .modal {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+html .system-page .modal-content {
+    background: var(--surface);
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
 }

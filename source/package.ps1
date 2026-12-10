@@ -1,7 +1,7 @@
 #requires -Version 7.0
 param(
-    [string]$InputDirectory = '目标文件/v1.0.3-build',
-    [string]$OutputDirectory = '目标文件/部署包/v1.0.3',
+    [string]$InputDirectory = '目标文件/v1.0.4-build',
+    [string]$OutputDirectory = '目标文件/部署包/v1.0.4',
     [switch]$NoArchive,
     [switch]$AllowUntrustedWindowsSignature,
     [switch]$SkipWindowsSignatureCheck
@@ -35,11 +35,11 @@ $pluginArtifacts = @(
 )
 foreach ($plugin in $pluginArtifacts) {
     if (-not (Test-Path -LiteralPath $plugin.Guide -PathType Leaf)) { throw "插件说明不存在：$($plugin.Guide)" }
-    $matches = @(Get-ChildItem -LiteralPath $plugin.Directory -Filter '*-shaded.jar' -File -ErrorAction Stop)
-    if ($matches.Count -ne 1) {
+    $jarMatches = @(Get-ChildItem -LiteralPath $plugin.Directory -Filter '*-shaded.jar' -File -ErrorAction Stop)
+    if ($jarMatches.Count -ne 1) {
         throw "插件 $($plugin.Name) 必须且只能有一个 shaded JAR：$($plugin.Directory)"
     }
-    $plugin.Artifact = $matches[0].FullName
+    $plugin.Artifact = $jarMatches[0].FullName
 }
 $buildBinaryPrefix = 'gbcserver'
 $requiredFiles = @()
@@ -105,6 +105,25 @@ foreach ($target in $targets) {
     } else {
         $archivePath = Join-Path $batchRoot "gbcserver-$target.zip"
         [IO.Compression.ZipFile]::CreateFromDirectory($packageRoot, $archivePath, [IO.Compression.CompressionLevel]::Optimal, $false)
+        $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
+        try {
+            $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+            $expectedEntries = @($artifactName)
+            foreach ($file in $documentation) {
+                $expectedEntries += [IO.Path]::GetFileName($file)
+            }
+            foreach ($plugin in $pluginArtifacts) {
+                $expectedEntries += "plugins/$($plugin.Name)/$([IO.Path]::GetFileName($plugin.Artifact))"
+                $expectedEntries += "plugins/$($plugin.Name)/$([IO.Path]::GetFileName($plugin.Guide))"
+            }
+            foreach ($expected in $expectedEntries) {
+                if ($entryNames -notcontains $expected) {
+                    throw "部署包缺少必要文件：$expected ($archivePath)"
+                }
+            }
+        } finally {
+            $zip.Dispose()
+        }
         Remove-Item -LiteralPath $packageRoot -Recurse -Force
     }
     Write-Host "部署包已生成：$target"

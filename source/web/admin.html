@@ -11,15 +11,16 @@
     <script defer src="/i18n.js"></script>
     <link href="/vendor/fontawesome/css/fontawesome.min.css" rel="stylesheet">
     <link href="/vendor/fontawesome/css/solid.min.css" rel="stylesheet">
-    
+
     <link href="/system-redesign.css" rel="stylesheet">
     <link href="/interaction-effects.css" rel="stylesheet">
     <link href="/theme.css" rel="stylesheet">
     <link href="/visual-polish.css" rel="stylesheet">
-    
+
     <link rel="stylesheet" href="admin.css">
     <link rel="stylesheet" href="/material.css">
     <link rel="stylesheet" href="/shell-layout.css">
+    <script src="/interaction-effects.js"></script>
 </head>
 
 <body class="loading system-page admin-page">
@@ -44,7 +45,7 @@
             </div>
         </div>
         <!-- 登录界面 -->
-        <main class="login-container" id="login-page" aria-labelledby="login-title">
+        <section class="login-container" id="login-page" aria-labelledby="login-title">
             <div class="login-decoration" aria-hidden="true">
                 <span class="scene-block scene-block-one"></span>
                 <span class="scene-block scene-block-two"></span>
@@ -85,16 +86,16 @@
                         <span aria-hidden="true" class="field-icon"><i class="fas fa-shield-halved"></i></span>
                         <input autocomplete="one-time-code" class="input" id="login-totp" inputmode="numeric" placeholder=" " title="请输入TOTP验证码" type="text"><span class="highlight"></span><span class="bar"></span><label for="login-totp">TOTP验证码</label>
                     </div>
-                    
+
                     <button class="login-button" id="admin-login-button" onclick="login()" type="button">管理员登录</button>
-                    
-                    
+
+
                 <p id="admin-login-status" role="status" aria-live="polite"></p></div>
-            </div><section id="admin-setup-panel" class="login-card admin-setup-card" style="display: none;"><div class="login-logo"><span class="login-logo-kicker">FIRST RUN</span><h2>初始化管理员</h2><p>设置管理员账户和密码</p></div><form id="admin-setup-form" class="login-form"><div class="group"><input class="input" id="setup-username" required="" autocomplete="username" placeholder=" "><span class="highlight"></span><span class="bar"></span><label for="setup-username">管理员账户</label></div><div class="group"><input class="input" id="setup-password" type="password" minlength="8" required="" autocomplete="new-password" placeholder=" "><span class="highlight"></span><span class="bar"></span><label for="setup-password">管理员密码（至少 8 位）</label></div><button class="login-button" type="submit">完成初始化</button><p id="admin-auth-status" role="status"></p></form></section>
+            </div><section id="admin-setup-panel" class="login-card admin-setup-card" style="display: none;"><div class="login-logo"><span class="login-logo-kicker">FIRST RUN</span><h2>初始化管理员</h2><p>设置管理员账户和密码</p></div><form id="admin-setup-form" class="login-form"><div class="group"><input class="input" id="setup-username" type="text" required autocomplete="username" placeholder=" "><span class="highlight"></span><span class="bar"></span><label for="setup-username">管理员账户</label></div><div class="group"><input class="input" id="setup-password" type="password" minlength="8" required autocomplete="new-password" placeholder=" "><span class="highlight"></span><span class="bar"></span><label for="setup-password">管理员密码（至少 8 位）</label></div><button class="login-button" type="submit">完成初始化</button><p id="admin-auth-status" role="status"></p></form></section>
             <p class="login-footer">© 2024-2026 嘎嘣脆综合管理系统</p>
-        </main>
+        </section>
         <!-- 注册/忘记密码弹窗 -->
-        
+
         <!-- 主系统界面 -->
         <div class="main-system" id="main-system">
             <!-- 左侧导航栏 -->
@@ -112,13 +113,13 @@
                     <i aria-hidden="true" class="fas fa-users nav-icon"></i>
                     <span class="nav-text">用户管理</span>
                 </div>
-                
+
                 <div class="nav-item" data-page="shop" onclick="switchPage('shop')">
                     <i aria-hidden="true" class="fas fa-store nav-icon"></i>
                     <span class="nav-text">积分商城</span>
                 </div>
-                
-                
+
+
                 <div class="nav-item" data-page="admin-config" onclick="switchPage('admin-config')"><i aria-hidden="true" class="fas fa-sliders nav-icon"></i><span class="nav-text">运行配置</span></div>
                 <div class="nav-item" data-page="plugin-tokens" onclick="switchPage('plugin-tokens')"><i aria-hidden="true" class="fas fa-key nav-icon"></i><span class="nav-text">插件接入</span></div>
                 <div class="nav-divider"></div>
@@ -170,7 +171,7 @@
                             </div>
                         </div>
                         <div class="user-center-content" id="user-center-content">
-                            
+
                             <!-- 管理员界面：用户管理表格 -->
                             <div class="admin-user-center" id="admin-user-management" style="display:none">
                                 <div class="admin-summary-strip">
@@ -202,11 +203,11 @@
                     </div>
                 </div>
                 <!-- 服务器状态页面 -->
-                
+
                 <!-- 修改点1：在账户设置页面添加刷新按钮 -->
-                
+
                 <!-- 新增排行榜页面 -->
-                
+
                 <!-- 在shop页面添加商品列表和兑换码管理 -->
                 <div class="page-content admin-only-hidden" id="shop" style="display:none">
                     <div class="content-card">
@@ -246,11 +247,11 @@
                                 </div>
                             </div>
                             <div class="shop-controls">
-                                <label class="shop-filter" for="shop-item-search">
+                                <label class="shop-filter">
                                     <i class="fas fa-search" aria-hidden="true"></i>
                                     <input id="shop-item-search" type="search" placeholder="搜索商品名称或物品ID" oninput="applyShopFilters()">
                                 </label>
-                                <label class="shop-filter" for="shop-stock-filter">
+                                <label class="shop-filter">
                                     <i class="fas fa-boxes" aria-hidden="true"></i>
                                     <select id="shop-stock-filter" onchange="applyShopFilters()">
                                         <option value="all">全部库存</option>
@@ -259,7 +260,7 @@
                                         <option value="unlimited">无限库存</option>
                                     </select>
                                 </label>
-                                <label class="shop-filter" for="shop-sort">
+                                <label class="shop-filter">
                                     <i class="fas fa-arrow-down-a-z" aria-hidden="true"></i>
                                     <select id="shop-sort" onchange="applyShopFilters()">
                                         <option value="default">默认排序</option>
@@ -283,11 +284,11 @@
                                 <span class="coupon-summary" id="coupon-visible-count">0 条记录</span>
                             </div>
                             <div class="coupon-controls">
-                                <label class="shop-filter" for="coupon-search">
+                                <label class="shop-filter">
                                     <i class="fas fa-search" aria-hidden="true"></i>
                                     <input id="coupon-search" type="search" placeholder="搜索兑换码、商品或玩家" oninput="applyCouponFilters()">
                                 </label>
-                                <label class="shop-filter" for="coupon-status-filter">
+                                <label class="shop-filter">
                                     <i class="fas fa-filter" aria-hidden="true"></i>
                                     <select id="coupon-status-filter" onchange="applyCouponFilters()">
                                         <option value="all">全部状态</option>
@@ -314,7 +315,7 @@
                             </div>
                         </div>
                     </div>
-                    
+
                     <!-- 兑换码生成弹窗 -->
                     <div class="modal" id="generate-coupon-modal" aria-hidden="true" onclick="if (event.target === this) closeGenerateCouponModal()">
                         <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="generate-coupon-title">
@@ -351,7 +352,7 @@
                                     <button class="server-button small" onclick="addBundleItem()" type="button"><i aria-hidden="true" class="fas fa-plus"></i> 添加物品</button>
                                 </div>
                                 <datalist id="minecraft-item-options"></datalist>
-                                <div class="group"><input class="input" id="coupon-expires" placeholder=" " required="" type="date"><span class="highlight"></span><span class="bar"></span><label for="coupon-expires">过期时间</label></div>
+                                <div class="group"><input class="input" id="coupon-expires" required type="date"><span class="highlight"></span><span class="bar"></span><label for="coupon-expires">过期时间</label></div>
                                 <div class="group"><input class="input" id="coupon-designated" placeholder=" " title="玩家用户名" type="text"><span class="highlight"></span><span class="bar"></span><label for="coupon-designated">指定玩家（可选）</label></div>
                                 <div class="input-group">
                                     <label for="coupon-one-time">使用限制</label>
@@ -426,9 +427,9 @@
                     </div>
                 </div>
                 <!-- 签到系统页面 -->
-                
+
                 <!-- 修改技术支持页面内容 -->
-                
+
             <div id="admin-config" class="page-content admin-config-page" style="display: none;"><section id="admin-config-panel" class="admin-panel">
       <div class="admin-panel-heading config-heading">
         <div>
@@ -443,8 +444,8 @@
           <legend>Web 与管理员</legend>
           <div class="admin-field"><label for="httpPort">HTTP 端口</label><input id="httpPort" data-key="httpPort" type="number" min="1" max="65535"></div>
           <div class="admin-field"><label for="httpsPort">HTTPS 端口</label><input id="httpsPort" data-key="httpsPort" type="number" min="1" max="65535"></div>
-          <div class="admin-field"><label for="adminPath">管理员安全入口</label><input id="adminPath" data-key="adminPath" placeholder="/admin"></div>
-          <div class="admin-field"><label for="adminUsername">管理员账户</label><input id="adminUsername" data-key="adminUsername" autocomplete="username"></div>
+          <div class="admin-field"><label for="adminPath">管理员安全入口</label><input id="adminPath" data-key="adminPath" type="text" placeholder="/admin"></div>
+          <div class="admin-field"><label for="adminUsername">管理员账户</label><input id="adminUsername" data-key="adminUsername" type="text" autocomplete="username"></div>
           <div class="admin-field"><label for="adminPassword">新管理员密码</label><input id="adminPassword" data-key="adminPassword" type="password" minlength="8" autocomplete="new-password" placeholder="留空表示不修改"></div>
           <fieldset class="admin-field wide totp-settings">
             <legend>双重验证</legend>
@@ -457,7 +458,7 @@
             <div id="admin-totp-current-field" class="admin-field" hidden><label for="admin-totp-current-code">当前验证器验证码</label><input id="admin-totp-current-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
             <div id="admin-totp-enrollment" aria-hidden="true" hidden>
               <p>使用验证器扫描二维码，或手动输入密钥。</p>
-              <img id="admin-totp-qr" alt="双重验证二维码" width="192" height="192">
+              <img id="admin-totp-qr" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="双重验证二维码" width="192" height="192">
               <div class="totp-secret-actions"><code id="admin-totp-secret"></code><button id="admin-totp-copy-secret" class="admin-button secondary" type="button" disabled><i class="fas fa-copy" aria-hidden="true"></i><span>复制密钥</span></button></div>
               <div class="admin-field"><label for="admin-totp-confirm-code">新验证器验证码</label><input id="admin-totp-confirm-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
               <div class="admin-actions"><button id="admin-totp-confirm" class="admin-button primary" type="button">验证并启用</button>
@@ -469,28 +470,28 @@
             <legend>确认关闭双重验证</legend>
             <div class="admin-field"><label for="admin-totp-disable-password">管理员密码</label><input id="admin-totp-disable-password" type="password" autocomplete="current-password"></div>
             <div class="admin-field"><label for="admin-totp-disable-code">当前验证码</label><input id="admin-totp-disable-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
-            <div class="admin-actions"><button id="admin-totp-disable-confirm" class="admin-button danger" type="button">确认关闭</button><button id="admin-totp-disable-cancel" class="admin-button ghost" type="button">取消</button></div>
+            <div class="admin-actions"><button id="admin-totp-disable-confirm" class="admin-button danger-solid" type="button">确认关闭</button><button id="admin-totp-disable-cancel" class="admin-button ghost" type="button">取消</button></div>
           </fieldset>
           <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
-          <div class="admin-field"><label for="serverID">插件服务 ID（白名单/兑换）</label><input id="serverID" data-key="serverID"></div>
-          <div class="admin-field wide"><label for="webhookPath">Webhook 路径</label><input id="webhookPath" data-key="webhookPath"></div>
+          <div class="admin-field"><label for="serverID">插件服务 ID（白名单/兑换）</label><input id="serverID" data-key="serverID" type="text"></div>
+          <div class="admin-field wide"><label for="webhookPath">Webhook 路径</label><input id="webhookPath" data-key="webhookPath" type="text"></div>
           <div class="admin-field"><label for="signTimezoneOffset">登录/签到时区偏移</label><input id="signTimezoneOffset" data-key="signTimezoneOffset" type="number" min="-12" max="14"></div>
-          <div class="admin-field"><label for="maxOnlineTime">最长授权时长</label><input id="maxOnlineTime" data-key="maxOnlineTime" placeholder="例如 1h"></div>
+          <div class="admin-field"><label for="maxOnlineTime">最长授权时长</label><input id="maxOnlineTime" data-key="maxOnlineTime" type="text" placeholder="例如 1h"></div>
           <div class="admin-field"><label for="onlineMode">正版 UUID 查询</label><select id="onlineMode" data-key="onlineMode"><option value="false">停用</option><option value="true">开启</option></select></div>
         </fieldset>
 
         <fieldset class="admin-config-group">
           <legend>内网插件接口</legend>
-          <div class="admin-field"><label for="whitelistListen">白名单监听地址</label><input id="whitelistListen" data-key="whitelistListen" placeholder="127.0.0.1:18094"></div>
-          <div class="admin-field"><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" placeholder="127.0.0.1:18095"></div>
+          <div class="admin-field"><label for="whitelistListen">白名单监听地址</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
+          <div class="admin-field"><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">
           <legend>目录与证书</legend>
-          <div class="admin-field"><label for="staticDir">网页目录</label><input id="staticDir" data-key="staticDir"></div>
-          <div class="admin-field"><label for="avatarDir">头像目录</label><input id="avatarDir" data-key="avatarDir"></div>
-          <div class="admin-field"><label for="tlsCertFile">TLS 证书链</label><input id="tlsCertFile" data-key="tlsCertFile" placeholder="gbcserver/server.pem"></div>
-          <div class="admin-field"><label for="tlsKeyFile">TLS 私钥</label><input id="tlsKeyFile" data-key="tlsKeyFile" placeholder="gbcserver/server.key"></div>
+          <div class="admin-field"><label for="staticDir">网页目录</label><input id="staticDir" data-key="staticDir" type="text"></div>
+          <div class="admin-field"><label for="avatarDir">头像目录</label><input id="avatarDir" data-key="avatarDir" type="text"></div>
+          <div class="admin-field"><label for="tlsCertFile">TLS 证书链</label><input id="tlsCertFile" data-key="tlsCertFile" type="text" placeholder="gbcserver/server.pem"></div>
+          <div class="admin-field"><label for="tlsKeyFile">TLS 私钥</label><input id="tlsKeyFile" data-key="tlsKeyFile" type="text" placeholder="gbcserver/server.key"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">
@@ -498,58 +499,161 @@
           <details class="admin-config-details">
             <summary>SMTP 发件配置</summary>
             <div class="admin-config-details-grid">
-              <div class="admin-field"><label for="mailHost">SMTP 主机</label><input id="mailHost" data-key="mailHost"></div>
+              <div class="admin-field"><label for="mailHost">SMTP 主机</label><input id="mailHost" data-key="mailHost" type="text"></div>
               <div class="admin-field"><label for="mailPort">SMTP 端口</label><input id="mailPort" data-key="mailPort" type="number" min="1" max="65535"></div>
-              <div class="admin-field"><label for="mailUsername">SMTP 用户名</label><input id="mailUsername" data-key="mailUsername"></div>
+              <div class="admin-field"><label for="mailUsername">SMTP 用户名</label><input id="mailUsername" data-key="mailUsername" type="text"></div>
               <div class="admin-field"><label for="mailPassword">SMTP 新密码</label><input id="mailPassword" data-key="mailPassword" type="password" autocomplete="new-password" placeholder="留空表示不修改"></div>
-              <div class="admin-field"><label for="mailFromName">发件人名称</label><input id="mailFromName" data-key="mailFromName"></div>
+              <div class="admin-field"><label for="mailFromName">发件人名称</label><input id="mailFromName" data-key="mailFromName" type="text"></div>
               <div class="admin-field"><label for="mailFromAddress">发件地址</label><input id="mailFromAddress" data-key="mailFromAddress" type="email"></div>
               <div class="admin-field"><label for="mailSecure">SMTP 安全</label><select id="mailSecure" data-key="mailSecure"><option value="true">开启</option><option value="false">停用</option></select></div>
             </div>
           </details>
+          <details class="admin-config-details wide" id="mailTemplateSettings">
+            <summary>邮件模板自定义（支持 HTML）</summary>
+            <div class="mail-template-workspace">
+              <input id="mailTemplates" data-key="mailTemplates" type="hidden" value="">
+              <div class="mail-template-toolbar">
+                <div class="mail-scene-tabs" role="tablist" aria-label="邮件场景">
+                  <button type="button" class="mail-scene-tab active" role="tab" aria-selected="true" data-mail-scene="register">注册验证码</button>
+                  <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="reset">重置密码</button>
+                  <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="statusOutage">线路离线告警</button>
+                  <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="statusRecovery">线路恢复通知</button>
+                </div>
+                <div class="mail-mode-switch" role="group" aria-label="编辑模式">
+                  <button type="button" class="mail-mode-btn active" data-mail-mode="visual" aria-pressed="true">可视化配置</button>
+                  <button type="button" class="mail-mode-btn" data-mail-mode="html" aria-pressed="false">HTML 源码</button>
+                </div>
+              </div>
+              <div class="mail-template-body">
+                <div class="mail-template-editor">
+                  <div class="admin-field">
+                    <label for="mail-tpl-subject">邮件主题</label>
+                    <input id="mail-tpl-subject" type="text" autocomplete="off">
+                  </div>
+                  <div id="mail-tpl-visual-fields" class="mail-visual-fields">
+                    <div class="mail-visual-row">
+                      <div class="admin-field">
+                        <label for="mail-tpl-brand">品牌名称</label>
+                        <input id="mail-tpl-brand" type="text" autocomplete="off">
+                      </div>
+                      <div class="admin-field">
+                        <label for="mail-tpl-color-hex">主题色</label>
+                        <div class="mail-color-field">
+                          <input id="mail-tpl-color-picker" type="color" value="#2f6feb" aria-label="选择主题色">
+                          <input id="mail-tpl-color-hex" type="text" value="#2f6feb" maxlength="7" autocomplete="off" spellcheck="false" placeholder="#2f6feb">
+                        </div>
+                      </div>
+                    </div>
+                    <div class="admin-field">
+                      <label for="mail-tpl-title">邮件主标题</label>
+                      <input id="mail-tpl-title" type="text" autocomplete="off">
+                    </div>
+                    <div class="admin-field">
+                      <label for="mail-tpl-intro">引导说明</label>
+                      <textarea id="mail-tpl-intro" rows="3"></textarea>
+                    </div>
+                    <div class="mail-visual-row">
+                      <div class="admin-field">
+                        <label for="mail-tpl-highlight-label">重点信息标签</label>
+                        <input id="mail-tpl-highlight-label" type="text" autocomplete="off">
+                      </div>
+                      <div class="admin-field">
+                        <label for="mail-tpl-highlight-value">重点内容</label>
+                        <input id="mail-tpl-highlight-value" type="text" autocomplete="off">
+                      </div>
+                    </div>
+                    <div class="admin-field">
+                      <label for="mail-tpl-footer">页脚说明</label>
+                      <textarea id="mail-tpl-footer" rows="2"></textarea>
+                    </div>
+                  </div>
+                  <div id="mail-tpl-html-fields" class="mail-html-fields" hidden>
+                    <div class="mail-html-header">
+                      <label for="mail-tpl-html">自定义 HTML 源码</label>
+                      <button id="mail-tpl-import-visual" class="admin-button secondary" type="button">从可视化模板导入 HTML</button>
+                    </div>
+                    <textarea id="mail-tpl-html" rows="12" spellcheck="false" placeholder="留空将回退到可视化模板；支持完整 HTML、内联 CSS 与下方变量占位符"></textarea>
+                  </div>
+                  <div class="mail-vars-box">
+                    <span class="mail-vars-title">可用变量（点击插入）：</span>
+                    <div id="mail-tpl-vars" class="mail-vars-list"></div>
+                  </div>
+                  <div class="mail-editor-actions">
+                    <button id="mail-tpl-reset" class="admin-button warning" type="button">恢复当前场景默认</button>
+                  </div>
+                  <div class="mail-test-bar">
+                    <div class="admin-field">
+                      <label for="mail-test-to">发送测试邮件</label>
+                      <div class="mail-test-row">
+                        <input id="mail-test-to" type="email" autocomplete="email" placeholder="收件人邮箱，例如 ops@example.com">
+                        <button id="mail-test-send" class="admin-button secondary" type="button">发送测试</button>
+                      </div>
+                    </div>
+                    <p id="mail-tpl-status" class="admin-message mail-tpl-status" role="status" aria-live="polite"></p>
+                  </div>
+                </div>
+                <div class="mail-template-preview">
+                  <div class="mail-preview-header">
+                    <div class="mail-preview-meta">
+                      <span class="mail-preview-badge">实时预览</span>
+                      <strong id="mail-preview-subject">--</strong>
+                    </div>
+                    <div class="mail-preview-viewport" role="group" aria-label="预览宽度">
+                      <button type="button" class="mail-vp-btn active" data-mail-vp="desktop" aria-pressed="true">桌面</button>
+                      <button type="button" class="mail-vp-btn" data-mail-vp="mobile" aria-pressed="false">手机</button>
+                    </div>
+                  </div>
+                  <div class="mail-preview-stage" id="mail-preview-stage">
+                    <iframe id="mail-preview-frame" class="mail-preview-frame" title="邮件预览" sandbox=""></iframe>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
           <div class="admin-field wide status-list-field">
-            <label for="statusServers-list">状态目标</label>
-            <div id="statusServers-list" class="status-list" aria-live="polite"></div>
+            <label id="statusServers-label">状态目标</label>
+            <p class="admin-muted status-list-hint">A / AAAA 记录需填写端口（可由端口更新 Webhook 动态覆写）；SRV 记录自动解析 _minecraft._tcp.&lt;主机&gt;，端口可留空。</p>
+            <div id="statusServers-list" class="status-list" role="group" aria-labelledby="statusServers-label" aria-live="polite"></div>
             <input id="statusServers" data-key="statusServers" type="hidden" value="[]">
             <button id="addStatusServerButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态目标</button>
           </div>
           <details class="admin-config-details wide">
             <summary>备用状态 API</summary>
             <div class="admin-field wide status-list-field">
-              <label for="statusAPIs-list">状态 API</label>
-              <div id="statusAPIs-list" class="status-list" aria-live="polite"></div>
+              <label id="statusAPIs-label">状态 API</label>
+              <div id="statusAPIs-list" class="status-list" role="group" aria-labelledby="statusAPIs-label" aria-live="polite"></div>
               <input id="statusAPIs" data-key="statusAPIs" type="hidden" value="[]">
               <button id="addStatusAPIButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态 API</button>
             </div>
           </details>
-          <div class="admin-field"><label for="statusTimeout">状态超时</label><input id="statusTimeout" data-key="statusTimeout" placeholder="例如 5s"></div>
-          <div class="admin-field"><label for="statusCacheTTL">状态缓存</label><input id="statusCacheTTL" data-key="statusCacheTTL" placeholder="例如 25s"></div>
-          <div class="admin-field"><label for="statusMonitorInterval">采样间隔</label><input id="statusMonitorInterval" data-key="statusMonitorInterval" placeholder="例如 1m"></div>
-          <div class="admin-field"><label for="statusAlertAfter">离线告警阈值</label><input id="statusAlertAfter" data-key="statusAlertAfter" placeholder="例如 2m"></div>
+          <div class="admin-field"><label for="statusTimeout">状态超时</label><input id="statusTimeout" data-key="statusTimeout" type="text" placeholder="例如 5s"></div>
+          <div class="admin-field"><label for="statusCacheTTL">状态缓存</label><input id="statusCacheTTL" data-key="statusCacheTTL" type="text" placeholder="例如 25s"></div>
+          <div class="admin-field"><label for="statusMonitorInterval">采样间隔</label><input id="statusMonitorInterval" data-key="statusMonitorInterval" type="text" placeholder="例如 1m"></div>
+          <div class="admin-field"><label for="statusAlertAfter">离线告警阈值</label><input id="statusAlertAfter" data-key="statusAlertAfter" type="text" placeholder="例如 2m"></div>
           <details class="admin-config-details wide" id="statusAlertSettings">
             <summary>告警通知</summary>
             <div class="admin-config-details-grid">
               <div class="admin-field">
-                <label class="admin-toggle" for="statusAlertEmailEnabled"><span>邮件告警</span><input id="statusAlertEmailEnabled" data-key="statusAlertEmailEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
+                <label class="admin-toggle"><span>邮件告警</span><input id="statusAlertEmailEnabled" data-key="statusAlertEmailEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
                 <div class="admin-alert-target" data-alert-target="statusAlertEmailEnabled"><label for="statusAlertEmail">收件邮箱</label><input id="statusAlertEmail" data-key="statusAlertEmail" type="email" autocomplete="email"></div>
               </div>
               <div class="admin-field">
-                <label class="admin-toggle" for="statusAlertWebhookEnabled"><span>Webhook 告警</span><input id="statusAlertWebhookEnabled" data-key="statusAlertWebhookEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
+                <label class="admin-toggle"><span>Webhook 告警</span><input id="statusAlertWebhookEnabled" data-key="statusAlertWebhookEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
                 <div class="admin-alert-target" data-alert-target="statusAlertWebhookEnabled"><label for="statusAlertWebhookURL">Webhook 地址</label><input id="statusAlertWebhookURL" data-key="statusAlertWebhookURL" type="url" autocomplete="url" placeholder="留空表示不修改"></div>
               </div>
               <div class="admin-field">
-                <label class="admin-toggle" for="statusAlertRecoveryEnabled"><span>线路恢复后通知</span><input id="statusAlertRecoveryEnabled" data-key="statusAlertRecoveryEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
+                <label class="admin-toggle"><span>线路恢复后通知</span><input id="statusAlertRecoveryEnabled" data-key="statusAlertRecoveryEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
               </div>
             </div>
           </details>
-          <div class="admin-field wide"><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint"></div>
-          <div class="admin-field"><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" placeholder="例如 5s"></div>
+          <div class="admin-field wide"><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
+          <div class="admin-field"><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" type="text" placeholder="例如 5s"></div>
         </fieldset>
 
         <div class="admin-actions config-actions">
           <button id="saveConfigButton" class="admin-button primary" type="submit">保存配置</button>
           <button id="refreshButton" class="admin-button secondary" type="button">重新读取</button>
-          <button id="reloadServiceButton" class="admin-button secondary" type="button">重新加载服务</button>
+          <button id="reloadServiceButton" class="admin-button warning" type="button">重新加载服务</button>
           <button id="stopServiceButton" class="admin-button danger" type="button">停止服务</button>
           <button id="installAutostartButton" class="admin-button secondary" type="button">安装开机自启</button>
           <button id="uninstallAutostartButton" class="admin-button danger" type="button">移除开机自启</button>
@@ -633,7 +737,28 @@
                 </form>
             </div>
         </div>
-        
+
+        <div class="modal" id="admin-confirm-modal" aria-hidden="true">
+            <div class="modal-content" role="alertdialog" aria-modal="true" aria-labelledby="admin-confirm-title" aria-describedby="admin-confirm-message">
+                <button class="close-button" type="button" id="admin-confirm-close" aria-label="关闭窗口" title="关闭窗口"><i aria-hidden="true" class="fas fa-xmark"></i></button>
+                <div class="modal-header">
+                    <span class="modal-heading-icon is-danger" id="admin-confirm-icon-wrap" aria-hidden="true"><i id="admin-confirm-icon" class="fas fa-triangle-exclamation"></i></span>
+                    <h2 id="admin-confirm-title">确认危险操作</h2>
+                </div>
+                <div class="modal-body admin-confirm-body">
+                    <p id="admin-confirm-message" class="admin-confirm-message"></p>
+                    <label class="admin-confirm-ack" id="admin-confirm-ack-wrap" hidden>
+                        <input id="admin-confirm-ack" type="checkbox">
+                        <span id="admin-confirm-ack-text">我已了解此操作后果并确认继续</span>
+                    </label>
+                </div>
+                <div class="modal-footer">
+                    <button class="server-button" id="admin-confirm-cancel" type="button">取消</button>
+                    <button class="server-button danger-solid" id="admin-confirm-ok" type="button">确认执行</button>
+                </div>
+            </div>
+        </div>
+
     </div>
 
 

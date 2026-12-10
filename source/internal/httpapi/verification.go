@@ -74,7 +74,14 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 				return
 			}
 		}
-		if err := s.Config.MailSender.Send(request.Context(), email, "邮箱验证", fmt.Sprintf("验证码：%s", code)); err != nil {
+		mailMessage := s.renderMailForScene(request.Context(), mailSceneRegister, map[string]string{
+			"username":       name,
+			"email":          email,
+			"code":           code,
+			"expiresMinutes": "5",
+		})
+		mailMessage.To = email
+		if err := s.sendMail(request.Context(), mailMessage); err != nil {
 			writePlain(writer, http.StatusOK, "发送验证邮件失败，请稍后再试。")
 			return
 		}
@@ -127,7 +134,14 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		if err := s.Config.MailSender.Send(request.Context(), email, "密码修改验证码", fmt.Sprintf("验证码：%s", code)); err != nil {
+		mailMessage := s.renderMailForScene(request.Context(), mailSceneReset, map[string]string{
+			"username":       name,
+			"email":          email,
+			"code":           code,
+			"expiresMinutes": "5",
+		})
+		mailMessage.To = email
+		if err := s.sendMail(request.Context(), mailMessage); err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}

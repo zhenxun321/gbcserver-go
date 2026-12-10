@@ -1257,8 +1257,25 @@
 
                         const addr = document.createElement('div');
                         addr.className = 'server-address';
-                        safeSetText(addr, `${server.host}:${server.port}`);
+                        const isSRV = server.recordType === 'srv';
+                        const mainAddress = isSRV
+                            ? (server.address || server.host || '')
+                            : (server.host && server.host.includes(':') && !server.host.startsWith('[')
+                                ? `[${server.host}]:${server.port}`
+                                : `${server.host}:${server.port}`);
+                        safeSetText(addr, mainAddress);
                         info.appendChild(addr);
+
+                        if (isSRV && server.resolvedHost && server.resolvedPort) {
+                            const resolved = document.createElement('div');
+                            resolved.className = 'server-address';
+                            const resolvedHostText = String(server.resolvedHost).includes(':') && !String(server.resolvedHost).startsWith('[')
+                                ? `[${server.resolvedHost}]`
+                                : server.resolvedHost;
+                            const prefix = server.resolvedViaSRV ? 'SRV' : 'SRV 回退';
+                            safeSetText(resolved, `${prefix}: ${resolvedHostText}:${server.resolvedPort}`);
+                            info.appendChild(resolved);
+                        }
 
                         if (server.source || server.latencyMs) {
                             const probe = document.createElement('div');

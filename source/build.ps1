@@ -1,5 +1,5 @@
 param(
-    [string]$OutputDirectory = "目标文件/v1.0.3-build",
+    [string]$OutputDirectory = "目标文件/v1.0.4-build",
     [string]$SigningCertificateThumbprint = '',
     [switch]$RequireWindowsSignature
 )

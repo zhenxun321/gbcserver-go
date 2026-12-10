@@ -185,9 +185,12 @@ paths:
                 mailFromName: { type: string }
                 mailFromAddress: { type: string, format: email }
                 mailSecure: { type: string, enum: ['true', 'false'] }
+                mailTemplates:
+                  type: string
+                  description: JSON 对象字符串，按场景（register/reset/statusOutage/statusRecovery）保存邮件主题、可视化配置或自定义 HTML 模板；留空使用默认模板。
                 statusServers:
                   type: string
-                  description: JSON 列表字符串，例如 [{"name":"电信线路","host":"v4.example","port":25565}]；兼容旧的 name=host:port 格式，名称支持中文。
+                  description: JSON 列表字符串，例如 [{"name":"电信线路","recordType":"a","host":"v4.example","port":25565},{"name":"主线SRV","recordType":"srv","host":"mc.example"}]；兼容旧的 name=host:port 与 name=srv://host 格式，名称支持中文。
                 statusAPIs:
                   type: string
                   description: JSON 列表字符串，例如 [{"name":"mcsrvstat","url":"https://api.mcsrvstat.us/3/{hostport}"}]；留空使用 mcsrvstat、mcapi.us、minetools 三个默认接口，[] 或 none 禁用。

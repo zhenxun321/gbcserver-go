@@ -239,6 +239,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 				writePlain(w, 403, "Host mismatch")
 				return
 			}
+			if recordType, err := NormalizeStatusRecordType(server.RecordType); err == nil && recordType == StatusRecordTypeSRV {
+				writePlain(w, 400, "SRV server uses DNS SRV resolution and does not accept port webhook updates")
+				return
+			}
 			break
 		}
 	}
@@ -294,7 +298,7 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if data == nil {
 			probeStarted := time.Now()
-			data = s.probeStatus(r.Context(), target.Host, target.Port)
+			data = s.probeStatusTarget(r.Context(), target)
 			if _, ok := data["latencyMs"]; !ok {
 				data["latencyMs"] = time.Since(probeStarted).Milliseconds()
 			}
@@ -312,8 +316,20 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		if checkedAt > latestCheckedAt || len(result) == 0 {
 			latestCheckedAt = checkedAt
 		}
+		effectivePort := target.Port
+		if resolvedPort, ok := statusIntValue(data["resolvedPort"]); ok && resolvedPort > 0 {
+			effectivePort = resolvedPort
+		}
+		if target.RecordType == StatusRecordTypeSRV && effectivePort <= 0 {
+			effectivePort = 25565
+		}
+		displayAddress := target.Host
+		if target.RecordType != StatusRecordTypeSRV {
+			displayAddress = net.JoinHostPort(target.Host, strconv.Itoa(effectivePort))
+		}
 		item := map[string]any{
-			"name": target.Name, "host": target.Host, "port": target.Port,
+			"name": target.Name, "host": target.Host, "port": effectivePort,
+			"recordType": target.RecordType, "address": displayAddress,
 			"checkedAt": checkedAt, "availabilityPercent": history.AvailabilityPercent,
 			"sampleCount7d": history.SampleCount7d, "samples": history.Samples,
 		}
@@ -346,23 +362,44 @@ func (s *Server) cacheStatus(key string, data map[string]any) {
 // probeStatus 先尝试 Minecraft TCP，再按配置顺序尝试第三方状态 API。
 // 直连成功时保持旧的低延迟路径；直连失败时第三方结果可恢复状态页可用性。
 func (s *Server) probeStatus(ctx context.Context, host string, port int) map[string]any {
+	return s.probeStatusTarget(ctx, statusTarget{Host: host, Port: port, RecordType: StatusRecordTypeA})
+}
+
+func (s *Server) probeStatusTarget(ctx context.Context, target statusTarget) map[string]any {
 	started := time.Now()
-	data := s.probeStatusResult(ctx, host, port)
+	dialHost, dialPort, resolvedViaSRV, srvErr := s.resolveStatusTarget(ctx, target)
+	omitPortForSRV := target.RecordType == StatusRecordTypeSRV && !resolvedViaSRV && target.Port == 0
+	data := s.probeStatusResult(ctx, dialHost, dialPort, target.Host, omitPortForSRV)
 	if data != nil {
 		if _, exists := data["latencyMs"]; !exists {
 			data["latencyMs"] = time.Since(started).Milliseconds()
+		}
+		data["recordType"] = target.RecordType
+		if target.RecordType == StatusRecordTypeSRV {
+			data["resolvedHost"] = dialHost
+			data["resolvedPort"] = dialPort
+			data["resolvedViaSRV"] = resolvedViaSRV
+			if srvErr != nil {
+				if online, _ := data["online"].(bool); !online {
+					if existingErr, _ := data["error"].(string); existingErr != "" {
+						data["error"] = fmt.Sprintf("SRV 解析失败(%v); 回退检测失败(%s)", srvErr, existingErr)
+					} else {
+						data["error"] = fmt.Sprintf("SRV 解析失败: %v", srvErr)
+					}
+				}
+			}
 		}
 	}
 	return data
 }
 
-func (s *Server) probeStatusResult(ctx context.Context, host string, port int) map[string]any {
+func (s *Server) probeStatusResult(ctx context.Context, dialHost string, dialPort int, handshakeHost string, omitPortForSRV bool) map[string]any {
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	directResults := make(chan map[string]any, 1)
 	fallbackResults := make(chan map[string]any, 1)
-	go func() { directResults <- s.probeDirectStatus(probeCtx, host, port) }()
-	go func() { fallbackResults <- s.probeStatusFallback(probeCtx, host, port) }()
+	go func() { directResults <- s.probeDirectStatus(probeCtx, dialHost, dialPort, handshakeHost) }()
+	go func() { fallbackResults <- s.probeStatusFallback(probeCtx, dialHost, dialPort, omitPortForSRV) }()
 
 	var direct map[string]any
 	for completed := 0; completed < 2; completed++ {
@@ -390,8 +427,11 @@ func (s *Server) probeStatusResult(ctx context.Context, host string, port int) m
 	return statusProbeFailure(errors.New("状态检测失败"))
 }
 
-func (s *Server) probeDirectStatus(ctx context.Context, host string, port int) map[string]any {
-	address := net.JoinHostPort(host, strconv.Itoa(port))
+func (s *Server) probeDirectStatus(ctx context.Context, dialHost string, dialPort int, handshakeHost string) map[string]any {
+	if strings.TrimSpace(handshakeHost) == "" {
+		handshakeHost = dialHost
+	}
+	address := net.JoinHostPort(dialHost, strconv.Itoa(dialPort))
 	dialer := net.Dialer{Timeout: s.Config.StatusTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -403,7 +443,7 @@ func (s *Server) probeDirectStatus(ctx context.Context, host string, port int) m
 		deadline = contextDeadline
 	}
 	_ = conn.SetDeadline(deadline)
-	if err := writeStatusPacket(conn, buildStatusHandshake(host, port)); err != nil {
+	if err := writeStatusPacket(conn, buildStatusHandshake(handshakeHost, dialPort)); err != nil {
 		return statusProbeFailure(err)
 	}
 	if err := writeStatusPacket(conn, []byte{0}); err != nil {
@@ -448,7 +488,7 @@ func (s *Server) probeDirectStatus(ctx context.Context, host string, port int) m
 	}
 }
 
-func (s *Server) probeStatusFallback(ctx context.Context, host string, port int) map[string]any {
+func (s *Server) probeStatusFallback(ctx context.Context, host string, port int, omitPortForSRV bool) map[string]any {
 	apis := s.Config.StatusAPIs
 	if len(apis) == 0 {
 		return nil
@@ -463,7 +503,7 @@ func (s *Server) probeStatusFallback(ctx context.Context, host string, port int)
 	for _, api := range apis {
 		api := api
 		go func() {
-			data, err := s.fetchStatusAPI(fallbackCtx, api, host, port)
+			data, err := s.fetchStatusAPI(fallbackCtx, api, host, port, omitPortForSRV)
 			if err == nil {
 				select {
 				case results <- data:
@@ -483,12 +523,12 @@ func (s *Server) probeStatusFallback(ctx context.Context, host string, port int)
 	return nil
 }
 
-func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host string, port int) (map[string]any, error) {
+func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host string, port int, omitPortForSRV bool) (map[string]any, error) {
 	name := strings.TrimSpace(api.Name)
 	if name == "" {
 		name = "status-api"
 	}
-	target, err := expandStatusURL(api.URLTemplate, host, port)
+	target, err := expandStatusURLWithOptions(api.URLTemplate, host, port, omitPortForSRV)
 	if err != nil {
 		return nil, err
 	}
@@ -529,6 +569,10 @@ func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host s
 }
 
 func expandStatusURL(template, host string, port int) (string, error) {
+	return expandStatusURLWithOptions(template, host, port, false)
+}
+
+func expandStatusURLWithOptions(template, host string, port int, omitPortForSRV bool) (string, error) {
 	template = strings.TrimSpace(template)
 	if template == "" {
 		return "", errors.New("状态 API URL 为空")
@@ -543,7 +587,9 @@ func expandStatusURL(template, host string, port int) (string, error) {
 	hostPath := url.PathEscape(hostValue)
 	hostQuery := url.QueryEscape(hostValue)
 	hostPort := hostPath + ":" + strconv.Itoa(port)
-	if strings.Contains(hostValue, ":") {
+	if omitPortForSRV {
+		hostPort = hostPath
+	} else if strings.Contains(hostValue, ":") {
 		hostPort = url.PathEscape(net.JoinHostPort(hostValue, strconv.Itoa(port)))
 	}
 	return strings.NewReplacer(

@@ -50,6 +50,17 @@ func TestParseStatusServersSupportsNodeJSONAndChineseNames(t *testing.T) {
 	if _, err := parseStatusServers(`[{"name":"坏\n名称","host":"127.0.0.1","port":25565}]`); err == nil {
 		t.Fatal("状态目标名称不应接受换行")
 	}
+	servers, err = parseStatusServers(`[{"name":"SRV主线","recordType":"srv","host":"play.example.test"},{"name":"SRV回退","recordType":"srv","host":"play2.example.test","port":25570}]`)
+	if err != nil || len(servers) != 2 || servers[0].RecordType != "srv" || servers[0].DefaultPort != 0 || servers[1].DefaultPort != 25570 {
+		t.Fatalf("SRV JSON 状态目标解析错误: %+v %v", servers, err)
+	}
+	servers, err = parseStatusServers("SRV主线=srv://play.example.test,直连=127.0.0.1:25565")
+	if err != nil || len(servers) != 2 || servers[0].RecordType != "srv" || servers[0].Host != "play.example.test" || servers[1].RecordType != "a" {
+		t.Fatalf("SRV 逗号格式解析错误: %+v %v", servers, err)
+	}
+	if _, err := parseStatusServers(`[{"name":"SRV用IP","recordType":"srv","host":"127.0.0.1"}]`); err == nil {
+		t.Fatal("SRV 状态目标不应接受 IP 地址")
+	}
 }
 
 func captureCommand(t *testing.T, args []string) (int, string) {

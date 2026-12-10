@@ -17,6 +17,7 @@ button, a { transition: color 160ms ease, background-color 160ms ease, border-co
     background: var(--surface);
     border-bottom: 1px solid var(--line);
     backdrop-filter: none;
+    box-shadow: 0 2px 16px rgba(24, 56, 110, 0.035);
 }
 .welcome-page nav .brand, .status-brand {
     display: inline-flex;
@@ -38,7 +39,15 @@ button, a { transition: color 160ms ease, background-color 160ms ease, border-co
     background-position: center 53%;
 }
 .welcome-page #header::before { background: rgba(8, 20, 33, 0.24); }
-.welcome-page #header::after { display: none; }
+.welcome-page #header::after {
+    display: block;
+    right: max(28px, calc((100% - 1200px) / 2));
+    bottom: 32px;
+    width: 12px;
+    height: 12px;
+    background: #fff;
+    box-shadow: -18px 0 0 rgba(255,255,255,.6), -36px 0 0 rgba(255,255,255,.25), 0 -18px 0 rgba(255,255,255,.35);
+}
 .welcome-page #header .container {
     width: min(1256px, 100%);
     min-height: inherit;
@@ -47,8 +56,10 @@ button, a { transition: color 160ms ease, background-color 160ms ease, border-co
 }
 .welcome-page #header .container::before {
     padding: 0;
+    padding-left: 12px;
     margin-bottom: 20px;
     border: 0;
+    border-left: 3px solid #85bbff;
     background: none;
     color: #e7f0ff;
     font-size: 12px;
@@ -57,11 +68,11 @@ button, a { transition: color 160ms ease, background-color 160ms ease, border-co
 .welcome-page #header h1 { font-size: 52px; line-height: 1.24; margin-bottom: 20px; text-shadow: 0 2px 12px rgba(0,0,0,.16); }
 .welcome-page #header p { font-size: 16px; color: #edf3fb; line-height: 1.9; }
 .welcome-page #header .hero-actions { margin-top: 30px; gap: 12px; }
-.welcome-page #header .hero-actions a { border-radius: 8px; padding: 11px 20px; background: rgba(14, 27, 43, 0.36); border-color: rgba(255,255,255,.5); font-size: 14px; }
+.welcome-page #header .hero-actions a { border-radius: 8px; padding: 11px 20px; background: rgba(14, 27, 43, 0.36); border-color: rgba(255,255,255,.5); font-size: 14px; transition: transform 180ms ease, background-color 180ms ease, box-shadow 180ms ease; }
 .welcome-page #header .hero-actions a:first-child { background: #fff; color: #234d91; border-color: #fff; }
-.welcome-page #header .hero-actions a:hover { background: #eaf1ff; color: #234d91; border-color: #eaf1ff; }
+.welcome-page #header .hero-actions a:hover { background: #eaf1ff; color: #234d91; border-color: #eaf1ff; transform: translateY(-3px); box-shadow: 0 8px 24px rgba(0,0,0,.15); }
 .hero-live { font-size: 12px; color: #e3edfb; font-weight: 500; }
-.live-dot { background: #83ddb6; box-shadow: 0 0 0 4px rgba(131,221,182,.14); }
+.live-dot { background: #83ddb6; box-shadow: 0 0 0 4px rgba(131,221,182,.14); animation: live-breathe 3s ease-in-out infinite; }
 .server-signals { background: var(--surface); color: var(--ink); border-bottom: 1px solid var(--line); }
 .signals-inner { width: min(1200px, calc(100% - 56px)); padding: 42px 0; gap: 44px; align-items: center; }
 .signals-intro h2 { font-size: 23px; line-height: 1.55; max-width: 370px; color: var(--ink-strong); }
@@ -69,7 +80,7 @@ button, a { transition: color 160ms ease, background-color 160ms ease, border-co
 .signals-kicker, .section-kicker { color: var(--primary); font-size: 12px; font-weight: 600; }
 .signal { gap: 10px; border-color: var(--line); }
 .signal strong { color: var(--ink-strong); font-size: 15px; }
-.signal-number { color: var(--primary); font-size: 13px; }
+.signal-number { display: inline-grid; place-items: center; width: 30px; height: 30px; background: var(--primary-soft); border-radius: 6px; color: var(--primary); font-size: 13px; }
 .welcome-page #introduction { background: var(--page); padding: 12px 0 32px; }
 .welcome-page #introduction > .container { width: min(1200px, calc(100% - 56px)); gap: 64px; padding: 72px 0; }
 .welcome-page #introduction > .container::before, .welcome-page #introduction > .container::after,
@@ -100,9 +111,9 @@ html .system-page .back-home { padding: 6px 0; border: 0; border-radius: 0; back
 html .system-page .back-home:hover { background: transparent; color: var(--primary); }
 html .system-page .login-theme-button { background: var(--surface); color: var(--muted); border-color: var(--line); border-radius: 8px; box-shadow: none; backdrop-filter: none; transform: none; }
 html .system-page .login-theme-button:hover { color: var(--primary); background: var(--primary-soft); }
-html .system-page .login-card { width: min(100%, 424px); padding: 36px 36px 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-raised); backdrop-filter: none; }
+html .system-page .login-card { width: min(100%, 424px); padding: 72px 36px 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 18px 60px rgba(24,70,136,.1), 0 1px 0 var(--card-sheen) inset; backdrop-filter: none; }
 .system-page .login-logo { margin-bottom: 28px; }
-html .system-page .login-logo-image { width: 64px; height: 64px; margin-bottom: 14px; border-radius: 8px; box-shadow: none; }
+html .system-page .login-logo-image { position: relative; width: 64px; height: 64px; margin-bottom: 14px; border-radius: 8px; box-shadow: 0 0 0 6px var(--surface), 0 6px 16px rgba(0,0,0,.14); }
 html .system-page .login-logo-kicker { display: block; margin-bottom: 9px; padding: 0; border: 0; background: none; color: var(--primary); font-size: 12px; }
 .system-page .login-logo h1 { overflow-wrap: anywhere; font-size: 24px; line-height: 1.5; }
 html .system-page .login-logo p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
@@ -141,14 +152,14 @@ html .system-page .admin-login-button:hover, html .system-page .admin-login-butt
 /* 管理系统采用无外框的内容区，只为数据项、商品和弹窗保留卡片。 */
 html .system-page .main-system { background: var(--page); }
 .system-page .sidebar { background: var(--sidebar); border-right: 1px solid var(--line); box-shadow: none; }
-.system-page .sidebar-header { padding: 30px 24px 24px; border-color: var(--line); background: transparent; }
+.system-page .sidebar-header { position: relative; overflow: hidden; padding: 30px 24px 24px; border-color: var(--line); background: var(--surface-soft); }
 .system-page .sidebar-header::before { width: 34px; height: 34px; content: ""; margin-bottom: 12px; border-radius: 8px; background: url("images/logo.png") center / cover; }
 .system-page .sidebar-header h2 { font-size: 17px; }
 .system-page .sidebar-header p { font-size: 12px; }
 .system-page .nav-item { border: 0; border-radius: 8px; min-height: 44px; margin: 3px 14px; padding: 11px 12px; gap: 12px; }
 .system-page .sidebar-header + .nav-item { margin-top: 20px; }
 .system-page .nav-item:hover { transform: none; color: var(--ink); background: var(--surface-soft); }
-.system-page .nav-item.active { background: var(--primary-soft); color: var(--primary); }
+.system-page .nav-item.active { background: var(--primary-soft); color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
 .system-page .nav-item.active::before { display: none; }
 .system-page .nav-text { font-size: 13px; }
 .system-page .nav-icon { font-size: 15px; }
@@ -168,7 +179,7 @@ html .system-page .user-center-header { background: transparent; }
 .system-page .user-center-content { padding: 0; }
 .system-page .player-overview { grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr); gap: 24px; }
 .system-page .connection-panel, .system-page .account-summary-panel { padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); }
-.system-page .connection-icon { border: 0; }
+.system-page .connection-icon { border: 0; box-shadow: 0 0 0 5px var(--surface-soft); }
 .system-page .connection-account { padding: 18px 0; border-left: 0; border-block: 1px solid var(--line); background: transparent; }
 .system-page .connection-account strong { font-size: 15px; }
 .system-page .overview-stat { padding: 12px 0; border: 0; background: transparent; }
@@ -192,8 +203,8 @@ html .system-page .user-center-header { background: transparent; }
 .system-page td { padding: 16px; font-size: 13px; }
 .system-page tbody tr:last-child td { border-bottom: 0; }
 .system-page .server-grid, .system-page .shop-grid { gap: 20px; }
-.system-page .server-card { padding: 24px; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); }
-.system-page .server-card.offline { border-color: var(--line); }
+.system-page .server-card { padding: 24px; border: 1px solid var(--line); border-top: 3px solid var(--success); background: var(--surface); box-shadow: var(--shadow); }
+.system-page .server-card.offline { border-color: var(--line); border-top-color: var(--danger); }
 .system-page .server-card:hover { transform: none; border-color: var(--line-strong); box-shadow: var(--shadow); }
 .system-page .server-name { font-size: 16px; }
 .system-page .server-address, .system-page .server-motd { font-size: 13px; }
@@ -216,20 +227,18 @@ html .system-page .user-center-header { background: transparent; }
 .system-page .calendar-day.today { background: var(--primary-soft); color: var(--primary); }
 .system-page .calendar-day.signed { background: var(--success-soft); color: var(--success); }
 .system-page .calendar-day.unsigned { background: var(--surface-soft); color: var(--muted); }
-html .system-page .modal { background: var(--overlay); backdrop-filter: blur(6px); }
-html .system-page .modal-content { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-raised); }
 
 /* 状态页在两种主题中使用同一套状态色和清楚的行分隔。 */
 .status-login { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font-size: 13px; }
 .status-page .container { width: min(1256px, 100%); padding: 56px 28px; }
-.status-page .page-heading { margin-bottom: 32px; }
+.status-page .page-heading { margin-bottom: 32px; padding-left: 78px; }
 .status-page .page-heading::after, .status-board::after { display: none; }
 .status-page .page-heading p { margin-bottom: 12px; font-size: 12px; }
 .status-page h1 { font-size: 28px; }
 .status-page .page-heading span { margin-top: 12px; font-size: 13px; }
-.status-page .status-board { border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
+.status-page .status-board { border: 1px solid var(--line); border-top: 3px solid var(--primary); border-radius: 8px; box-shadow: var(--shadow-raised); }
 .status-page .server-item { min-height: 88px; padding: 24px; grid-template-columns: minmax(140px, 1.1fr) minmax(220px, 1.8fr) 90px minmax(130px, .8fr); }
-.status-page .server-item::before { display: none; }
+.status-page .server-item::before { display: block; top: 30px; bottom: 30px; left: 0; width: 3px; }
 .status-page .server-item:nth-child(even) { background: var(--surface); }
 .status-page .server-item:hover { background: var(--surface-soft); }
 .status-page .server-name { font-size: 14px; font-weight: 650; }
@@ -309,22 +318,7 @@ html .system-page .modal-content { border: 1px solid var(--line); border-radius:
 }
 
 /* 方块与细网格呼应游戏主题，装饰不参与点击与布局。 */
-.welcome-page nav, .status-header { box-shadow: 0 2px 16px rgba(24, 56, 110, 0.035); }
 .welcome-page nav .brand img, .status-brand img { box-shadow: 0 0 0 3px var(--primary-soft); }
-.welcome-page #header::after {
-    display: block;
-    right: max(28px, calc((100% - 1200px) / 2));
-    bottom: 32px;
-    width: 12px;
-    height: 12px;
-    background: #fff;
-    box-shadow: -18px 0 0 rgba(255,255,255,.6), -36px 0 0 rgba(255,255,255,.25), 0 -18px 0 rgba(255,255,255,.35);
-}
-.welcome-page #header .container::before { padding-left: 12px; border-left: 3px solid #85bbff; }
-.welcome-page #header .hero-actions a { transition: transform 180ms ease, background-color 180ms ease, box-shadow 180ms ease; }
-.welcome-page #header .hero-actions a:hover { transform: translateY(-3px); box-shadow: 0 8px 24px rgba(0,0,0,.15); }
-.live-dot { animation: live-breathe 3s ease-in-out infinite; }
-.signal-number { display: inline-grid; place-items: center; width: 30px; height: 30px; background: var(--primary-soft); border-radius: 6px; }
 .signal:nth-child(2) .signal-number { color: var(--success); background: var(--success-soft); }
 .signal:nth-child(3) .signal-number { color: var(--warning); background: var(--warning-soft); }
 .welcome-page #introduction .img img { box-shadow: 8px 8px 0 var(--primary-soft), var(--shadow); transition: transform 220ms ease, box-shadow 220ms ease; }
@@ -351,18 +345,14 @@ html .system-page .login-container::before {
 .scene-block-three { top: 580px; left: calc(50% - 380px); width: 40px; height: 40px; transform: rotate(8deg); animation-delay: -2s; }
 .scene-block-four { top: 190px; right: calc(50% - 360px); width: 32px; height: 32px; transform: rotate(-8deg); animation-delay: -6s; }
 .scene-block-three::before, .scene-block-four::before, .scene-block-three::after, .scene-block-four::after { display: none; }
-html .system-page .login-card { padding-top: 72px; box-shadow: 0 18px 60px rgba(24,70,136,.1), 0 1px 0 var(--card-sheen) inset; }
 html[data-theme="dark"] .system-page .login-card { box-shadow: 0 18px 60px rgba(0,0,0,.3), 0 1px 0 var(--card-sheen) inset; }
 .system-page .login-card::before { display: none; }
 .system-page .login-card::after { display: block; right: 18px; top: 18px; bottom: auto; width: 6px; height: 6px; border-radius: 0; background: rgba(255,255,255,.85); box-shadow: -10px 0 0 rgba(255,255,255,.45), -20px 0 0 rgba(255,255,255,.2); }
-html .system-page .login-logo-image { position: relative; box-shadow: 0 0 0 6px var(--surface), 0 6px 16px rgba(0,0,0,.14); }
 .system-page .login-logo-kicker { padding-top: 4px; }
 .system-page .login-button:not(.admin-login-button) { box-shadow: 0 5px 14px var(--focus), inset 0 1px 0 rgba(255,255,255,.18); transition: transform 180ms ease, box-shadow 180ms ease, background-color 180ms ease; }
 .system-page .login-button:not(.admin-login-button):hover { transform: translateY(-2px); box-shadow: 0 8px 20px var(--focus); }
 .system-page .login-button:not(.admin-login-button):active { transform: translateY(0); }
-.system-page .sidebar-header { position: relative; overflow: hidden; background: var(--surface-soft); }
 .system-page .sidebar-header::after { content: ""; position: absolute; width: 58px; height: 58px; right: -18px; top: 25px; border: 1px solid var(--decor-line); border-radius: 6px; transform: rotate(25deg); box-shadow: 0 0 0 12px var(--decor-fill); pointer-events: none; }
-.system-page .nav-item.active { box-shadow: inset 3px 0 0 var(--primary); }
 .system-page .connection-panel, .system-page .account-summary-panel, .system-page .server-card, .system-page .info-card,
 .system-page .admin-summary-strip > div, .system-page .shop-item-card {
     position: relative; box-shadow: 0 5px 20px rgba(24,56,110,.045), 0 1px 0 var(--card-sheen) inset;
@@ -374,26 +364,20 @@ html .system-page .login-logo-image { position: relative; box-shadow: 0 0 0 6px 
 .system-page .account-summary-panel::before, .system-page .admin-summary-strip > div:nth-child(2)::before { background: var(--success); }
 .system-page .admin-summary-strip > div:nth-child(3)::before { background: var(--warning); }
 .system-page .admin-summary-strip > div:nth-child(4)::before { background: var(--danger); }
-.system-page .connection-icon { box-shadow: 0 0 0 5px var(--surface-soft); }
-.system-page .server-card { border-top: 3px solid var(--success); }
-.system-page .server-card.offline { border-top-color: var(--danger); }
 .system-page .quick-action > :last-child { transition: transform 180ms ease; }
 .system-page .quick-action:hover > :last-child { transform: translateX(3px); }
 .system-page .item-image img { transition: transform 240ms ease; }
 .system-page .shop-item-card:hover .item-image img { transform: scale(1.025); }
-.status-page .page-heading { padding-left: 78px; }
 .status-page .page-heading::before {
     content: "\f233"; position: absolute; left: 0; top: 25px; display: grid; place-items: center;
     width: 56px; height: 56px; border: 1px solid var(--line); border-radius: 8px;
-    background: var(--primary-soft); color: var(--primary); font: 900 22px "Font Awesome 6 Free";
+    background: var(--primary-soft); color: var(--primary); font: 900 22px "Font Awesome 6 Free", sans-serif;
     box-shadow: 5px 5px 0 var(--surface-hover);
 }
 .status-page .page-heading::after {
     display: block; width: 96px; height: 64px; top: 24px; right: 0; border: 0; opacity: .65;
     background: linear-gradient(var(--decor-line) 1px, transparent 1px), linear-gradient(90deg, var(--decor-line) 1px, transparent 1px); background-size: 16px 16px;
 }
-.status-page .status-board { border-top: 3px solid var(--primary); box-shadow: var(--shadow-raised); }
-.status-page .server-item::before { display: block; top: 30px; bottom: 30px; left: 0; width: 3px; }
 @media (hover: hover) {
     .system-page .connection-panel:hover, .system-page .account-summary-panel:hover, .system-page .server-card:hover,
     .system-page .info-card:hover, .system-page .admin-summary-strip > div:hover { border-color: var(--line-strong); box-shadow: var(--shadow-raised); transform: translateY(-2px); }
@@ -417,6 +401,8 @@ html .system-page .login-logo-image { position: relative; box-shadow: 0 0 0 6px 
 
 /* 弹窗统一为独立表单：标题和操作区固定，仅内容区滚动。 */
 html .system-page .modal {
+    background: var(--overlay);
+    backdrop-filter: blur(6px);
     padding: 24px;
     align-items: center;
     overflow: hidden;
@@ -431,6 +417,10 @@ html .system-page .modal-content {
     max-height: calc(100dvh - 48px);
     margin: 0;
     padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    box-shadow: var(--shadow-raised);
     overflow: hidden;
     animation: dialog-enter 180ms ease-out;
 }

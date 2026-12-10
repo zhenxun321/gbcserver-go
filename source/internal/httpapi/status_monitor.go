@@ -24,10 +24,14 @@ const (
 )
 
 type statusTarget struct {
-	Name string
-	Host string
-	Port int
-	Key  string
+	Name           string
+	Host           string
+	Port           int
+	RecordType     string
+	Key            string
+	ResolvedHost   string
+	ResolvedPort   int
+	ResolvedViaSRV bool
 }
 
 type statusHistoryPoint struct {
@@ -98,7 +102,7 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 			go func() {
 				probeStarted := time.Now()
 				probeCtx, cancel := context.WithTimeout(ctx, s.Config.StatusTimeout+time.Second)
-				data := s.probeStatus(probeCtx, targets[index].Host, targets[index].Port)
+				data := s.probeStatusTarget(probeCtx, targets[index])
 				cancel()
 				if _, ok := data["latencyMs"]; !ok {
 					data["latencyMs"] = time.Since(probeStarted).Milliseconds()
@@ -123,7 +127,16 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 		if online {
 			allOffline = false
 		}
-		if err := s.persistStatusSample(ctx, target, data, checkedAt); err != nil {
+		if resolvedHost, ok := data["resolvedHost"].(string); ok && resolvedHost != "" {
+			targets[index].ResolvedHost = resolvedHost
+		}
+		if resolvedPort, ok := statusIntValue(data["resolvedPort"]); ok && resolvedPort > 0 {
+			targets[index].ResolvedPort = resolvedPort
+		}
+		if viaSRV, ok := data["resolvedViaSRV"].(bool); ok {
+			targets[index].ResolvedViaSRV = viaSRV
+		}
+		if err := s.persistStatusSample(ctx, targets[index], data, checkedAt); err != nil {
 			return err
 		}
 		s.cacheStatus(target.Key, data)
@@ -144,21 +157,104 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
 	targets := make([]statusTarget, 0, len(s.Config.StatusServers))
 	for _, configured := range s.Config.StatusServers {
+		recordType, err := NormalizeStatusRecordType(configured.RecordType)
+		if err != nil {
+			recordType = StatusRecordTypeA
+		}
+		if recordType == StatusRecordTypeSRV {
+			fallbackPort := configured.DefaultPort
+			if fallbackPort < 0 || fallbackPort > 65535 {
+				fallbackPort = 0
+			}
+			key := "srv:" + strings.ToLower(strings.TrimSpace(configured.Host))
+			targets = append(targets, statusTarget{
+				Name:       configured.Name,
+				Host:       configured.Host,
+				Port:       fallbackPort,
+				RecordType: StatusRecordTypeSRV,
+				Key:        key,
+			})
+			continue
+		}
 		port := configured.DefaultPort
 		if err := s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Name).Scan(&port); err != nil {
 			_ = s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Host).Scan(&port)
 		}
 		key := net.JoinHostPort(configured.Host, strconv.Itoa(port))
-		targets = append(targets, statusTarget{Name: configured.Name, Host: configured.Host, Port: port, Key: key})
+		targets = append(targets, statusTarget{
+			Name:       configured.Name,
+			Host:       configured.Host,
+			Port:       port,
+			RecordType: StatusRecordTypeA,
+			Key:        key,
+		})
 	}
 	return targets, nil
+}
+
+func (s *Server) resolveStatusTarget(ctx context.Context, target statusTarget) (string, int, bool, error) {
+	if target.RecordType != StatusRecordTypeSRV {
+		return target.Host, target.Port, false, nil
+	}
+	fallbackPort := target.Port
+	if fallbackPort < 1 || fallbackPort > 65535 {
+		fallbackPort = 25565
+	}
+	lookup := s.Config.SRVLookup
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupSRV
+	}
+	lookupCtx := ctx
+	if s.Config.StatusTimeout > 0 {
+		var cancel context.CancelFunc
+		lookupCtx, cancel = context.WithTimeout(ctx, s.Config.StatusTimeout)
+		defer cancel()
+	}
+	_, records, err := lookup(lookupCtx, "minecraft", "tcp", strings.TrimSpace(target.Host))
+	if err == nil {
+		for _, record := range records {
+			if record == nil {
+				continue
+			}
+			resolvedHost := strings.TrimSuffix(strings.TrimSpace(record.Target), ".")
+			resolvedPort := int(record.Port)
+			if resolvedHost != "" && resolvedPort >= 1 && resolvedPort <= 65535 {
+				return resolvedHost, resolvedPort, true, nil
+			}
+		}
+		err = errors.New("SRV 记录未返回有效目标主机与端口")
+	}
+	return target.Host, fallbackPort, false, err
+}
+
+func statusIntValue(value any) (int, bool) {
+	switch typed := value.(type) {
+	case int:
+		return typed, true
+	case int64:
+		return int(typed), true
+	case float64:
+		return int(typed), true
+	default:
+		return 0, false
+	}
+}
+
+func formatStatusTargetLabel(target statusTarget) string {
+	if target.RecordType == StatusRecordTypeSRV {
+		if target.ResolvedViaSRV && target.ResolvedHost != "" && target.ResolvedPort > 0 {
+			return fmt.Sprintf("%s (%s [SRV -> %s])", target.Name, target.Host, net.JoinHostPort(target.ResolvedHost, strconv.Itoa(target.ResolvedPort)))
+		}
+		return fmt.Sprintf("%s (%s [SRV])", target.Name, target.Host)
+	}
+	return fmt.Sprintf("%s (%s)", target.Name, net.JoinHostPort(target.Host, strconv.Itoa(target.Port)))
 }
 
 func (s *Server) persistStatusSample(ctx context.Context, target statusTarget, data map[string]any, checkedAt time.Time) error {
 	online, _ := data["online"].(bool)
 	latency, hasLatency := statusLatency(data["latencyMs"])
-	stored := make(map[string]any, 6)
-	for _, key := range []string{"online", "players", "version", "motd", "source", "error"} {
+	stored := make(map[string]any, 11)
+	for _, key := range []string{"online", "players", "version", "motd", "source", "error", "recordType", "resolvedHost", "resolvedPort", "resolvedViaSRV"} {
 		if value, exists := data[key]; exists {
 			stored[key] = value
 		}
@@ -174,10 +270,17 @@ func (s *Server) persistStatusSample(ctx context.Context, target statusTarget, d
 	if hasLatency {
 		latencyValue = latency
 	}
+	samplePort := target.Port
+	if resolvedPort, ok := statusIntValue(data["resolvedPort"]); ok && resolvedPort > 0 {
+		samplePort = resolvedPort
+	}
+	if samplePort <= 0 {
+		samplePort = 25565
+	}
 	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO status_samples(server_key,server_name,host,port,online,latency_ms,status_json,checked_at)
 		VALUES(?,?,?,?,?,?,?,?)`,
-		target.Key, target.Name, target.Host, target.Port, online, latencyValue, string(payload), checkedAt.UnixMilli())
+		target.Key, target.Name, target.Host, samplePort, online, latencyValue, string(payload), checkedAt.UnixMilli())
 	return err
 }
 
@@ -316,21 +419,28 @@ func (s *Server) dispatchStatusAlert(ctx context.Context, event string, outageSt
 	if recovered {
 		state = "线路状态已恢复"
 	}
-	var detail strings.Builder
+	targetLines := make([]string, 0, len(targets))
 	for _, target := range targets {
-		fmt.Fprintf(&detail, "\n- %s (%s)", target.Name, net.JoinHostPort(target.Host, strconv.Itoa(target.Port)))
+		targetLines = append(targetLines, formatStatusTargetLabel(target))
 	}
-	body := fmt.Sprintf("%s\n离线开始时间：%s\n检测线路：%s", state, outageStartedAt.Format(time.RFC3339), detail.String())
 	if s.Config.StatusAlertEmailEnabled && strings.TrimSpace(s.Config.StatusAlertEmail) != "" {
 		if s.Config.MailSender == nil {
 			log.Print("状态邮件告警发送失败：未配置 SMTP")
 		} else {
-			subject := "线路告警：全部线路离线"
+			scene := mailSceneStatusOutage
 			if recovered {
-				subject = "线路恢复：服务状态正常"
+				scene = mailSceneStatusRecovery
 			}
+			rendered := s.renderMailForScene(ctx, scene, map[string]string{
+				"state":           state,
+				"outageStartedAt": outageStartedAt.Format(time.RFC3339),
+				"recoveredAt":     time.Now().Format(time.RFC3339),
+				"targetsText":     formatAlertTargetsText(targetLines),
+				"targetsHtml":     formatAlertTargetsHTML(targetLines),
+			})
+			rendered.To = s.Config.StatusAlertEmail
 			sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-			if err := s.Config.MailSender.Send(sendCtx, s.Config.StatusAlertEmail, subject, body); err != nil {
+			if err := s.sendMail(sendCtx, rendered); err != nil {
 				log.Printf("状态邮件告警发送失败: %v", err)
 			}
 			cancel()
@@ -339,9 +449,23 @@ func (s *Server) dispatchStatusAlert(ctx context.Context, event string, outageSt
 	if s.Config.StatusAlertWebhookEnabled && strings.TrimSpace(s.Config.StatusAlertWebhookURL) != "" {
 		alertTargets := make([]map[string]any, 0, len(targets))
 		for _, target := range targets {
-			alertTargets = append(alertTargets, map[string]any{
+			entry := map[string]any{
 				"name": target.Name, "host": target.Host, "port": target.Port,
-			})
+			}
+			if target.RecordType == StatusRecordTypeSRV {
+				entry["recordType"] = StatusRecordTypeSRV
+				if target.ResolvedPort > 0 {
+					entry["port"] = target.ResolvedPort
+				}
+				if target.ResolvedHost != "" {
+					entry["resolvedHost"] = target.ResolvedHost
+				}
+				if target.ResolvedPort > 0 {
+					entry["resolvedPort"] = target.ResolvedPort
+				}
+				entry["resolvedViaSRV"] = target.ResolvedViaSRV
+			}
+			alertTargets = append(alertTargets, entry)
 		}
 		payload := map[string]any{
 			"event": event, "status": map[bool]string{true: "recovered", false: "offline"}[recovered],

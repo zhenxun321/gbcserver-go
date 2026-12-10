@@ -23,6 +23,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"whitelistListen": {}, "couponListen": {}, "staticDir": {}, "avatarDir": {}, "tlsKeyFile": {}, "tlsCertFile": {},
 	"bodyLimitBytes": {}, "serverID": {}, "webhookPath": {}, "signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
 	"mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
+	"mailTemplates": {},
 	"statusServers": {}, "statusAPIs": {}, "statusTimeout": {}, "statusCacheTTL": {}, "mojangEndpoint": {}, "mojangTimeout": {},
 	"statusMonitorInterval": {}, "statusAlertAfter": {}, "statusAlertEmailEnabled": {}, "statusAlertEmail": {},
 	"statusAlertWebhookEnabled": {}, "statusAlertWebhookURL": {}, "statusAlertRecoveryEnabled": {},
@@ -224,6 +225,9 @@ func validateAdminConfigValue(key, value string) (string, error) {
 	if _, ok := adminEditableConfigKeys[key]; !ok {
 		return "", fmt.Errorf("不允许修改配置键 %q", key)
 	}
+	if key == "mailTemplates" {
+		return validateMailTemplatesJSON(value)
+	}
 	if strings.ContainsAny(value, "\r\n") {
 		return "", fmt.Errorf("配置键 %s 不能包含换行", key)
 	}
@@ -319,8 +323,37 @@ func validateStatusListJSON(key, value string) error {
 		}
 		if key == "statusServers" {
 			host, _ := entry["host"].(string)
-			if strings.TrimSpace(host) == "" || strings.ContainsAny(host, " \t\r\n/?#@\\") {
+			host = strings.TrimSpace(host)
+			if host == "" || strings.ContainsAny(host, " \t\r\n/?#@\\") {
 				return fmt.Errorf("%s 中的主机不能为空，且不能包含空白或路径字符", key)
+			}
+			rawType, _ := entry["recordType"].(string)
+			if strings.TrimSpace(rawType) == "" {
+				rawType, _ = entry["type"].(string)
+			}
+			if strings.TrimSpace(rawType) == "" {
+				if useSRV, ok := entry["useSRV"].(bool); ok && useSRV {
+					rawType = StatusRecordTypeSRV
+				}
+			}
+			recordType, err := NormalizeStatusRecordType(rawType)
+			if err != nil {
+				return fmt.Errorf("%s 中的%w", key, err)
+			}
+			if recordType == StatusRecordTypeSRV {
+				if net.ParseIP(strings.Trim(host, "[]")) != nil {
+					return fmt.Errorf("%s 中使用 SRV 记录时主机必须是域名，不能是 IP", key)
+				}
+				if hasStatusPortField(entry["port"]) {
+					if port, ok := statusListPort(entry["port"]); !ok || port < 1 || port > 65535 {
+						return fmt.Errorf("%s 中 SRV 记录的回退端口必须是 1-65535 或留空", key)
+					}
+				} else if hasStatusPortField(entry["defaultPort"]) {
+					if fallback, ok := statusListPort(entry["defaultPort"]); !ok || fallback < 1 || fallback > 65535 {
+						return fmt.Errorf("%s 中 SRV 记录的回退端口必须是 1-65535 或留空", key)
+					}
+				}
+				continue
 			}
 			port, ok := statusListPort(entry["port"])
 			if !ok || port < 1 || port > 65535 {
@@ -350,6 +383,20 @@ func validateStatusListJSON(key, value string) error {
 		}
 	}
 	return nil
+}
+
+func hasStatusPortField(value any) bool {
+	if value == nil {
+		return false
+	}
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case float64:
+		return typed != 0
+	default:
+		return true
+	}
 }
 
 func statusListPort(value any) (int, bool) {
@@ -439,7 +486,7 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	reloadRequired := false
 	if r.Method == http.MethodPut {
 		var input map[string]string
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&input); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&input); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
 			return
 		}

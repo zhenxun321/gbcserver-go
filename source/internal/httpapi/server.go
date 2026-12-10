@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,6 +54,7 @@ type Config struct {
 	StatusAlertRecoveryExplicit bool
 	GitHubRelease               bool
 	MojangLookup                MojangLookup
+	SRVLookup                   SRVLookupFunc
 	MailSender                  MailSender
 	AdminUsername               string
 	AdminPasswordHash           string
@@ -62,10 +64,33 @@ type Config struct {
 	AdminControl                func(string) error
 }
 
+const (
+	StatusRecordTypeA   = "a"
+	StatusRecordTypeSRV = "srv"
+)
+
+// NormalizeStatusRecordType 规范化状态探测记录类型；空值默认为 A/AAAA+端口。
+// NormalizeStatusRecordType normalizes the status probe record type; an empty value defaults to A/AAAA plus port.
+func NormalizeStatusRecordType(value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "a", "aaaa", "a/aaaa", "port":
+		return StatusRecordTypeA, nil
+	case "srv":
+		return StatusRecordTypeSRV, nil
+	default:
+		return "", fmt.Errorf("记录类型必须是 a 或 srv: %q", value)
+	}
+}
+
+// SRVLookupFunc 用于查询 Minecraft SRV 记录，默认走系统 DNS 解析器，测试可注入桩函数。
+// SRVLookupFunc queries Minecraft SRV records; production uses the system resolver and tests may inject a stub.
+type SRVLookupFunc func(ctx context.Context, service, proto, name string) (string, []*net.SRV, error)
+
 // StatusServerConfig 描述可选的 Minecraft 状态探测目标。
 type StatusServerConfig struct {
 	Name, Host  string
 	DefaultPort int
+	RecordType  string
 }
 
 // StatusAPIConfig 描述一个可替换的第三方 Minecraft 状态接口。
@@ -86,9 +111,24 @@ var defaultStatusAPIs = []StatusAPIConfig{
 	{Name: "api.minetools.eu", URLTemplate: "https://api.minetools.eu/ping/{host}/{port}"},
 }
 
+// MailMessage 描述支持纯文本和 HTML 的邮件内容。
+// MailMessage describes an email with plain-text and optional HTML content.
+type MailMessage struct {
+	To       string
+	Subject  string
+	TextBody string
+	HTMLBody string
+}
+
 // MailSender 是注册和密码找回的可替换邮件接口。
 type MailSender interface {
 	Send(ctx context.Context, to, subject, body string) error
+}
+
+// RichMailSender 是支持 HTML + 纯文本多部分邮件的可选扩展接口。
+// RichMailSender is an optional extension for multipart HTML and plain-text email.
+type RichMailSender interface {
+	SendMessage(ctx context.Context, message MailMessage) error
 }
 
 // Server 提供 Go Web 服务的 HTTP 路由和旧 /api 参数解析基础。
@@ -241,6 +281,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/totp/confirm", s.handleAdminTOTPConfirm)
 	s.mux.HandleFunc("/api/admin/totp/disable", s.handleAdminTOTPDisable)
 	s.mux.HandleFunc("/api/admin/config", s.handleAdminConfig)
+	s.mux.HandleFunc("/api/admin/mail/preview", s.handleAdminMailPreview)
+	s.mux.HandleFunc("/api/admin/mail/test", s.handleAdminMailTest)
 	s.mux.HandleFunc("/api/admin/plugin-tokens", s.handleAdminPluginTokens)
 	s.mux.HandleFunc("/api/admin/plugin-tokens/", s.handleAdminPluginToken)
 	s.mux.HandleFunc("/api/admin/control", s.handleAdminControl)

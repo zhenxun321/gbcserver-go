@@ -41,7 +41,7 @@
             </div>
         </div>
         <!-- 登录界面 -->
-        <main class="login-container" id="login-page" aria-labelledby="login-title">
+        <section class="login-container" id="login-page" aria-labelledby="login-title">
             <div class="login-decoration" aria-hidden="true">
                 <span class="scene-block scene-block-one"></span>
                 <span class="scene-block scene-block-two"></span>
@@ -78,7 +78,7 @@
                         <button aria-label="显示密码" class="password-toggle" onclick="togglePasswordVisibility(this)" title="显示 / 隐藏密码" type="button"><i aria-hidden="true" class="fas fa-eye"></i></button>
                         <span class="highlight"></span><span class="bar"></span><label for="login-password">密码</label>
                     </div>
-                    
+
                     <div class="login-options">
                         <div class="remember-me">
                             <input id="remember" type="checkbox">
@@ -87,14 +87,14 @@
                         <button class="forgot-password" onclick="openModal('forgot')" type="button">忘记密码？</button>
                     </div>
                     <button class="login-button" id="player-login-btn" onclick="login('player')" type="button">玩家登录</button>
-                    
+
                     <div class="register-link">
                         没有账号？<button class="register-action" onclick="openModal('register')" type="button">立即注册</button>
                     </div>
                 </div>
             </div>
             <p class="login-footer">© 2024-2026 嘎嘣脆综合管理系统</p>
-        </main>
+        </section>
         <!-- 注册/忘记密码弹窗 -->
         <div aria-hidden="true" class="modal" id="auth-modal" onclick="if (event.target === this) closeModal()">
             <div aria-labelledby="modal-title" aria-modal="true" class="modal-content" role="dialog">
@@ -111,7 +111,7 @@
                     <!-- 注册表单 -->
                     <div aria-labelledby="register-tab" class="auth-form" id="register-form" role="tabpanel">
                         <div class="group"><input class="input" id="reg-username" oninput="validateInput(this, true)" placeholder=" " title="请输入用户名" type="text"><span class="highlight"></span><span class="bar"></span><label for="reg-username">用户名</label></div>
-                        <div class="group"><input class="input" id="reg-password" oninput="validateInput(this)" placeholder=" " title="请输入密码" type="password"><span class="highlight"></span><span class="bar"></span><label for="reg-password">密码</label></div>
+                        <div class="group"><input class="input" id="reg-password" oninput="validateInput(this)" placeholder=" " title="请输入密码" type="password" autocomplete="new-password"><span class="highlight"></span><span class="bar"></span><label for="reg-password">密码</label></div>
                         <div class="group"><input class="input" id="reg-email" placeholder=" " title="请输入邮箱" type="email"><span class="highlight"></span><span class="bar"></span><label for="reg-email">邮箱</label></div>
                         <div class="dialog-actions">
                             <button class="server-button" onclick="closeModal()" type="button">取消</button>
@@ -122,7 +122,7 @@
                     <div aria-labelledby="forgot-tab" class="auth-form" id="forgot-form" role="tabpanel" style="display:none">
                         <div class="group"><input class="input" id="forgot-username" placeholder=" " title="请输入用户名" type="text"><span class="highlight"></span><span class="bar"></span><label for="forgot-username">用户名</label></div>
                         <div class="group"><input class="input" id="forgot-email" placeholder=" " title="请输入注册邮箱" type="email"><span class="highlight"></span><span class="bar"></span><label for="forgot-email">邮箱</label></div>
-                        <div class="group"><input class="input" id="forgot-password" placeholder=" " title="请输入新密码" type="password"><span class="highlight"></span><span class="bar"></span><label for="forgot-password">新密码</label></div>
+                        <div class="group"><input class="input" id="forgot-password" placeholder=" " title="请输入新密码" type="password" autocomplete="new-password"><span class="highlight"></span><span class="bar"></span><label for="forgot-password">新密码</label></div>
                         <div class="dialog-actions">
                             <button class="server-button" onclick="closeModal()" type="button">取消</button>
                             <button class="login-button" onclick="resetPassword()" type="button">重置密码</button>
@@ -292,8 +292,8 @@
                                     </div>
                                 </aside>
                             </div>
-                            
-                            
+
+
                         </div>
                     </div>
                 </div>
@@ -363,9 +363,9 @@
                             <h2>安全设置</h2>
                         </div>
                         <div class="security-settings">
-                            <div class="group"><input class="input" id="current-password" placeholder=" " title="请输入当前密码" type="password"><span class="highlight"></span><span class="bar"></span><label for="current-password">当前密码</label></div>
-                            <div class="group"><input class="input" id="new-password" placeholder=" " title="请输入新密码" type="password"><span class="highlight"></span><span class="bar"></span><label for="new-password">新密码</label></div>
-                            <div class="group"><input class="input" id="confirm-password" placeholder=" " title="请再次输入新密码" type="password"><span class="highlight"></span><span class="bar"></span><label for="confirm-password">确认新密码</label></div>
+                            <div class="group"><input class="input" id="current-password" placeholder=" " title="请输入当前密码" type="password" autocomplete="current-password"><span class="highlight"></span><span class="bar"></span><label for="current-password">当前密码</label></div>
+                            <div class="group"><input class="input" id="new-password" placeholder=" " title="请输入新密码" type="password" autocomplete="new-password"><span class="highlight"></span><span class="bar"></span><label for="new-password">新密码</label></div>
+                            <div class="group"><input class="input" id="confirm-password" placeholder=" " title="请再次输入新密码" type="password" autocomplete="new-password"><span class="highlight"></span><span class="bar"></span><label for="confirm-password">确认新密码</label></div>
                             <div class="info-actions">
                                 <button type="button" class="action-button" id="save-password-btn" onclick="changePassword()">保存更改</button>
                                 <button type="button" class="action-button secondary" onclick="clearPasswordFields()">取消</button>
@@ -410,8 +410,8 @@
                                 <p class="shop-page-subtitle">兑换后库存和积分会从服务器自动同步</p>
                             </div>
                             <div class="actions">
-                                
-                                
+
+
                                 <button type="button" class="action-button" onclick="refreshShop()">
                                     <i class="fas fa-sync-alt"></i> 刷新
                                 </button>
@@ -421,11 +421,11 @@
                             <span id="shop-sync-status">等待加载</span>
                             <span id="shop-item-count">0 件商品</span>
                         </div>
-                        
+
                         <!-- 商品列表 -->
                         <div class="shop-grid" id="shop-items-grid"></div>
                         <!-- 兑换码管理 -->
-                        
+
                     </div>
                     <div class="modal" id="coupon-modal" aria-hidden="true" onclick="if (event.target === this) closeCouponModal()" style="display: none;">
                         <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="coupon-modal-title">
@@ -448,9 +448,9 @@
                         </div>
                     </div>
                     <!-- 兑换码生成弹窗 -->
-                    
+
                     <!-- 添加商品弹窗 -->
-                    
+
                 </div>
                 <!-- 签到系统页面 -->
                 <div class="page-content" id="sign-page" style="display:none">
@@ -656,7 +656,7 @@
                 </div>
             </main>
         </div>
-        
+
     </div>
 
 

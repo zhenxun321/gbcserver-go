@@ -105,6 +105,109 @@ func TestWebhookUpdatesNameAndHostAtomically(t *testing.T) {
 	}
 }
 
+func TestWebhookRejectsSRVServerTarget(t *testing.T) {
+	server, _ := testServer(t)
+	server.Config.StatusServers = []StatusServerConfig{{Name: "SRV线路", Host: "mc.example.test", RecordType: StatusRecordTypeSRV}}
+	request := httptest.NewRequest(http.MethodPost, "/webhook/update-port", strings.NewReader(url.Values{
+		"name": {"SRV线路"}, "host": {"mc.example.test"}, "port": {"25575"},
+	}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("SRV 线路应拒绝端口更新 Webhook，实际状态码=%d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestMinecraftStatusSRVLookupAndHandshake(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	handshakeHostCh := make(chan string, 1)
+	serverDone := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		defer conn.Close()
+		handshakeFrame, err := readStatusPacket(conn)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		// 解析 Handshake 包中的主机名，确认保留原 SRV 域名。
+		r := strings.NewReader(string(handshakeFrame))
+		_, _ = readVarInt(r)
+		_, _ = readVarInt(r)
+		strLen, _ := readVarInt(r)
+		hostBytes := make([]byte, strLen)
+		_, _ = r.Read(hostBytes)
+		handshakeHostCh <- string(hostBytes)
+
+		if _, err := readStatusPacket(conn); err != nil {
+			serverDone <- err
+			return
+		}
+		jsonBody := `{"version":{"name":"Paper SRV"},"players":{"online":5,"max":50},"description":{"text":"SRV测试服"}}`
+		payload := append(encodeVarInt(0), encodeString(jsonBody)...)
+		serverDone <- writeStatusPacket(conn, payload)
+	}()
+
+	server, _ := testServer(t)
+	server.Config.StatusServers = []StatusServerConfig{{Name: "主SRV", Host: "play.example.test", RecordType: StatusRecordTypeSRV}}
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	server.Config.StatusTimeout = 2 * time.Second
+	server.Config.SRVLookup = func(_ context.Context, service, proto, name string) (string, []*net.SRV, error) {
+		if service != "minecraft" || proto != "tcp" || name != "play.example.test" {
+			t.Errorf("SRV 查询参数错误: %s %s %s", service, proto, name)
+		}
+		return "_minecraft._tcp.play.example.test.", []*net.SRV{{Target: "127.0.0.1.", Port: uint16(port), Priority: 0, Weight: 5}}, nil
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/serverStatus", nil)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("SRV 状态接口失败: %d %s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Success bool `json:"success"`
+		Servers []struct {
+			Name           string `json:"name"`
+			Host           string `json:"host"`
+			Port           int    `json:"port"`
+			RecordType     string `json:"recordType"`
+			Address        string `json:"address"`
+			ResolvedHost   string `json:"resolvedHost"`
+			ResolvedPort   int    `json:"resolvedPort"`
+			ResolvedViaSRV bool   `json:"resolvedViaSRV"`
+			Online         bool   `json:"online"`
+			Version        string `json:"version"`
+		} `json:"servers"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Success || len(body.Servers) != 1 {
+		t.Fatalf("SRV 状态返回异常: %+v", body)
+	}
+	srv := body.Servers[0]
+	if !srv.Online || srv.RecordType != "srv" || srv.Address != "play.example.test" || srv.ResolvedHost != "127.0.0.1" || srv.ResolvedPort != port || !srv.ResolvedViaSRV || srv.Version != "Paper SRV" {
+		t.Fatalf("SRV 状态结果不符合预期: %+v", srv)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+	if gotHost := <-handshakeHostCh; gotHost != "play.example.test" {
+		t.Fatalf("SRV 直连 Handshake 应携带原域名，实际=%q", gotHost)
+	}
+}
+
 func TestMinecraftStatusProtocolProbe(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

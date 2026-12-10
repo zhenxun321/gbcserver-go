@@ -39,17 +39,19 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/totp/confirm` | 管理员 session | 使用新验证码确认启用或换绑；换绑时当前验证码已在 begin 阶段验证。 |
 | `POST /api/admin/totp/disable` | 管理员 session | 使用管理员密码和当前验证码关闭双重验证。 |
 | `GET /api/admin/config` | 管理员 session | 读取数据库中的可编辑运行配置；密码哈希、TOTP secret 和 SMTP 密码只返回是否已配置。 |
-| `PUT /api/admin/config` | 管理员 session | 写入可编辑运行配置；`adminPassword` 会立即转换为 bcrypt 哈希，不能直接写哈希。修改端口、入口或 listener 后从网页或命令行重新加载服务。 |
+| `PUT /api/admin/config` | 管理员 session | 写入可编辑运行配置；`adminPassword` 会立即转换为 bcrypt 哈希，不能直接写哈希。支持 `statusServers` 的 `recordType`（`a` / `srv`）与 `mailTemplates` 邮件自定义模板（可视化/HTML 双模式）。修改端口、入口或 listener 后从网页或命令行重新加载服务。<br>**English:** Writes editable runtime settings, hashes `adminPassword` with bcrypt, and supports `statusServers.recordType` (`a` / `srv`) and visual or HTML `mailTemplates`. Reload the service after changing ports, entry points, or listeners. |
+| `POST /api/admin/mail/preview` | 管理员 session | 按指定场景（`register` / `reset` / `statusOutage` / `statusRecovery`）与模板内容渲染预览 HTML、纯文本及主题。<br>**English:** Renders an HTML and plain-text preview for the selected scene and template. |
+| `POST /api/admin/mail/test` | 管理员 session | 使用最新 SMTP 配置与指定模板向测试收件邮箱发送一封 HTML + 纯文本测试邮件。<br>**English:** Sends a multipart HTML and plain-text test email to the supplied test address using the latest SMTP settings. |
 | `GET /api/admin/plugin-tokens` | 管理员 session | 列出插件令牌元数据和当前服务 ID；不返回 secret 或摘要。 |
 | `POST /api/admin/plugin-tokens` | 管理员 session | 请求提供 `scope`、游戏服可访问的私网 IP `apiHost` 和可选 `expiresAt`；按当前 `serverID` 签发令牌，响应返回生成的 `apiURL` 和一次性 secret。 |
 | `DELETE /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌。 |
 | `POST /api/admin/control` | 管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理。 |
 | `POST /api/uploadAvatar` | Web session | JSON `{ "username":"玩家名", "avatar":"data:image/png;base64,..." }`；Session 通过 `X-Web-Session` 或 JSON `session` 传入。仅接受有效 PNG，服务端会把头像缩放到最长边 256 像素并重新编码。 |
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
-| `GET /api/serverStatus` | 无 | 探测配置中的服务器状态，含 TCP 与配置的第三方 API。 |
+| `GET /api/serverStatus` | 无 | 探测配置中的服务器状态，含 TCP（支持可选 `_minecraft._tcp` SRV 解析）与配置的第三方 API；SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。<br>**English:** Probes configured servers over TCP, optionally resolving `_minecraft._tcp` SRV records, and checks configured third-party APIs. SRV results include `recordType`, `address`, `resolvedHost`, `resolvedPort`, and `resolvedViaSRV`. |
 | `GET /ports` | 无 | 返回端口映射对象。 |
 | `GET <webhookPath>/health` | 无 | 端口更新 webhook 健康探测。`webhookPath` 默认 `/webhook/update-port`。 |
-| `POST <webhookPath>` | 无 | 更新已有服务名对应的 host/port；body 或 query 提供 `name`、`host`、`port`。name 与 host 必须和服务配置匹配。建议在反向代理/防火墙限制来源。 |
+| `POST <webhookPath>` | 无 | 更新已有 A/AAAA 线路对应的端口；body 或 query 提供 `name`、`host`、`port`。name 与 host 必须和服务配置匹配；SRV 线路直接走 DNS SRV 解析，不接受端口更新。建议在反向代理/防火墙限制来源。<br>**English:** Updates the port of an existing A/AAAA target using `name`, `host`, and `port` from the body or query. The name and host must match the configured target. SRV targets resolve through DNS and reject port updates. Restrict webhook access with a reverse proxy or firewall. |
 
 English: The administrator setup endpoint accepts requests only over loopback TCP and supports an optional `totpSecret`. Use SSH port forwarding for remote setup. The TOTP begin endpoint accepts an optional custom Base32 `secret`; when omitted or empty, it generates a random secret. Rebinding requires `currentCode`. Pending secrets stay in the current admin session and are persisted only after the confirm code succeeds. Each TOTP time step can be used once. Disabling TOTP requires the administrator password and current code. Administrator login accepts `totp` only when two-factor authentication is enabled.
 

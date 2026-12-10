@@ -1,6 +1,6 @@
 (() => {
   const sessionKey = 'adminSession';
-  const clearableConfigKeys = new Set(['mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'statusAlertEmail', 'statusServers', 'statusAPIs']);
+  const clearableConfigKeys = new Set(['mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates', 'statusAlertEmail', 'statusServers', 'statusAPIs']);
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
   const status = document.querySelector('#admin-config-status');
@@ -135,6 +135,12 @@
     return { host: text, port: '' };
   }
 
+  function normalizeRecordType(item) {
+    const raw = String(item?.recordType ?? item?.type ?? '').trim().toLowerCase();
+    if (raw === 'srv' || item?.useSRV === true) return 'srv';
+    return 'a';
+  }
+
   function parseConfigList(key, raw) {
     if (Array.isArray(raw)) return raw;
     const text = String(raw ?? '').trim();
@@ -155,8 +161,12 @@
       const name = item.slice(0, separator).trim();
       const value = item.slice(separator + 1).trim();
       if (key === 'statusServers') {
+        if (value.toLowerCase().startsWith('srv://')) {
+          const endpoint = parseLegacyHostPort(value.slice(6));
+          return { name, recordType: 'srv', host: endpoint.host, port: endpoint.port };
+        }
         const endpoint = parseLegacyHostPort(value);
-        return { name, host: endpoint.host, port: endpoint.port };
+        return { name, recordType: 'a', host: endpoint.host, port: endpoint.port };
       }
       return { name, url: value };
     }).filter(Boolean);
@@ -165,8 +175,10 @@
   function normalizedListValue(key, item) {
     if (key === 'statusServers') {
       const endpoint = parseLegacyHostPort(item?.host || '');
+      const recordType = normalizeRecordType(item);
       return {
         name: String(item?.name ?? '').trim(),
+        recordType,
         host: endpoint.host,
         port: parsePort(item?.port ?? item?.defaultPort ?? endpoint.port)
       };
@@ -177,7 +189,7 @@
     };
   }
 
-  function createListInput(label, field, value, type = 'text') {
+  function createListInput(label, field, value, type = 'text', placeholder = '') {
     const wrapper = document.createElement('label');
     wrapper.className = 'status-list-control';
     const caption = document.createElement('span');
@@ -187,9 +199,41 @@
     input.dataset.field = field;
     input.value = value ?? '';
     input.autocomplete = 'off';
+    if (placeholder) input.placeholder = placeholder;
     input.setAttribute('aria-label', label);
     wrapper.append(caption, input);
     return wrapper;
+  }
+
+  function createRecordTypeSelect(value) {
+    const wrapper = document.createElement('label');
+    wrapper.className = 'status-list-control';
+    const caption = document.createElement('span');
+    caption.textContent = '记录类型';
+    const select = document.createElement('select');
+    select.dataset.field = 'recordType';
+    select.setAttribute('aria-label', '记录类型');
+    const optA = document.createElement('option');
+    optA.value = 'a';
+    optA.textContent = 'A / AAAA + 端口';
+    const optSRV = document.createElement('option');
+    optSRV.value = 'srv';
+    optSRV.textContent = 'SRV 记录';
+    select.append(optA, optSRV);
+    select.value = value === 'srv' ? 'srv' : 'a';
+    wrapper.append(caption, select);
+    return wrapper;
+  }
+
+  function updateServerRowMode(row) {
+    const typeSelect = row.querySelector('[data-field="recordType"]');
+    const hostInput = row.querySelector('[data-field="host"]');
+    const portInput = row.querySelector('[data-field="port"]');
+    const portCaption = portInput?.closest('.status-list-control')?.querySelector('span');
+    const isSRV = typeSelect?.value === 'srv';
+    if (hostInput) hostInput.placeholder = isSRV ? 'mc.example.com' : 'v4.example.com';
+    if (portInput) portInput.placeholder = isSRV ? '可选（默认 25565）' : '25565';
+    if (portCaption) portCaption.textContent = isSRV ? '回退端口（可选）' : '端口';
   }
 
   function renderStatusList(key, raw) {
@@ -203,11 +247,18 @@
       row.className = 'status-list-row';
       row.classList.add(key === 'statusServers' ? 'status-server-row' : 'status-api-row');
       if (key === 'statusServers') {
+        const typeControl = createRecordTypeSelect(item.recordType);
         row.append(
-          createListInput('名称', 'name', item.name),
-          createListInput('主机', 'host', item.host),
+          createListInput('名称', 'name', item.name, 'text', '电信线路'),
+          typeControl,
+          createListInput('主机', 'host', item.host, 'text'),
           createListInput('端口', 'port', item.port, 'number')
         );
+        updateServerRowMode(row);
+        typeControl.querySelector('select')?.addEventListener('change', () => {
+          updateServerRowMode(row);
+          syncStatusList(key);
+        });
       } else {
         row.append(
           createListInput('名称', 'name', item.name),
@@ -219,7 +270,18 @@
       remove.className = 'admin-button danger status-list-remove';
       remove.innerHTML = '<i class="fas fa-trash" aria-hidden="true"></i><span>删除</span>';
       remove.title = '删除此项';
-      remove.addEventListener('click', () => {
+      remove.addEventListener('click', async () => {
+        const hasContent = [...row.querySelectorAll('input')].some(el => el.value.trim() !== '');
+        if (hasContent && typeof window.confirmAdminAction === 'function') {
+          const itemName = row.querySelector('[data-field="name"]')?.value.trim() || '未命名';
+          const ok = await window.confirmAdminAction({
+            title: key === 'statusServers' ? '确认删除状态目标' : '确认删除状态 API',
+            message: `确定要移除“${itemName}”吗？保存配置后将停止使用此条目。`,
+            confirmText: '确认移除',
+            tone: 'danger'
+          });
+          if (!ok) return;
+        }
         row.remove();
         syncStatusList(key);
       });
@@ -236,7 +298,16 @@
     const values = [...container.querySelectorAll('.status-list-row')].map(row => {
       const item = {};
       row.querySelectorAll('[data-field]').forEach(input => { item[input.dataset.field] = input.value.trim(); });
-      if (key === 'statusServers') item.port = parsePort(item.port);
+      if (key === 'statusServers') {
+        item.recordType = item.recordType === 'srv' ? 'srv' : 'a';
+        const parsedPort = parsePort(item.port);
+        if (item.recordType === 'srv') {
+          if (parsedPort) item.port = parsedPort;
+          else delete item.port;
+        } else {
+          item.port = parsedPort;
+        }
+      }
       return item;
     });
     hidden.value = JSON.stringify(values);
@@ -245,15 +316,281 @@
   function addStatusListRow(key) {
     const hidden = document.querySelector(`#${key}`);
     const current = hidden ? parseConfigList(key, hidden.value) : [];
-    current.push(key === 'statusServers' ? { name: '', host: '', port: '' } : { name: '', url: '' });
+    current.push(key === 'statusServers' ? { name: '', recordType: 'a', host: '', port: '' } : { name: '', url: '' });
     renderStatusList(key, current);
     document.querySelector(`#${key}-list .status-list-row:last-child [data-field="name"]`)?.focus();
+  }
+
+  // 邮件模板双模式配置（可视化基础配置 / 自定义 HTML 源码）与实时预览
+  const mailSceneDefaults = {
+    register: {
+      mode: 'visual',
+      subject: '邮箱验证',
+      brandName: '嘎嘣脆综合管理系统',
+      accentColor: '#2f6feb',
+      title: '注册邮箱验证',
+      intro: '你好 {{username}}，你正在注册新账号。请在 {{expiresMinutes}} 分钟内输入下方验证码完成验证：',
+      highlightLabel: '邮箱验证码',
+      highlightValue: '{{code}}',
+      footer: '如非本人操作，请忽略此邮件。本邮件由系统自动发送，请勿直接回复。',
+      html: ''
+    },
+    reset: {
+      mode: 'visual',
+      subject: '密码修改验证码',
+      brandName: '嘎嘣脆综合管理系统',
+      accentColor: '#d97706',
+      title: '重置账号密码',
+      intro: '你好 {{username}}，我们收到了你的密码修改请求。请在 {{expiresMinutes}} 分钟内输入下方验证码确认修改：',
+      highlightLabel: '密码修改验证码',
+      highlightValue: '{{code}}',
+      footer: '如果这不是你本人的操作，请立即检查账号安全并忽略此邮件。',
+      html: ''
+    },
+    statusOutage: {
+      mode: 'visual',
+      subject: '线路告警：全部线路离线',
+      brandName: '嘎嘣脆状态监控',
+      accentColor: '#dc2626',
+      title: '全部线路已离线',
+      intro: '监控检测到所有已配置线路均处于离线状态，请尽快排查服务器或网络连接。',
+      highlightLabel: '离线开始时间',
+      highlightValue: '{{outageStartedAt}}',
+      footer: '此告警由状态监控系统自动触发，发送时间：{{time}}。',
+      html: ''
+    },
+    statusRecovery: {
+      mode: 'visual',
+      subject: '线路恢复：服务状态正常',
+      brandName: '嘎嘣脆状态监控',
+      accentColor: '#16a34a',
+      title: '线路状态已恢复',
+      intro: '监控检测到服务线路已恢复在线状态，系统运行恢复正常。',
+      highlightLabel: '故障开始时间',
+      highlightValue: '{{outageStartedAt}}',
+      footer: '恢复确认时间：{{recoveredAt}}。此通知由状态监控系统自动发送。',
+      html: ''
+    }
+  };
+
+  const mailSceneVars = {
+    register: [
+      ['{{username}}', '用户名'],
+      ['{{email}}', '收件邮箱'],
+      ['{{code}}', '6位验证码'],
+      ['{{expiresMinutes}}', '有效分钟数'],
+      ['{{time}}', '发送时间'],
+      ['{{year}}', '当前年份']
+    ],
+    reset: [
+      ['{{username}}', '用户名'],
+      ['{{email}}', '收件邮箱'],
+      ['{{code}}', '6位验证码'],
+      ['{{expiresMinutes}}', '有效分钟数'],
+      ['{{time}}', '发送时间'],
+      ['{{year}}', '当前年份']
+    ],
+    statusOutage: [
+      ['{{state}}', '状态摘要'],
+      ['{{outageStartedAt}}', '离线开始时间'],
+      ['{{targetsText}}', '线路纯文本列表'],
+      ['{{targetsHtml}}', '线路 HTML 列表'],
+      ['{{time}}', '发送时间'],
+      ['{{year}}', '当前年份']
+    ],
+    statusRecovery: [
+      ['{{state}}', '状态摘要'],
+      ['{{outageStartedAt}}', '故障开始时间'],
+      ['{{recoveredAt}}', '恢复时间'],
+      ['{{targetsText}}', '线路纯文本列表'],
+      ['{{targetsHtml}}', '线路 HTML 列表'],
+      ['{{time}}', '发送时间'],
+      ['{{year}}', '当前年份']
+    ]
+  };
+
+  let mailTemplatesState = {};
+  let activeMailScene = 'register';
+  let lastMailFocusedInput = null;
+  let mailPreviewTimer = null;
+  let lastVisualSourceHTML = '';
+
+  function cloneDefaultMailTemplates() {
+    const out = {};
+    Object.keys(mailSceneDefaults).forEach(scene => {
+      out[scene] = { ...mailSceneDefaults[scene] };
+    });
+    return out;
+  }
+
+  function parseMailTemplatesConfig(raw) {
+    const state = cloneDefaultMailTemplates();
+    if (!raw) return state;
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && typeof parsed === 'object') {
+        Object.keys(mailSceneDefaults).forEach(scene => {
+          const item = parsed[scene];
+          if (item && typeof item === 'object') {
+            state[scene] = {
+              ...mailSceneDefaults[scene],
+              ...item,
+              mode: item.mode === 'html' ? 'html' : 'visual'
+            };
+          }
+        });
+      }
+    } catch (_) {
+      // 忽略无效旧值并回退默认模板。
+    }
+    return state;
+  }
+
+  function setMailTemplateStatus(text) {
+    const node = document.querySelector('#mail-tpl-status');
+    if (node) node.textContent = text || '';
+  }
+
+  function syncMailTemplatesHidden() {
+    const hidden = document.querySelector('#mailTemplates');
+    if (!hidden) return;
+    const payload = {};
+    Object.keys(mailSceneDefaults).forEach(scene => {
+      const current = mailTemplatesState[scene] || mailSceneDefaults[scene];
+      const def = mailSceneDefaults[scene];
+      const modified = Object.keys(def).some(field => String(current[field] ?? '') !== String(def[field] ?? ''));
+      if (modified) payload[scene] = current;
+    });
+    hidden.value = Object.keys(payload).length ? JSON.stringify(payload) : '';
+  }
+
+  function renderMailVarsBar(scene) {
+    const list = document.querySelector('#mail-tpl-vars');
+    if (!list) return;
+    list.textContent = '';
+    (mailSceneVars[scene] || []).forEach(([token, label]) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'mail-var-chip';
+      chip.textContent = token;
+      chip.title = `${translate(label)}: ${translate('点击插入')} ${token}`;
+      chip.addEventListener('click', () => insertMailVariable(token));
+      list.appendChild(chip);
+    });
+  }
+
+  function insertMailVariable(token) {
+    const current = mailTemplatesState[activeMailScene] || mailSceneDefaults[activeMailScene];
+    let target = lastMailFocusedInput;
+    if (!target || target.closest('[hidden]')) {
+      target = current.mode === 'html'
+        ? document.querySelector('#mail-tpl-html')
+        : document.querySelector('#mail-tpl-intro');
+    }
+    if (!target) return;
+    const start = Number.isInteger(target.selectionStart) ? target.selectionStart : target.value.length;
+    const end = Number.isInteger(target.selectionEnd) ? target.selectionEnd : target.value.length;
+    target.value = target.value.slice(0, start) + token + target.value.slice(end);
+    target.focus();
+    const cursor = start + token.length;
+    if (typeof target.setSelectionRange === 'function') target.setSelectionRange(cursor, cursor);
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function applyMailEditorModeUI(mode) {
+    const visual = document.querySelector('#mail-tpl-visual-fields');
+    const htmlFields = document.querySelector('#mail-tpl-html-fields');
+    const isHTML = mode === 'html';
+    if (visual) visual.hidden = isHTML;
+    if (htmlFields) htmlFields.hidden = !isHTML;
+    document.querySelectorAll('[data-mail-mode]').forEach(btn => {
+      const active = btn.dataset.mailMode === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function renderMailTemplateEditor() {
+    const entry = mailTemplatesState[activeMailScene] || { ...mailSceneDefaults[activeMailScene] };
+    mailTemplatesState[activeMailScene] = entry;
+    document.querySelectorAll('[data-mail-scene]').forEach(btn => {
+      const active = btn.dataset.mailScene === activeMailScene;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    const setVal = (sel, val) => {
+      const el = document.querySelector(sel);
+      if (el) el.value = val ?? '';
+    };
+    const color = /^#[0-9a-fA-F]{6}$/.test(entry.accentColor || '') ? entry.accentColor : mailSceneDefaults[activeMailScene].accentColor;
+    setVal('#mail-tpl-subject', entry.subject);
+    setVal('#mail-tpl-brand', entry.brandName);
+    setVal('#mail-tpl-color-picker', color);
+    setVal('#mail-tpl-color-hex', color);
+    setVal('#mail-tpl-title', entry.title);
+    setVal('#mail-tpl-intro', entry.intro);
+    setVal('#mail-tpl-highlight-label', entry.highlightLabel);
+    setVal('#mail-tpl-highlight-value', entry.highlightValue);
+    setVal('#mail-tpl-footer', entry.footer);
+    setVal('#mail-tpl-html', entry.html);
+    applyMailEditorModeUI(entry.mode === 'html' ? 'html' : 'visual');
+    renderMailVarsBar(activeMailScene);
+    syncMailTemplatesHidden();
+    scheduleMailPreview();
+  }
+
+  function readMailEditorIntoState() {
+    const current = mailTemplatesState[activeMailScene] || { ...mailSceneDefaults[activeMailScene] };
+    const getVal = sel => document.querySelector(sel)?.value ?? '';
+    current.subject = getVal('#mail-tpl-subject');
+    current.brandName = getVal('#mail-tpl-brand');
+    const hexVal = getVal('#mail-tpl-color-hex').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(hexVal)) {
+      current.accentColor = hexVal;
+      const picker = document.querySelector('#mail-tpl-color-picker');
+      if (picker && picker.value.toLowerCase() !== hexVal.toLowerCase()) picker.value = hexVal;
+    }
+    current.title = getVal('#mail-tpl-title');
+    current.intro = getVal('#mail-tpl-intro');
+    current.highlightLabel = getVal('#mail-tpl-highlight-label');
+    current.highlightValue = getVal('#mail-tpl-highlight-value');
+    current.footer = getVal('#mail-tpl-footer');
+    current.html = getVal('#mail-tpl-html');
+    mailTemplatesState[activeMailScene] = current;
+    syncMailTemplatesHidden();
+  }
+
+  function scheduleMailPreview(immediate = false) {
+    if (mailPreviewTimer) window.clearTimeout(mailPreviewTimer);
+    mailPreviewTimer = window.setTimeout(() => {
+      refreshMailPreview();
+    }, immediate ? 0 : 200);
+  }
+
+  async function refreshMailPreview() {
+    const frame = document.querySelector('#mail-preview-frame');
+    const subjectNode = document.querySelector('#mail-preview-subject');
+    if (!frame || !currentSession()) return;
+    const entry = mailTemplatesState[activeMailScene] || mailSceneDefaults[activeMailScene];
+    try {
+      const response = await fetch('/api/admin/mail/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+        body: JSON.stringify({ scene: activeMailScene, template: entry })
+      });
+      const result = await responseJSON(response, '预览生成失败');
+      lastVisualSourceHTML = result.visualHtml || '';
+      if (subjectNode) subjectNode.textContent = result.subject || '--';
+      frame.srcdoc = result.html || '';
+    } catch (error) {
+      if (subjectNode) subjectNode.textContent = error.message || '预览失败';
+    }
   }
 
   function fillConfig(values = {}) {
     form?.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
-      if (key === 'statusServers' || key === 'statusAPIs') return;
+      if (key === 'statusServers' || key === 'statusAPIs' || key === 'mailTemplates') return;
       if (input.type === 'checkbox') {
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
@@ -266,6 +603,8 @@
     });
     renderStatusList('statusServers', values.statusServers);
     renderStatusList('statusAPIs', values.statusAPIs);
+    mailTemplatesState = parseMailTemplatesConfig(values.mailTemplates);
+    renderMailTemplateEditor();
     const password = form?.querySelector('[data-key="adminPassword"]');
     const totp = form?.querySelector('[data-key="adminTOTPSecret"]');
     const mail = form?.querySelector('[data-key="mailPassword"]');
@@ -321,6 +660,7 @@
     setMessage('');
     syncStatusList('statusServers');
     syncStatusList('statusAPIs');
+    readMailEditorIntoState();
     const values = {};
     form.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
@@ -496,6 +836,15 @@
     });
   });
   document.querySelector('#reloadServiceButton')?.addEventListener('click', async event => {
+    const ok = await (window.confirmAdminAction
+      ? window.confirmAdminAction({
+        title: '确认重新加载服务',
+        message: '重新加载服务将应用新的端口、入口和监听配置，期间连接会短暂中断。确定继续吗？',
+        confirmText: '确认重新加载',
+        tone: 'warning'
+      })
+      : Promise.resolve(window.confirm('重新加载服务将短暂中断连接，确定继续吗？')));
+    if (!ok) return;
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -508,7 +857,17 @@
     }
   });
   document.querySelector('#stopServiceButton')?.addEventListener('click', async event => {
-    if (!window.confirm('停止服务后网页会暂时无法访问。确定停止吗？')) return;
+    const ok = await (window.confirmAdminAction
+      ? window.confirmAdminAction({
+        title: '确认停止服务',
+        message: '停止服务后，网页管理端、玩家端以及插件监听接口都将立即下线，您需要登录主机手动重新启动。',
+        confirmText: '确认停止服务',
+        tone: 'danger',
+        requireAck: true,
+        ackText: '我已了解停止服务后网页将无法访问，确认继续'
+      })
+      : Promise.resolve(window.confirm('停止服务后网页会暂时无法访问。确定停止吗？')));
+    if (!ok) return;
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -541,7 +900,15 @@
     .then(result => applyReleaseProfile(Boolean(result.githubRelease)))
     .catch(() => {});
   document.querySelector('#uninstallAutostartButton')?.addEventListener('click', async event => {
-    if (!window.confirm('移除当前用户的开机自启？')) return;
+    const ok = await (window.confirmAdminAction
+      ? window.confirmAdminAction({
+        title: '确认移除开机自启',
+        message: '移除当前用户的开机自启后，主机重启时服务将不会自动启动。确定继续吗？',
+        confirmText: '确认移除',
+        tone: 'danger'
+      })
+      : Promise.resolve(window.confirm('移除当前用户的开机自启？')));
+    if (!ok) return;
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -555,6 +922,126 @@
   });
   document.querySelector('#addStatusServerButton')?.addEventListener('click', () => addStatusListRow('statusServers'));
   document.querySelector('#addStatusAPIButton')?.addEventListener('click', () => addStatusListRow('statusAPIs'));
+
+  document.querySelectorAll('[data-mail-scene]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      readMailEditorIntoState();
+      activeMailScene = btn.dataset.mailScene || 'register';
+      setMailTemplateStatus('');
+      renderMailTemplateEditor();
+    });
+  });
+
+  document.querySelectorAll('[data-mail-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      readMailEditorIntoState();
+      const mode = btn.dataset.mailMode === 'html' ? 'html' : 'visual';
+      const entry = mailTemplatesState[activeMailScene] || { ...mailSceneDefaults[activeMailScene] };
+      entry.mode = mode;
+      mailTemplatesState[activeMailScene] = entry;
+      applyMailEditorModeUI(mode);
+      syncMailTemplatesHidden();
+      scheduleMailPreview(true);
+    });
+  });
+
+  [
+    '#mail-tpl-subject', '#mail-tpl-brand', '#mail-tpl-color-hex', '#mail-tpl-title',
+    '#mail-tpl-intro', '#mail-tpl-highlight-label', '#mail-tpl-highlight-value',
+    '#mail-tpl-footer', '#mail-tpl-html'
+  ].forEach(selector => {
+    const node = document.querySelector(selector);
+    if (!node) return;
+    node.addEventListener('focus', () => { lastMailFocusedInput = node; });
+    node.addEventListener('input', () => {
+      readMailEditorIntoState();
+      scheduleMailPreview();
+    });
+  });
+
+  document.querySelector('#mail-tpl-color-picker')?.addEventListener('input', event => {
+    const hex = document.querySelector('#mail-tpl-color-hex');
+    if (hex) hex.value = event.currentTarget.value;
+    readMailEditorIntoState();
+    scheduleMailPreview();
+  });
+
+  document.querySelector('#mail-tpl-import-visual')?.addEventListener('click', async () => {
+    const htmlArea = document.querySelector('#mail-tpl-html');
+    if (!htmlArea) return;
+    if (!lastVisualSourceHTML) await refreshMailPreview();
+    if (lastVisualSourceHTML) {
+      htmlArea.value = lastVisualSourceHTML;
+      readMailEditorIntoState();
+      setMailTemplateStatus('已从当前可视化模板生成 HTML 源码，可直接修改后保存。');
+      scheduleMailPreview(true);
+    }
+  });
+
+  document.querySelector('#mail-tpl-reset')?.addEventListener('click', async () => {
+    const ok = await (window.confirmAdminAction
+      ? window.confirmAdminAction({
+        title: '恢复默认邮件模板',
+        message: '确定要将当前场景的邮件模板恢复为默认设置吗？当前未保存的可视化修改与自定义 HTML 源码将被清空。',
+        confirmText: '确认恢复默认',
+        tone: 'warning'
+      })
+      : Promise.resolve(window.confirm('确定要恢复当前场景的默认邮件模板吗？')));
+    if (!ok) return;
+    mailTemplatesState[activeMailScene] = { ...mailSceneDefaults[activeMailScene] };
+    renderMailTemplateEditor();
+    setMailTemplateStatus('已恢复当前场景默认模板（点击“保存配置”生效）。');
+  });
+
+  document.querySelectorAll('[data-mail-vp]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mobile = btn.dataset.mailVp === 'mobile';
+      document.querySelector('#mail-preview-stage')?.classList.toggle('is-mobile', mobile);
+      document.querySelectorAll('[data-mail-vp]').forEach(item => {
+        const active = item === btn;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-pressed', String(active));
+      });
+    });
+  });
+
+  document.querySelector('#mailTemplateSettings')?.addEventListener('toggle', event => {
+    if (event.currentTarget.open) scheduleMailPreview(true);
+  });
+
+  document.addEventListener('gbcserver:languagechange', () => {
+    renderMailVarsBar(activeMailScene);
+  });
+
+  document.querySelector('#mail-test-send')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const to = document.querySelector('#mail-test-to')?.value.trim() || '';
+    if (!to) {
+      setMailTemplateStatus('请先输入测试收件邮箱地址。');
+      document.querySelector('#mail-test-to')?.focus();
+      return;
+    }
+    readMailEditorIntoState();
+    button.disabled = true;
+    setMailTemplateStatus('正在发送测试邮件...');
+    try {
+      const response = await fetch('/api/admin/mail/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+        body: JSON.stringify({
+          to,
+          scene: activeMailScene,
+          template: mailTemplatesState[activeMailScene]
+        })
+      });
+      const result = await responseJSON(response, '测试邮件发送失败');
+      setMailTemplateStatus(result.message || '测试邮件已发送。');
+    } catch (error) {
+      setMailTemplateStatus(error.message || '测试邮件发送失败');
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   document.querySelector('#admin-setup-form')?.addEventListener('submit', async event => {
     event.preventDefault();
