@@ -12,8 +12,9 @@ Gbcserver-Go provides player login, check-ins, a points shop, server status, and
 ## Features
 
 - Player login, account details, daily check-ins, and a points shop
-- Current Minecraft server status and history
-- Site settings, administrator accounts, and plugin access management
+- Minecraft server status and seven-day history, including SRV records
+- SMTP templates with previews and test emails for registration, password resets, and status alerts
+- Service settings, administrator accounts, and plugin access management
 - Whitelist and coupon features through separate Paper/Leaves plugins
 - SQLite storage for service settings and player data
 
