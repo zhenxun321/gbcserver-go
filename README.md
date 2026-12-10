@@ -20,16 +20,19 @@ Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases) 下载对应平台的 ZIP，解压后在程序目录启动：
+从 [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases) 下载对应平台的 ZIP 并解压。ZIP 内的主程序名为 `gbcserver.exe`（Windows）或 `gbcserver`（Linux）：
 
-```text
-gbcserver-windows-amd64.exe start --tray
-./gbcserver-linux-amd64 start --background
+```powershell
+.\gbcserver.exe start --tray
+```
+
+```sh
+./gbcserver start --background
 ```
 
 首次管理员初始化仅允许本机连接。远程部署时请先用 SSH 端口转发访问管理页，再设置账户和密码。双重验证可暂不配置，之后可在管理员设置中启用。启用时请将二维码添加到身份验证器，并输入一次验证码确认；关闭时需要管理员密码和当前验证码。
 
-默认 HTTP 端口为 80。端口不可用时，先运行 `gbcserver-<平台> httpport 8080`。自定义数据目录时，为启动和设置命令传入相同的 `--data-dir <目录>`。
+默认 HTTP 端口为 80。若端口不可用，请在启动前设置为高位端口：Windows PowerShell 运行 `.\gbcserver.exe httpport 8080`，Linux 运行 `./gbcserver httpport 8080`。服务已运行时，改完端口后运行 `.\gbcserver.exe reload`（Windows PowerShell）或 `./gbcserver reload`（Linux）。使用自定义数据目录时，启动和设置命令都要传入相同的 `--data-dir <目录>`。
 
 游戏插件需单独部署。请查看仓库中的插件说明和部署指南。
 

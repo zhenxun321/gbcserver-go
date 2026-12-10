@@ -20,16 +20,19 @@ Gbcserver-Go provides player login, check-ins, a points shop, server status, and
 
 ## Install
 
-Download the ZIP for your platform from [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases), extract it, and start the program from its directory:
+Download and extract the ZIP for your platform from [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases). The executable inside the ZIP is named `gbcserver.exe` on Windows and `gbcserver` on Linux:
 
-```text
-gbcserver-windows-amd64.exe start --tray
-./gbcserver-linux-amd64 start --background
+```powershell
+.\gbcserver.exe start --tray
+```
+
+```sh
+./gbcserver start --background
 ```
 
 Initial administrator setup is available only from the local machine. For remote deployment, use SSH port forwarding to open the administration page, then set the username and password. Two-factor authentication is optional during setup and can be enabled later in the administration settings. To enable it, add the displayed QR code to an authenticator and enter a verification code. Disabling it requires the administrator password and current verification code.
 
-The default HTTP port is 80. If it is unavailable, run `gbcserver-<platform> httpport 8080` first. Pass the same `--data-dir <directory>` to startup and configuration commands when using a custom data directory.
+The default HTTP port is 80. If it is unavailable, set a high port before startup: run `.\gbcserver.exe httpport 8080` in Windows PowerShell or `./gbcserver httpport 8080` on Linux. If the service is already running, run `.\gbcserver.exe reload` in Windows PowerShell or `./gbcserver reload` on Linux after changing the port. Pass the same `--data-dir <directory>` to startup and configuration commands when using a custom data directory.
 
 Game plugins are installed separately. See the plugin guides and deployment documentation in the repository.
 

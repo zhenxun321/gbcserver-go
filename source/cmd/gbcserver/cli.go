@@ -99,9 +99,9 @@ Usage: gbcserver <command> [options]
   help                Show general help or help for a specific command
 
 Start: gbcserver start --help
-Default locations: Linux uses ~/gbcserver/; Windows uses gbcserver/ beside the executable. Runtime settings are stored in gbcserver/gbcserver.db.
+Default locations: Linux uses ~/gbcserver/; Windows uses gbcserver/ under the deployment root (the executable directory, or its parent when the executable is in bin/). Runtime settings are stored in gbcserver/gbcserver.db.
 Place startup options after start. The port and administrator path, username, and password are saved to the database; reload reads them again.
-Web listens on 0.0.0.0:80 and 0.0.0.0:443 by default. HTTPS starts only when gbcserver/server.key and gbcserver/server.pem are both valid; otherwise only HTTP starts.
+Web listens on 0.0.0.0:80 and 0.0.0.0:443 by default. HTTPS starts only when the data directory contains valid server.key and server.pem files; otherwise only HTTP starts.
 If an instance is already running, another start reports this and exits. Use reload or stop to manage it. With a custom data directory, pass the same --data-dir to reload and stop.
 See command options with gbcserver <command> --help. Run gbcserver plugin-token to issue or revoke tokens interactively.
 Global language option before the command: --lang zh-CN|en. Without it, the system language is used; unknown languages default to Chinese.`)
@@ -130,9 +130,9 @@ Global language option before the command: --lang zh-CN|en. Without it, the syst
   help                查看总帮助或指定命令帮助
 
 启动：gbcserver start --help
-默认位置：Linux 使用 ~/gbcserver/；Windows 使用程序目录下的 gbcserver/。运行配置保存在 gbcserver/gbcserver.db。
+默认位置：Linux 使用 ~/gbcserver/；Windows 在部署根目录下创建 gbcserver/（程序位于 bin/ 时，部署根目录为其上级目录）。运行配置保存在 gbcserver/gbcserver.db。
 启动选项写在 start 后；端口和三个管理员设置（入口、账户、密码）会永久写入数据库，reload 会重新读取数据库。
-Web 默认同时监听 0.0.0.0:80 和 0.0.0.0:443；只有 gbcserver/server.key 与 gbcserver/server.pem 均为有效证书时才启动 HTTPS，否则仅启动 HTTP。
+Web 默认同时监听 0.0.0.0:80 和 0.0.0.0:443；数据目录中的 server.key 与 server.pem 均为有效证书时才启动 HTTPS，否则仅启动 HTTP。
 已有实例运行时，再次 start 会提示并退出；reload 和 stop 可管理已有实例。自定义 data 目录时，reload/stop 也须传入相同的 --data-dir。
 查看具体选项：gbcserver <命令> --help；直接运行 gbcserver plugin-token 可交互签发或撤销令牌。
 全局语言选项须放在命令前：--lang zh-CN|en。未指定时跟随系统语言；未知语言默认中文。`)

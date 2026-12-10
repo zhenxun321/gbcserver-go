@@ -13,7 +13,9 @@
 
 实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 接受 `0.0.0.0` 绑定全部 IPv4 网卡；白名单与兑换 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网，不信任 `X-Forwarded-For`。插件配置只需填写监听地址，不需要配置来源网段。跨机器部署时将插件 listener 绑定到 Go 服务端私网 IP，并用主机防火墙限制游戏服访问。插件 listener 使用内网 HTTP，不经公网反向代理。
 
-默认 TLS 证书链位于 `<data-dir>/server.pem`，私钥位于 `<data-dir>/server.key`。证书和私钥均有效时，HTTP 与 HTTPS 同时启动；缺少或无法识别证书时只启动 HTTP。替换证书后运行 `reload` 或重启服务使其重新加载。Linux 直接绑定 80/443 需要 root 或 `CAP_NET_BIND_SERVICE`；无该权限时可使用 `httpsport` 设置高位端口。
+默认 TLS 证书链位于 `<data-dir>/server.pem`，私钥位于 `<data-dir>/server.key`。证书和私钥均有效时，HTTP 与 HTTPS 同时启动；缺少或无法识别证书时只启动 HTTP。替换证书后，可在管理员页面重新加载服务，或在 Windows PowerShell 运行 `.\gbcserver.exe reload`、在 Linux 运行 `./gbcserver reload`；自定义 `--data-dir` 时需传入同一目录。Linux 直接绑定 80/443 需要 root 或 `CAP_NET_BIND_SERVICE`；无该权限时可使用 `httpsport` 设置高位端口。
+
+English: The default TLS certificate chain is `<data-dir>/server.pem`, and the private key is `<data-dir>/server.key`. HTTP and HTTPS start together only when both files are valid; otherwise only HTTP starts. After replacing certificates, reload the service from the administration page, or run `.\gbcserver.exe reload` in Windows PowerShell or `./gbcserver reload` on Linux. Pass the same directory when using a custom `--data-dir`. Binding ports 80 or 443 on Linux requires root or `CAP_NET_BIND_SERVICE`; use `httpsport` to select a high port when that permission is unavailable.
 
 JSON API 返回 UTF-8 JSON。网页用户 session 通过 `POST /api/webLogin` 获取，管理员 session 通过 `POST /api/adminLogin` 获取；两种 session 权限隔离并保存在内存，重启后必须重新登录。不要把 token、session、口令或 TOTP 写入公开日志、URL 或前端静态文件。生产站点可使用内置 HTTPS，也可由 HTTPS 反向代理对外提供服务。
 
