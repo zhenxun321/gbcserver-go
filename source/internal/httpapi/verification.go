@@ -62,7 +62,7 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		if s.Config.MailSender == nil {
+		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
 			writePlain(writer, http.StatusOK, "发送验证邮件失败，请稍后再试。")
 			return
 		}
@@ -130,7 +130,7 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		if s.Config.MailSender == nil {
+		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}

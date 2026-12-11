@@ -581,6 +581,10 @@ func (s *Server) adminDeleteShopItem(writer http.ResponseWriter, ctx context.Con
 }
 
 func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request, sessionUser, requestedUser, itemID string) {
+	if !s.isShopEnabled(request.Context()) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "disabled": true, "message": "管理员未启用商城"})
+		return
+	}
 	if requestedUser == "" || !strings.EqualFold(requestedUser, sessionUser) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return

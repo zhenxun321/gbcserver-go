@@ -28,7 +28,7 @@ English: `{base}` refers to the Web/API base address.
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
 | `GET /healthz` | 无 | SQLite 可用时返回 `200 {"status":"ok"}`；数据库不可用时返回 `503`。 |
-| `GET /api/publicConfig` | 无 | 返回网页可使用的上传大小、商品数量和请求体限制，不包含密钥。 |
+| `GET /api/publicConfig` | 无 | 返回 `shopEnabled`（积分商城开关状态）及网页上传大小、商品数量和请求体限制，不包含密钥。 |
 | `POST /api/webLogin` | 无 | 玩家网页登录。JSON `{ "username":"玩家名", "password":"口令" }`；成功返回 `success/session/username/message`。 |
 | `GET /api/userInfo` | Web session | 读取当前用户资料、积分、在线状态。Session 放在 `X-Web-Session`，也可用 query `session`；可附 `username`，但必须和 session 用户相同。 |
 | `GET` 或 `POST /api/sign` | Web session | 执行每日签到；用 `X-Web-Session` 传 session，可选 `username`。重复签到以 JSON `success:false` 返回。 |
@@ -40,10 +40,11 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/totp/begin` | 管理员 session | JSON 可选 `secret` 自定义 Base32 密钥，空值时随机生成；换绑已有密钥时还需 `currentCode`。密钥暂存于当前 session，确认验证码前不会写入配置。 |
 | `POST /api/admin/totp/confirm` | 管理员 session | 使用新验证码确认启用或换绑；换绑时当前验证码已在 begin 阶段验证。 |
 | `POST /api/admin/totp/disable` | 管理员 session | 使用管理员密码和当前验证码关闭双重验证。 |
-| `GET /api/admin/config` | 管理员 session | 读取数据库中的可编辑运行配置；密码哈希、TOTP secret 和 SMTP 密码只返回是否已配置。 |
-| `PUT /api/admin/config` | 管理员 session | 写入可编辑运行配置；`adminPassword` 会立即转换为 bcrypt 哈希，不能直接写哈希。支持 `statusServers` 的 `recordType`（`a` / `srv`）与 `mailTemplates` 邮件自定义模板（可视化/HTML 双模式）。修改端口、入口或 listener 后从网页或命令行重新加载服务。<br>**English:** Writes editable runtime settings, hashes `adminPassword` with bcrypt, and supports `statusServers.recordType` (`a` / `srv`) and visual or HTML `mailTemplates`. Reload the service after changing ports, entry points, or listeners. |
+| `GET /api/admin/config` | 管理员 session | 读取数据库中的可编辑运行配置；密码哈希、TOTP secret、SMTP 密码、告警 Webhook 地址与自定义请求头只返回是否已配置（如 `statusAlertWebhookConfigured`、`statusAlertWebhookHeadersConfigured`）。 |
+| `PUT /api/admin/config` | 管理员 session | 写入可编辑运行配置；`adminPassword` 会立即转换为 bcrypt 哈希，不能直接写哈希。支持 `shopEnabled`、`portWebhookEnabled`、`webhookPath`、`mailEnabled`、`statusServers` 的 `recordType`（`a` / `srv`）、`mailTemplates`（可视化/HTML 双模式）及告警 Webhook 参数（`statusAlertWebhookMethod`、`statusAlertWebhookHeaders`、`statusAlertWebhookOutageBody`、`statusAlertWebhookRecoveryBody`）。修改端口、入口、Webhook 路径或 listener 后需重新加载服务。<br>**English:** Writes editable runtime settings, hashes `adminPassword` with bcrypt, and supports `shopEnabled`, `portWebhookEnabled`, `webhookPath`, `mailEnabled`, `statusServers.recordType` (`a` / `srv`), visual/HTML `mailTemplates`, and alert webhook parameters (`statusAlertWebhookMethod`, `statusAlertWebhookHeaders`, `statusAlertWebhookOutageBody`, `statusAlertWebhookRecoveryBody`). Reload the service after changing ports, entry points, webhook path, or listeners. |
 | `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。<br>**English:** Accepts `{ "scene":"register", "template":{...} }`; omit `template` to preview the saved version. Returns the subject, HTML, and plain text. |
-| `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。使用当前 SMTP 配置向测试邮箱发送 HTML + 纯文本邮件。<br>**English:** Accepts `{ "to":"ops@example.com", "scene":"register", "template":{...} }`; omit `template` to send the saved version. Sends an HTML and plain-text test email using the current SMTP settings. |
+| `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP，向测试邮箱发送 HTML + 纯文本邮件。<br>**English:** Accepts `{ "to":"ops@example.com", "scene":"register", "template":{...} }`; omit `template` to send the saved version. Requires `mailEnabled` and valid SMTP settings. |
+| `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存的告警 Webhook 配置。使用示例线路数据发送一次测试告警并返回目标 HTTP 状态码。<br>**English:** Sends a test outage or recovery alert webhook using the provided fields (falling back to saved alert webhook settings) with sample server routes and returns the target HTTP status code. |
 | `GET /api/admin/plugin-tokens` | 管理员 session | 列出插件令牌元数据和当前服务 ID；不返回 secret 或摘要。 |
 | `POST /api/admin/plugin-tokens` | 管理员 session | 请求提供 `scope`、游戏服可访问的私网 IP `apiHost` 和可选 `expiresAt`；按当前 `serverID` 签发令牌，响应返回生成的 `apiURL` 和一次性 secret。 |
 | `DELETE /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌。 |
@@ -52,8 +53,8 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
 | `GET /api/serverStatus` | 无 | 返回配置线路状态；支持 TCP、可选 `_minecraft._tcp` SRV 解析和配置的第三方 API。每条线路还包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。<br>**English:** Returns configured server status through TCP, optional `_minecraft._tcp` SRV resolution, and configured third-party APIs. Each server also includes `checkedAt`, seven-day `availabilityPercent`, `sampleCount7d`, and up to 60 recent `samples`; the top level includes `samplingIntervalMs` and `nextSampleAt`. SRV results include `recordType`, `address`, `resolvedHost`, `resolvedPort`, and `resolvedViaSRV`. |
 | `GET /ports` | 无 | 返回端口映射对象。 |
-| `GET <webhookPath>/health` | 无 | 端口更新 webhook 健康探测。`webhookPath` 默认 `/webhook/update-port`。 |
-| `POST <webhookPath>` | 无 | 更新已有 A/AAAA 线路对应的端口；body 或 query 提供 `name`、`host`、`port`。name 与 host 必须和服务配置匹配；SRV 线路直接走 DNS SRV 解析，不接受端口更新。建议在反向代理/防火墙限制来源。<br>**English:** Updates the port of an existing A/AAAA target using `name`, `host`, and `port` from the body or query. The name and host must match the configured target. SRV targets resolve through DNS and reject port updates. Restrict webhook access with a reverse proxy or firewall. |
+| `GET <webhookPath>/health` | 无 | 线路端口更新 Webhook 健康探测。仅在 `portWebhookEnabled=true` 时可用，关闭时返回 404；`webhookPath` 默认 `/webhook/update-port`。 |
+| `POST <webhookPath>` | 无 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。更新已有 A/AAAA 线路对应的端口；body 或 query 提供 `name`、`host`、`port`。name 与 host 必须和服务配置匹配；SRV 线路直接走 DNS SRV 解析，不接受端口更新。与告警 Webhook 相互独立，建议在反向代理/防火墙限制来源。<br>**English:** Available only when `portWebhookEnabled=true` (returns 404 otherwise). Updates the port of an existing A/AAAA target using `name`, `host`, and `port` from the body or query. SRV targets resolve through DNS and reject port updates. Independent from alert webhooks; restrict access with a reverse proxy or firewall. |
 
 English: The administrator setup endpoint accepts requests only over loopback TCP and supports an optional `totpSecret`. Use SSH port forwarding for remote setup. The TOTP begin endpoint accepts an optional custom Base32 `secret`; when omitted or empty, it generates a random secret. Rebinding requires `currentCode`. Pending secrets stay in the current admin session and are persisted only after the confirm code succeeds. Each TOTP time step can be used once. Disabling TOTP requires the administrator password and current code. Administrator login accepts `totp` only when two-factor authentication is enabled.
 
@@ -104,8 +105,8 @@ curl -sS -X POST 'https://gbc.example.com/api/uploadItemImage' \
 
 | method | 权限 | 必需字段或用途 |
 | --- | --- | --- |
-| `getShopItems` | 无 | 读取商城商品；兼容 GET/POST。 |
-| `purchaseItem` | 玩家 session | `username`、`itemId`；用户名必须属于当前 Web session。 |
+| `getShopItems` | 无（管理端带 `X-Admin-Session`） | 读取商城商品；兼容 GET/POST。`shopEnabled=false` 时非管理员返回 `{success:false,disabled:true,shopEnabled:false,message:"管理员未启用商城"}`，管理员仍可读取并附带 `shopEnabled` 字段。 |
+| `purchaseItem` | 玩家 session | `username`、`itemId`；用户名必须属于当前 Web session。`shopEnabled=false` 时返回 `{success:false,disabled:true,message:"管理员未启用商城"}`。 |
 | `changePassword` | 玩家 session | `name`、`oldpasswd`、`newpasswd`；本人修改密码。 |
 | `login` / `logout` | 玩家 session | `name`；旧版 Minecraft 网页授权与登出兼容入口。新插件必须改用专用白名单 listener。 |
 | `regist` | 无 | `name`、`passwd`、`email`；触发注册验证码邮件。 |

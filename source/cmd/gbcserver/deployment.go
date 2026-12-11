@@ -45,12 +45,12 @@ func bootstrapDeployment(dataDir, _ string) (string, string, error) {
 		"whitelistListen": "127.0.0.1:18094", "couponListen": "127.0.0.1:18095",
 		"staticDir": filepath.Join(absDataDir, "web"), "avatarDir": filepath.Join(absDataDir, "avatars"),
 		"tlsKeyFile": filepath.Join(absDataDir, "server.key"), "tlsCertFile": filepath.Join(absDataDir, "server.pem"),
-		"bodyLimitBytes": "25000000", "serverID": "default", "webhookPath": "/webhook/update-port",
+		"bodyLimitBytes": "25000000", "serverID": "default", "shopEnabled": "true", "portWebhookEnabled": "false", "webhookPath": "/webhook/update-port",
 		"signTimezoneOffset": "8", "maxOnlineTime": "3214080000000ms", "onlineMode": "false",
 		"mailHost": "", "mailPort": "465", "mailUsername": "", "mailPassword": "", "mailFromName": "", "mailFromAddress": "", "mailSecure": "true", "mailTemplates": "",
 		"statusServers": "", "statusAPIs": "", "statusTimeout": "5s", "statusCacheTTL": "25s",
 		"statusMonitorInterval": "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
-		"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "", "statusAlertRecoveryEnabled": "true",
+		"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "", "statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "", "statusAlertWebhookOutageBody": "", "statusAlertWebhookRecoveryBody": "", "statusAlertRecoveryEnabled": "true",
 		"mojangEndpoint": "https://api.mojang.com/users/profiles/minecraft/", "mojangTimeout": "5s",
 	}); err != nil {
 		return "", "", fmt.Errorf("初始化数据库配置失败: %w", err)

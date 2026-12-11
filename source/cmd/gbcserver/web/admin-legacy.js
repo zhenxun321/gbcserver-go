@@ -656,6 +656,7 @@
 
                 try {
                     const itemRequest = fetch(apiUrl({ method: 'getShopItems', t: Date.now() }), {
+                        headers: isAdmin ? { 'X-Admin-Session': getAdminSession() } : undefined,
                         cache: 'no-store'
                     });
                     const requests = [itemRequest];
@@ -672,6 +673,8 @@
                     const couponData = isAdmin && responses[1] ? await responses[1].json() : null;
 
                     if (requestId !== shopRefreshRequestId) return;
+                    const disabledBanner = document.getElementById('shop-admin-disabled-banner');
+                    if (disabledBanner) disabledBanner.hidden = data.shopEnabled !== false;
                     if (!data.success) throw new Error(data.message || '获取商品列表失败');
 
                     latestShopItems = Array.isArray(data.items) ? data.items : [];
@@ -1832,7 +1835,6 @@
 
             // 获取页面标题
             function getPageTitle(page) {
-    if (page === 'admin-config' && document.body.dataset.githubRelease === 'true') return '管理系统';
     return ({ 'user-center': '用户管理', shop: '积分商城', 'admin-config': '运行配置', 'plugin-tokens': '插件接入' })[page] || '管理控制台';
 }
 

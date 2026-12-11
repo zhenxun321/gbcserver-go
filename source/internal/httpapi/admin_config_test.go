@@ -49,39 +49,58 @@ func TestValidateAdminStatusListsSupportsChineseNames(t *testing.T) {
 
 func TestValidateStatusAlertSettings(t *testing.T) {
 	for key, value := range map[string]string{
-		"statusMonitorInterval":      "1m",
-		"statusAlertAfter":           "2m",
-		"statusAlertEmail":           "ops@example.test",
-		"statusAlertWebhookURL":      "https://hooks.example.test/status?token=secret",
-		"statusAlertEmailEnabled":    "true",
-		"statusAlertWebhookEnabled":  "false",
-		"statusAlertRecoveryEnabled": "true",
+		"shopEnabled":                    "false",
+		"mailEnabled":                    "true",
+		"portWebhookEnabled":             "true",
+		"webhookPath":                    "/hooks/ports",
+		"statusMonitorInterval":          "1m",
+		"statusAlertAfter":               "2m",
+		"statusAlertEmail":               "ops@example.test",
+		"statusAlertWebhookURL":          "https://hooks.example.test/status?token=secret",
+		"statusAlertWebhookMethod":       "PUT",
+		"statusAlertWebhookHeaders":      "Authorization: Bearer abc\nX-Source: gbc",
+		"statusAlertWebhookOutageBody":   `{"text":"{{state}}: {{targets}}"}`,
+		"statusAlertWebhookRecoveryBody": `{"text":"{{state}} @ {{recoveredAt}}"}`,
+		"statusAlertEmailEnabled":        "true",
+		"statusAlertWebhookEnabled":      "false",
+		"statusAlertRecoveryEnabled":     "true",
 	} {
 		if _, err := validateAdminConfigValue(key, value); err != nil {
-			t.Errorf("%s 应接受有效告警配置: %v", key, err)
+			t.Errorf("%s 应接受有效配置: %v", key, err)
 		}
 	}
+	if cleared, err := validateAdminConfigValue("statusAlertWebhookHeaders", "{}"); err != nil || cleared != "" {
+		t.Fatalf("statusAlertWebhookHeaders 传入 {} 应清空: cleared=%q err=%v", cleared, err)
+	}
 	for _, item := range []struct{ key, value string }{
+		{"shopEnabled", "yes"},
+		{"mailEnabled", "on"},
+		{"portWebhookEnabled", "maybe"},
+		{"webhookPath", "/"},
+		{"webhookPath", "/bad path"},
 		{"statusMonitorInterval", "1s"},
 		{"statusAlertAfter", "31d"},
 		{"statusAlertEmail", "not-an-email"},
 		{"statusAlertWebhookURL", "file:///invalid"},
+		{"statusAlertWebhookMethod", "DELETE"},
+		{"statusAlertWebhookHeaders", "MissingColon"},
+		{"statusAlertWebhookHeaders", `{"Host":"evil.test"}`},
 		{"statusAlertEmailEnabled", "on"},
 	} {
 		if _, err := validateAdminConfigValue(item.key, item.value); err == nil {
-			t.Errorf("%s 应拒绝无效告警配置 %q", item.key, item.value)
+			t.Errorf("%s 应拒绝无效配置 %q", item.key, item.value)
 		}
 	}
 }
 
-func TestGitHubReleaseKeepsAdminConfigAndServerFeatures(t *testing.T) {
+func TestAdminConfigReadsAndPersistsFeatureSettings(t *testing.T) {
 	server, db := testServer(t)
-	server.Config.GitHubRelease = true
 	server.adminSessions.Put("test-session", "admin", time.Now().Add(time.Hour))
 	config := store.ConfigStore{DB: db}
 	for key, value := range map[string]string{
 		"httpPort": "80", "serverID": "survival", "siteName": "嘎嘣脆综合管理系统",
-		"statusAlertWebhookURL": "https://hooks.example.test/status?token=private",
+		"statusAlertWebhookURL":     "https://hooks.example.test/status?token=private",
+		"statusAlertWebhookHeaders": `{"Authorization":"Bearer secret"}`,
 	} {
 		if err := config.Set(context.Background(), key, value); err != nil {
 			t.Fatal(err)
@@ -92,40 +111,61 @@ func TestGitHubReleaseKeepsAdminConfigAndServerFeatures(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	var result struct {
-		Success       bool           `json:"success"`
-		GitHubRelease bool           `json:"githubRelease"`
-		Config        map[string]any `json:"config"`
+		Success bool           `json:"success"`
+		Config  map[string]any `json:"config"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || !result.Success || !result.GitHubRelease {
-		t.Fatalf("GitHub 发布版配置读取失败: %d %s", response.Code, response.Body.String())
+	if response.Code != http.StatusOK || !result.Success || strings.Contains(response.Body.String(), "githubRelease") {
+		t.Fatalf("管理员配置读取失败或包含已移除字段: %d %s", response.Code, response.Body.String())
 	}
-	for _, key := range []string{"httpPort", "serverID"} {
+	for _, key := range []string{"httpPort", "serverID", "shopEnabled", "mailEnabled", "portWebhookEnabled"} {
 		if result.Config[key] == nil {
-			t.Errorf("GitHub 发布版应保留配置字段 %s", key)
+			t.Errorf("管理员配置应包含字段 %s", key)
 		}
 	}
-	if result.Config["statusAlertWebhookConfigured"] != true {
-		t.Fatalf("发布版应保留 Webhook 配置状态: %#v", result.Config)
+	if result.Config["statusAlertWebhookConfigured"] != true || result.Config["statusAlertWebhookHeadersConfigured"] != true {
+		t.Fatalf("应返回 Webhook 地址与自定义请求头配置状态: %#v", result.Config)
+	}
+	if _, leaked := result.Config["statusAlertWebhookHeaders"]; leaked {
+		t.Fatalf("自定义请求头明文不应直接回传给前端: %#v", result.Config)
 	}
 
-	request = httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"serverID":"changed"}`))
+	request = httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"serverID":"changed","shopEnabled":"false","portWebhookEnabled":"true","webhookPath":"/hooks/port","statusAlertWebhookMethod":"PUT"}`))
 	request.Header.Set("X-Admin-Session", "test-session")
 	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
-		t.Fatalf("GitHub 发布版应保留服务器与插件配置功能: %d %s", response.Code, response.Body.String())
+		t.Fatalf("应保存配置字段: %d %s", response.Code, response.Body.String())
 	}
-	if value, exists, err := config.Get(context.Background(), "serverID"); err != nil || !exists || value != "changed" {
-		t.Fatalf("GitHub 发布版没有保存配置字段: value=%q exists=%v err=%v", value, exists, err)
+	for key, want := range map[string]string{
+		"serverID":                 "changed",
+		"shopEnabled":              "false",
+		"portWebhookEnabled":       "true",
+		"webhookPath":              "/hooks/port",
+		"statusAlertWebhookMethod": "PUT",
+	} {
+		if value, exists, err := config.Get(context.Background(), key); err != nil || !exists || value != want {
+			t.Fatalf("配置字段 %s 未正确保存: value=%q exists=%v err=%v", key, value, exists, err)
+		}
 	}
 }
 
 func TestStatusAlertChannelsRequireTargetsAndSMTP(t *testing.T) {
 	server, _ := testServer(t)
+	if err := server.validateStatusAlertChannels(context.Background(), map[string]string{
+		"mailEnabled": "true", "mailHost": "", "mailFromAddress": "",
+	}); err == nil {
+		t.Fatal("启用 SMTP 开关时应要求填写主机和发件地址")
+	}
+	if err := server.validateStatusAlertChannels(context.Background(), map[string]string{
+		"mailEnabled": "false", "mailHost": "smtp.example.test", "mailFromAddress": "system@example.test",
+		"statusAlertEmailEnabled": "true", "statusAlertEmail": "ops@example.test",
+	}); err == nil {
+		t.Fatal("SMTP 关闭时应禁止启用邮件告警")
+	}
 	if err := server.validateStatusAlertChannels(context.Background(), map[string]string{
 		"statusAlertEmailEnabled": "true", "statusAlertEmail": "ops@example.test",
 	}); err == nil {
@@ -137,7 +177,7 @@ func TestStatusAlertChannelsRequireTargetsAndSMTP(t *testing.T) {
 		t.Fatal("Webhook 告警启用时应要求目标地址")
 	}
 	if err := server.validateStatusAlertChannels(context.Background(), map[string]string{
-		"statusAlertEmailEnabled": "true", "statusAlertEmail": "ops@example.test",
+		"mailEnabled": "true", "statusAlertEmailEnabled": "true", "statusAlertEmail": "ops@example.test",
 		"mailHost": "smtp.example.test", "mailFromAddress": "system@example.test",
 		"statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	}); err != nil {

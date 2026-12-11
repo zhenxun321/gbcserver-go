@@ -407,6 +407,14 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 	statusCacheTTL := flags.Duration("status-cache-ttl", 25*time.Second, "状态缓存时间")
 	statusMonitorInterval := time.Minute
 	statusAlertAfter := 2 * time.Minute
+	shopEnabled := true
+	mailEnabled := false
+	mailEnabledExplicit := false
+	portWebhookEnabled := false
+	statusAlertWebhookMethod := "POST"
+	statusAlertWebhookHeaders := ""
+	statusAlertWebhookOutageBody := ""
+	statusAlertWebhookRecoveryBody := ""
 	statusAlertEmailEnabled := false
 	statusAlertEmail := ""
 	statusAlertWebhookEnabled := false
@@ -534,6 +542,8 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 		{"adminTOTPSecret", adminTOTPSecret}, {"adminPath", adminPath}, {"mailHost", mailHost}, {"mailUsername", mailUser},
 		{"mailPassword", mailPassword}, {"mailFromName", mailFromName}, {"mailFromAddress", mailFromAddress}, {"statusServers", statusServers},
 		{"statusAPIs", statusAPIs}, {"statusAlertEmail", &statusAlertEmail}, {"statusAlertWebhookURL", &statusAlertWebhookURL},
+		{"statusAlertWebhookMethod", &statusAlertWebhookMethod}, {"statusAlertWebhookHeaders", &statusAlertWebhookHeaders},
+		{"statusAlertWebhookOutageBody", &statusAlertWebhookOutageBody}, {"statusAlertWebhookRecoveryBody", &statusAlertWebhookRecoveryBody},
 		{"mojangEndpoint", mojangEndpoint},
 	} {
 		applyString(item.key, item.target)
@@ -593,6 +603,29 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 	if err := applyDuration("statusAlertAfter", &statusAlertAfter); err != nil {
 		cliFprintln(os.Stderr, err)
 		return 1
+	}
+	if err := applyBool("shopEnabled", &shopEnabled); err != nil {
+		cliFprintln(os.Stderr, err)
+		return 1
+	}
+	if err := applyBool("portWebhookEnabled", &portWebhookEnabled); err != nil {
+		cliFprintln(os.Stderr, err)
+		return 1
+	}
+	if rawMailEnabled, ok, loadErr := configStore.Get(ctx, "mailEnabled"); loadErr == nil && ok && strings.TrimSpace(rawMailEnabled) != "" {
+		parsed, parseErr := strconv.ParseBool(strings.TrimSpace(rawMailEnabled))
+		if parseErr != nil {
+			cliFprintln(os.Stderr, "数据库配置 mailEnabled 必须是 true 或 false")
+			return 1
+		}
+		mailEnabled = parsed
+		mailEnabledExplicit = true
+	}
+	if isExplicit("mail-host") && strings.TrimSpace(*mailHost) != "" {
+		mailEnabled = true
+		mailEnabledExplicit = true
+	} else if !mailEnabledExplicit && strings.TrimSpace(*mailHost) != "" {
+		mailEnabled = true
 	}
 	if err := applyBool("statusAlertEmailEnabled", &statusAlertEmailEnabled); err != nil {
 		cliFprintln(os.Stderr, err)
@@ -658,7 +691,7 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 		return 2
 	}
 	var mailSender httpapi.MailSender
-	if strings.TrimSpace(*mailHost) != "" {
+	if mailEnabled && strings.TrimSpace(*mailHost) != "" {
 		if strings.TrimSpace(*mailFromAddress) == "" {
 			cliFprintln(os.Stderr, "配置 SMTP 时必须提供 --mail-from-address 或管理员配置中的 mailFromAddress")
 			return 2
@@ -672,6 +705,9 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
 		StaticFS:       embeddedStaticFS(),
 		BodyLimitBytes: *bodyLimit, ServerID: *serverID,
+		ShopEnabled:        shopEnabled, ShopEnabledExplicit: true,
+		MailEnabled:        mailEnabled, MailEnabledExplicit: true,
+		PortWebhookEnabled: portWebhookEnabled, PortWebhookEnabledExplicit: true,
 		WebhookPath:        *webhookPath,
 		SignTimezoneOffset: *signTimezone, MaxOnlineTime: *maxOnlineTime,
 		SignTimezoneExplicit: true,
@@ -681,8 +717,9 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 		StatusMonitorInterval: statusMonitorInterval, StatusAlertAfter: statusAlertAfter,
 		StatusAlertEmailEnabled: statusAlertEmailEnabled, StatusAlertEmail: statusAlertEmail,
 		StatusAlertWebhookEnabled: statusAlertWebhookEnabled, StatusAlertWebhookURL: statusAlertWebhookURL,
+		StatusAlertWebhookMethod: statusAlertWebhookMethod, StatusAlertWebhookHeaders: statusAlertWebhookHeaders,
+		StatusAlertWebhookOutageBody: statusAlertWebhookOutageBody, StatusAlertWebhookRecoveryBody: statusAlertWebhookRecoveryBody,
 		StatusAlertRecoveryEnabled: statusAlertRecoveryEnabled, StatusAlertRecoveryExplicit: true,
-		GitHubRelease: githubReleaseBuild,
 		MojangLookup:  mojangLookup,
 	})
 	if err != nil {

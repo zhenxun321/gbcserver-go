@@ -213,11 +213,19 @@ func (s *Server) handleWebhookHealth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	if !s.isPortWebhookEnabled(r.Context()) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "线路端口更新 Webhook 未启用"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "status": "ok", "time": time.Now().UTC().Format(time.RFC3339)})
 }
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !s.isPortWebhookEnabled(r.Context()) {
+		writePlain(w, http.StatusNotFound, "Port update webhook is disabled")
 		return
 	}
 	params, err := ParseLegacyParams(r, s.Config.BodyLimitBytes)

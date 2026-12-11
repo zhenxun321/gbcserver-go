@@ -333,5 +333,7 @@ window.GBC_TRANSLATIONS_PLAYER = {
   '获取排行榜数据失败': 'Failed to load leaderboard',
   'SRV 回退: ${target}': 'SRV fallback: ${target}',
   '${target} (回退)': '${target} (fallback)',
-  '嘎嘣脆の小服': 'GBC Server'
+  '嘎嘣脆の小服': 'GBC Server',
+  '管理员未启用商城': 'Shop is disabled by the administrator',
+  '当前积分商城功能已关闭，如需使用请联系服务器管理员开启。': 'The points shop is currently disabled. Contact the server administrator if you need access.'
 };

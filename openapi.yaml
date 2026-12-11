@@ -34,16 +34,17 @@ paths:
   /api/publicConfig:
     get:
       tags: [Web]
-      summary: 读取公开上传限制
+      summary: 读取公开开关与上传限制 / Read public feature switches and upload limits
       responses:
         '200':
-          description: 不含密钥的公开限制
+          description: '不含密钥的公开配置与上传限制。English: Public configuration and upload limits without secrets.'
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   success: { type: boolean, const: true }
+                  shopEnabled: { type: boolean, description: '积分商城是否对玩家开放。English: Whether the points shop is available to players.' }
                   limits: { $ref: '#/components/schemas/PublicLimits' }
   /api/webLogin:
     post:
@@ -174,10 +175,13 @@ paths:
                 couponListen: { type: string, example: '127.0.0.1:18095' }
                 bodyLimitBytes: { type: string }
                 serverID: { type: string, description: 白名单和兑换 token 共用的稳定游戏服标识；须与两种 token 的 server_id 一致 }
-                webhookPath: { type: string }
+                shopEnabled: { type: string, enum: ['true', 'false'], description: '是否启用积分商城（默认 true）。English: Enables the points shop; defaults to true.' }
+                portWebhookEnabled: { type: string, enum: ['true', 'false'], description: '是否启用线路端口更新 Webhook（默认 false）。English: Enables the port update webhook; defaults to false.' }
+                webhookPath: { type: string, description: '线路端口更新 Webhook 路径（默认 /webhook/update-port）。English: Port update webhook path; defaults to /webhook/update-port.' }
                 signTimezoneOffset: { type: string }
                 maxOnlineTime: { type: string, example: 1h }
                 onlineMode: { type: string, enum: ['true', 'false'] }
+                mailEnabled: { type: string, enum: ['true', 'false'], description: '是否启用 SMTP 邮件服务与模板（默认 false）。旧数据库若无此键且 mailHost 非空，会继续按启用处理，直到管理员保存开关。English: Enables SMTP mail and templates; defaults to false. Older databases without this key stay enabled when mailHost is non-empty until an administrator saves the switch.' }
                 mailHost: { type: string }
                 mailPort: { type: string }
                 mailUsername: { type: string }
@@ -190,12 +194,29 @@ paths:
                   description: JSON 对象字符串，按场景（register/reset/statusOutage/statusRecovery）保存邮件主题、可视化配置或自定义 HTML 模板；留空使用默认模板。
                 statusServers:
                   type: string
-                  description: JSON 列表字符串，例如 [{"name":"电信线路","recordType":"a","host":"v4.example","port":25565},{"name":"主线SRV","recordType":"srv","host":"mc.example"}]；兼容旧的 name=host:port 与 name=srv://host 格式，名称支持中文。
+                  description: JSON 列表字符串，例如 [{"name":"电信线路","recordType":"a","host":"v4.example","port":25565},{"name":"主线SRV","recordType":"srv","host":"mc.example"}]；名称支持中文。
                 statusAPIs:
                   type: string
                   description: JSON 列表字符串，例如 [{"name":"mcsrvstat","url":"https://api.mcsrvstat.us/3/{hostport}"}]；留空使用 mcsrvstat、mcapi.us、minetools 三个默认接口，[] 或 none 禁用。
                 statusTimeout: { type: string, example: 5s }
                 statusCacheTTL: { type: string, example: 25s }
+                statusMonitorInterval: { type: string, example: 1m }
+                statusAlertAfter: { type: string, example: 2m }
+                statusAlertEmailEnabled: { type: string, enum: ['true', 'false'] }
+                statusAlertEmail: { type: string, format: email }
+                statusAlertWebhookEnabled: { type: string, enum: ['true', 'false'] }
+                statusAlertWebhookURL: { type: string, format: uri }
+                statusAlertWebhookMethod: { type: string, enum: ['POST', 'PUT'] }
+                statusAlertWebhookHeaders:
+                  type: string
+                  description: '自定义请求头，支持 JSON 对象或每行 Key: Value（清空填 {}）。English: Custom headers as a JSON object or one Key: Value pair per line; use {} to clear them.'
+                statusAlertWebhookOutageBody:
+                  type: string
+                  description: '离线告警自定义消息模板（留空使用默认 JSON，支持 {{event}}/{{status}}/{{state}}/{{time}}/{{outageStartedAt}}/{{recoveredAt}}/{{targets}}/{{targetsJson}}）。JSON 模板会转义字符串变量并使用 application/json。English: Custom outage payload template; blank uses the default JSON. Supports the listed placeholders. JSON templates escape string values and use application/json.'
+                statusAlertWebhookRecoveryBody:
+                  type: string
+                  description: '恢复通知自定义消息模板（留空使用默认 JSON，支持相同模板变量）。English: Custom recovery payload template; blank uses the default JSON and supports the same placeholders.'
+                statusAlertRecoveryEnabled: { type: string, enum: ['true', 'false'] }
                 mojangEndpoint: { type: string, format: uri }
                 mojangTimeout: { type: string, example: 5s }
       responses:
@@ -211,6 +232,40 @@ paths:
                   config: { type: object, additionalProperties: true }
         '400': { description: 配置键或配置值无效 }
         '401': { description: 管理员会话无效 }
+  /api/admin/alert/webhook/test:
+    post:
+      tags: [Admin]
+      summary: 发送状态告警测试 Webhook / Send a status alert test webhook
+      description: >-
+        使用请求中的配置和示例线路数据发送一次测试告警；留空字段会回退到已保存的告警 Webhook 配置。
+        English: Sends a test alert with sample server routes. Blank fields fall back to the saved alert webhook configuration.
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                event: { type: string, enum: [outage, recovery], default: outage, description: '测试事件类型。English: Event to test.' }
+                url: { type: string, format: uri, description: '目标地址；留空时使用已保存地址。English: Target URL; blank uses the saved URL.' }
+                method: { type: string, enum: [POST, PUT], description: '请求方法；留空时使用已保存方法。English: HTTP method; blank uses the saved method.' }
+                headers: { type: string, description: '自定义请求头；留空时使用已保存请求头。English: Custom headers; blank uses the saved headers.' }
+                outageBody: { type: string, description: '离线告警模板；留空时使用已保存模板。English: Outage template; blank uses the saved template.' }
+                recoveryBody: { type: string, description: '恢复通知模板；留空时使用已保存模板。English: Recovery template; blank uses the saved template.' }
+      responses:
+        '200':
+          description: '测试 Webhook 发送成功。English: Test webhook delivered successfully.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, const: true }
+                  statusCode: { type: integer }
+                  message: { type: string }
+        '400': { description: '配置无效或目标返回非 2xx。English: Invalid configuration or the target returned a non-2xx status.' }
+        '401': { description: '管理员会话无效。English: Invalid administrator session.' }
   /api/admin/plugin-tokens:
     get:
       tags: [Admin]
@@ -473,8 +528,8 @@ paths:
   /webhook/update-port:
     post:
       tags: [Web, Legacy]
-      summary: 更新已配置服务的主机和端口
-      description: 默认 webhookPath；实际路径可由数据库配置修改。
+      summary: 更新已配置服务的主机和端口 / Update a configured server host and port
+      description: '默认路径为 webhookPath（/webhook/update-port），实际路径可由数据库配置修改；仅在 portWebhookEnabled=true 时启用。English: The default webhookPath is /webhook/update-port and can be changed in the database. Available only when portWebhookEnabled=true.'
       requestBody:
         required: true
         content:
@@ -489,12 +544,15 @@ paths:
       responses:
         '200': { description: 更新结果 }
         '400': { description: 参数无效或服务未配置 }
+        '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }
+  /webhook/update-port/health:
     get:
       tags: [Web]
-      summary: 检查 webhook 可用性
-      description: 默认路径下的健康检查为 /webhook/update-port/health。
+      summary: 检查 Webhook 可用性 / Check webhook availability
+      description: '默认路径下的健康检查为 /webhook/update-port/health，可随 webhookPath 修改；仅在 portWebhookEnabled=true 时可用。English: Health check at the default path /webhook/update-port/health, which follows webhookPath. Available only when portWebhookEnabled=true.'
       responses:
-        '200': { description: 服务可用 }
+        '200': { description: '服务可用。English: Service is available.' }
+        '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }
   /check/{username}:
     servers:
       - url: http://localhost:18094

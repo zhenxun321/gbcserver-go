@@ -412,18 +412,25 @@
                             <div class="actions">
 
 
-                                <button type="button" class="action-button" onclick="refreshShop()">
+                                <button type="button" class="action-button" id="shop-refresh-btn" onclick="refreshShop()">
                                     <i class="fas fa-sync-alt"></i> 刷新
                                 </button>
                             </div>
                         </div>
-                        <div class="shop-sync-meta">
-                            <span id="shop-sync-status">等待加载</span>
-                            <span id="shop-item-count">0 件商品</span>
+                        <div class="shop-disabled-state" id="shop-disabled-notice" hidden>
+                            <span class="shop-disabled-icon" aria-hidden="true"><i class="fas fa-store-slash"></i></span>
+                            <h3>管理员未启用商城</h3>
+                            <p>当前积分商城功能已关闭，如需使用请联系服务器管理员开启。</p>
                         </div>
+                        <div id="shop-active-content">
+                            <div class="shop-sync-meta">
+                                <span id="shop-sync-status">等待加载</span>
+                                <span id="shop-item-count">0 件商品</span>
+                            </div>
 
-                        <!-- 商品列表 -->
-                        <div class="shop-grid" id="shop-items-grid"></div>
+                            <!-- 商品列表 -->
+                            <div class="shop-grid" id="shop-items-grid"></div>
+                        </div>
                         <!-- 兑换码管理 -->
 
                     </div>

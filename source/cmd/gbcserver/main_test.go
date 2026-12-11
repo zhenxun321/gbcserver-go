@@ -571,7 +571,7 @@ func TestEmbeddedWebsiteRoutesMatchProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler, err := httpapi.New(db, "", "", httpapi.Config{
-		AdminPath: "/admin", StaticFS: embeddedStaticFS(), GitHubRelease: githubReleaseBuild,
+		AdminPath: "/admin", StaticFS: embeddedStaticFS(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -595,20 +595,19 @@ func TestEmbeddedWebsiteRoutesMatchProfile(t *testing.T) {
 	}
 	publicConfig := httptest.NewRecorder()
 	handler.ServeHTTP(publicConfig, httptest.NewRequest(http.MethodGet, "/api/publicConfig", nil))
-	wantReleaseProfile := `"githubRelease":true`
-	if publicConfig.Code != http.StatusOK || !strings.Contains(publicConfig.Body.String(), wantReleaseProfile) {
-		t.Fatalf("构建配置没有暴露正确的发布版标记: %d %s", publicConfig.Code, publicConfig.Body.String())
+	if publicConfig.Code != http.StatusOK || !strings.Contains(publicConfig.Body.String(), `"shopEnabled":true`) || strings.Contains(publicConfig.Body.String(), "githubRelease") {
+		t.Fatalf("公开配置应包含 shopEnabled 且不暴露 githubRelease: %d %s", publicConfig.Code, publicConfig.Body.String())
 	}
 	root := httptest.NewRecorder()
 	handler.ServeHTTP(root, httptest.NewRequest(http.MethodGet, "/", nil))
 	if root.Code != http.StatusFound || root.Header().Get("Location") != "/login.html" {
-		t.Fatalf("GitHub 版根路径应进入玩家登录页: %d %q", root.Code, root.Header().Get("Location"))
+		t.Fatalf("根路径应进入玩家登录页: %d %q", root.Code, root.Header().Get("Location"))
 	}
 	for _, path := range []string{"/index.html", "/welcome-redesign.css"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != http.StatusNotFound {
-			t.Errorf("GitHub 版不应提供官网资源 %s: %d", path, response.Code)
+			t.Errorf("不应提供官网资源 %s: %d", path, response.Code)
 		}
 	}
 }
@@ -632,17 +631,33 @@ func TestEmbeddedAdminStatusSettingsUseEditableLists(t *testing.T) {
 			t.Errorf("嵌入管理员页面缺少状态列表控件 %q", expected)
 		}
 	}
-	for _, expected := range []string{`<summary>SMTP 发件配置</summary>`, `id="mailHost"`, `id="mailPort"`, `id="mailUsername"`, `id="mailPassword"`, `id="mailFromAddress"`, `id="mailSecure"`} {
+	for _, expected := range []string{
+		`data-feature-card="shopEnabled"`, `id="shopEnabled"`,
+		`data-feature-card="portWebhookEnabled"`, `data-toggle-body="portWebhookEnabled"`, `id="portWebhookEnabled"`, `id="webhookPath"`,
+		`data-feature-card="mailEnabled"`, `data-toggle-body="mailEnabled"`, `id="mailEnabled"`,
+		`id="mailHost"`, `id="mailPort"`, `id="mailUsername"`, `id="mailPassword"`, `id="mailFromAddress"`, `id="mailSecure"`,
+		`data-feature-card="statusAlertEmailEnabled"`, `data-toggle-body="statusAlertEmailEnabled"`, `id="statusAlertEmail"`,
+		`data-feature-card="statusAlertWebhookEnabled"`, `data-toggle-body="statusAlertWebhookEnabled"`,
+		`id="statusAlertWebhookURL"`, `id="statusAlertWebhookMethod"`, `id="statusAlertWebhookHeaders"`,
+		`id="statusAlertWebhookOutageBody"`, `id="statusAlertWebhookRecoveryBody"`, `id="webhook-tpl-vars"`, `id="webhook-test-send"`,
+		`data-feature-card="statusAlertRecoveryEnabled"`, `id="statusAlertRecoveryEnabled"`,
+	} {
 		if !strings.Contains(string(page), expected) {
-			t.Errorf("发布版管理员配置缺少 SMTP 控件 %q", expected)
+			t.Errorf("管理员配置页面缺少控件 %q", expected)
 		}
 	}
 	if strings.Contains(string(page), "data-github-hide") {
-		t.Error("发布版管理员配置不应隐藏可编辑的服务器设置")
+		t.Error("管理员配置不应包含旧的 data-github-hide 属性")
 	}
-	for _, expected := range []string{"if (key === 'adminPassword' || key === 'mailPassword')", "if (input.value !== '') values[key] = input.value;"} {
+	for _, expected := range []string{
+		"if (key === 'adminPassword' || key === 'mailPassword')",
+		"if (key === 'statusAlertWebhookURL' || key === 'statusAlertWebhookHeaders')",
+		"if (input.value !== '') values[key] = input.value;",
+		"function syncFeatureToggles()",
+		"/api/admin/alert/webhook/test",
+	} {
 		if !strings.Contains(string(script), expected) {
-			t.Errorf("管理员配置表单缺少敏感字段提交处理 %q", expected)
+			t.Errorf("管理员配置表单缺少关键处理逻辑 %q", expected)
 		}
 	}
 	for _, expected := range []string{"api.mcsrvstat.us", "mcapi.us", "api.minetools.eu", "function renderStatusList", "function addStatusListRow"} {
@@ -650,15 +665,15 @@ func TestEmbeddedAdminStatusSettingsUseEditableLists(t *testing.T) {
 			t.Errorf("嵌入管理员脚本缺少状态列表处理 %q", expected)
 		}
 	}
-	for _, expected := range []string{"function applyReleaseProfile(enabled)", "applyReleaseProfile(Boolean(result.githubRelease))"} {
-		if !strings.Contains(string(script), expected) {
-			t.Errorf("嵌入管理员脚本缺少发布版配置处理 %q", expected)
+	for _, forbidden := range []string{"applyReleaseProfile", "githubRelease"} {
+		if strings.Contains(string(script), forbidden) {
+			t.Errorf("嵌入管理员脚本不应再包含已移除的 %q 逻辑", forbidden)
 		}
 	}
 	if strings.Contains(string(script), "plugin-tokens')?.setAttribute('hidden'") {
-		t.Error("发布版管理员脚本不应隐藏插件令牌入口")
+		t.Error("管理员脚本不应隐藏插件令牌入口")
 	}
-	if !strings.Contains(string(style), ".status-list-row") {
-		t.Error("嵌入管理员样式缺少状态列表布局")
+	if !strings.Contains(string(style), ".status-list-row") || !strings.Contains(string(style), ".feature-toggle-card") {
+		t.Error("嵌入管理员样式缺少状态列表或功能开关卡片布局")
 	}
 }

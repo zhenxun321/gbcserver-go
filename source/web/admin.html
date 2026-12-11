@@ -231,6 +231,10 @@
                             <span id="shop-sync-status">等待加载</span>
                             <span id="shop-item-count">0 件商品</span>
                         </div>
+                        <div class="shop-admin-disabled-banner" id="shop-admin-disabled-banner" hidden>
+                            <i class="fas fa-circle-info" aria-hidden="true"></i>
+                            <span>当前积分商城已对玩家关闭，可在“运行配置”中重新开启。</span>
+                        </div>
                         <div class="shop-admin-toolbar admin-only" id="shop-admin-toolbar">
                             <div class="shop-admin-summary">
                                 <div class="shop-stat">
@@ -272,7 +276,7 @@
                                 </label>
                             </div>
                         </div>
-                        <!-- 商品列表 -->
+                        <!-- 商品列表 / Product list -->
                         <div class="shop-grid" id="shop-items-grid"></div>
                         <!-- 兑换码管理 -->
                         <div id="coupon-management" class="coupon-management" style="display:none;">
@@ -474,10 +478,295 @@
           </fieldset>
           <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
           <div class="admin-field"><label for="serverID">插件服务 ID（白名单/兑换）</label><input id="serverID" data-key="serverID" type="text"></div>
-          <div class="admin-field wide"><label for="webhookPath">Webhook 路径</label><input id="webhookPath" data-key="webhookPath" type="text"></div>
           <div class="admin-field"><label for="signTimezoneOffset">登录/签到时区偏移</label><input id="signTimezoneOffset" data-key="signTimezoneOffset" type="number" min="-12" max="14"></div>
           <div class="admin-field"><label for="maxOnlineTime">最长授权时长</label><input id="maxOnlineTime" data-key="maxOnlineTime" type="text" placeholder="例如 1h"></div>
           <div class="admin-field"><label for="onlineMode">正版 UUID 查询</label><select id="onlineMode" data-key="onlineMode"><option value="false">停用</option><option value="true">开启</option></select></div>
+          <div class="admin-field"><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" type="text" placeholder="例如 5s"></div>
+          <div class="admin-field wide"><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>商城与线路端口 Webhook</legend>
+          <div class="feature-toggle-card wide" data-feature-card="shopEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">积分商城</span>
+                <p class="feature-toggle-desc">开启后玩家可在积分商城浏览并兑换商品；关闭时玩家界面显示“管理员未启用商城”。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用积分商城">
+                <input id="shopEnabled" data-key="shopEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="feature-toggle-card wide" data-feature-card="portWebhookEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">线路端口更新 Webhook</span>
+                <p class="feature-toggle-desc">接收外部脚本推送并动态更新 A/AAAA 状态线路端口；关闭时对应接口不可用（与下方告警 Webhook 相互独立）。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用线路端口更新 Webhook">
+                <input id="portWebhookEnabled" data-key="portWebhookEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="feature-toggle-body" data-toggle-body="portWebhookEnabled" hidden>
+              <div class="feature-toggle-grid">
+                <div class="admin-field wide">
+                  <label for="webhookPath">线路端口更新路径</label>
+                  <input id="webhookPath" data-key="webhookPath" type="text" placeholder="/webhook/update-port">
+                </div>
+              </div>
+              <p class="admin-muted feature-toggle-hint">修改路径后需重新加载服务生效；健康检查位于 <code>&lt;路径&gt;/health</code>，建议在反向代理或防火墙限制访问来源。</p>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>SMTP 邮件服务</legend>
+          <div class="feature-toggle-card wide" data-feature-card="mailEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">启用 SMTP 邮件与模板</span>
+                <p class="feature-toggle-desc">开启后支持注册验证码、找回密码邮件、状态邮件告警及可视化/HTML 模板自定义；关闭时停用全部发信功能。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用 SMTP 邮件服务">
+                <input id="mailEnabled" data-key="mailEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="feature-toggle-body" data-toggle-body="mailEnabled" hidden>
+              <div class="feature-toggle-grid">
+                <div class="admin-field"><label for="mailHost">SMTP 主机</label><input id="mailHost" data-key="mailHost" type="text" placeholder="smtp.example.com"></div>
+                <div class="admin-field"><label for="mailPort">SMTP 端口</label><input id="mailPort" data-key="mailPort" type="number" min="1" max="65535"></div>
+                <div class="admin-field"><label for="mailUsername">SMTP 用户名</label><input id="mailUsername" data-key="mailUsername" type="text"></div>
+                <div class="admin-field"><label for="mailPassword">SMTP 新密码</label><input id="mailPassword" data-key="mailPassword" type="password" autocomplete="new-password" placeholder="留空表示不修改"></div>
+                <div class="admin-field"><label for="mailFromName">发件人名称</label><input id="mailFromName" data-key="mailFromName" type="text"></div>
+                <div class="admin-field"><label for="mailFromAddress">发件地址</label><input id="mailFromAddress" data-key="mailFromAddress" type="email" placeholder="noreply@example.com"></div>
+                <div class="admin-field"><label for="mailSecure">SMTP 安全</label><select id="mailSecure" data-key="mailSecure"><option value="true">开启</option><option value="false">停用</option></select></div>
+              </div>
+              <div class="feature-subpanel" id="mailTemplateSettings">
+                <div class="feature-subpanel-header">
+                  <span class="feature-subpanel-title">邮件模板自定义（支持 HTML）</span>
+                </div>
+                <div class="mail-template-workspace">
+                  <input id="mailTemplates" data-key="mailTemplates" type="hidden" value="">
+                  <div class="mail-template-toolbar">
+                    <div class="mail-scene-tabs" role="tablist" aria-label="邮件场景">
+                      <button type="button" class="mail-scene-tab active" role="tab" aria-selected="true" data-mail-scene="register">注册验证码</button>
+                      <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="reset">重置密码</button>
+                      <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="statusOutage">线路离线告警</button>
+                      <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="statusRecovery">线路恢复通知</button>
+                    </div>
+                    <div class="mail-mode-switch" role="group" aria-label="编辑模式">
+                      <button type="button" class="mail-mode-btn active" data-mail-mode="visual" aria-pressed="true">可视化配置</button>
+                      <button type="button" class="mail-mode-btn" data-mail-mode="html" aria-pressed="false">HTML 源码</button>
+                    </div>
+                  </div>
+                  <div class="mail-template-body">
+                    <div class="mail-template-editor">
+                      <div class="admin-field">
+                        <label for="mail-tpl-subject">邮件主题</label>
+                        <input id="mail-tpl-subject" type="text" autocomplete="off">
+                      </div>
+                      <div id="mail-tpl-visual-fields" class="mail-visual-fields">
+                        <div class="mail-visual-row">
+                          <div class="admin-field">
+                            <label for="mail-tpl-brand">品牌名称</label>
+                            <input id="mail-tpl-brand" type="text" autocomplete="off">
+                          </div>
+                          <div class="admin-field">
+                            <label for="mail-tpl-color-hex">主题色</label>
+                            <div class="mail-color-field">
+                              <input id="mail-tpl-color-picker" type="color" value="#2f6feb" aria-label="选择主题色">
+                              <input id="mail-tpl-color-hex" type="text" value="#2f6feb" maxlength="7" autocomplete="off" spellcheck="false" placeholder="#2f6feb">
+                            </div>
+                          </div>
+                        </div>
+                        <div class="admin-field">
+                          <label for="mail-tpl-title">邮件主标题</label>
+                          <input id="mail-tpl-title" type="text" autocomplete="off">
+                        </div>
+                        <div class="admin-field">
+                          <label for="mail-tpl-intro">引导说明</label>
+                          <textarea id="mail-tpl-intro" rows="3"></textarea>
+                        </div>
+                        <div class="mail-visual-row">
+                          <div class="admin-field">
+                            <label for="mail-tpl-highlight-label">重点信息标签</label>
+                            <input id="mail-tpl-highlight-label" type="text" autocomplete="off">
+                          </div>
+                          <div class="admin-field">
+                            <label for="mail-tpl-highlight-value">重点内容</label>
+                            <input id="mail-tpl-highlight-value" type="text" autocomplete="off">
+                          </div>
+                        </div>
+                        <div class="admin-field">
+                          <label for="mail-tpl-footer">页脚说明</label>
+                          <textarea id="mail-tpl-footer" rows="2"></textarea>
+                        </div>
+                      </div>
+                      <div id="mail-tpl-html-fields" class="mail-html-fields" hidden>
+                        <div class="mail-html-header">
+                          <label for="mail-tpl-html">自定义 HTML 源码</label>
+                          <button id="mail-tpl-import-visual" class="admin-button secondary" type="button">从可视化模板导入 HTML</button>
+                        </div>
+                        <textarea id="mail-tpl-html" rows="12" spellcheck="false" placeholder="留空将回退到可视化模板；支持完整 HTML、内联 CSS 与下方变量占位符"></textarea>
+                      </div>
+                      <div class="mail-vars-box">
+                        <span class="mail-vars-title">可用变量（点击插入）：</span>
+                        <div id="mail-tpl-vars" class="mail-vars-list"></div>
+                      </div>
+                      <div class="mail-editor-actions">
+                        <button id="mail-tpl-reset" class="admin-button warning" type="button">恢复当前场景默认</button>
+                      </div>
+                      <div class="mail-test-bar">
+                        <div class="admin-field">
+                          <label for="mail-test-to">发送测试邮件</label>
+                          <div class="mail-test-row">
+                            <input id="mail-test-to" type="email" autocomplete="email" placeholder="收件人邮箱，例如 ops@example.com">
+                            <button id="mail-test-send" class="admin-button secondary" type="button">发送测试</button>
+                          </div>
+                        </div>
+                        <p id="mail-tpl-status" class="admin-message mail-tpl-status" role="status" aria-live="polite"></p>
+                      </div>
+                    </div>
+                    <div class="mail-template-preview">
+                      <div class="mail-preview-header">
+                        <div class="mail-preview-meta">
+                          <span class="mail-preview-badge">实时预览</span>
+                          <strong id="mail-preview-subject">--</strong>
+                        </div>
+                        <div class="mail-preview-viewport" role="group" aria-label="预览宽度">
+                          <button type="button" class="mail-vp-btn active" data-mail-vp="desktop" aria-pressed="true">桌面</button>
+                          <button type="button" class="mail-vp-btn" data-mail-vp="mobile" aria-pressed="false">手机</button>
+                        </div>
+                      </div>
+                      <div class="mail-preview-stage" id="mail-preview-stage">
+                        <iframe id="mail-preview-frame" class="mail-preview-frame" title="邮件预览" sandbox=""></iframe>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>服务器状态与告警</legend>
+          <div class="admin-field wide status-list-field">
+            <label id="statusServers-label">状态目标</label>
+            <p class="admin-muted status-list-hint">A / AAAA 记录需填写端口（可由线路端口更新 Webhook 动态覆写）；SRV 记录自动解析 _minecraft._tcp.&lt;主机&gt;，端口可留空。</p>
+            <div id="statusServers-list" class="status-list" role="group" aria-labelledby="statusServers-label" aria-live="polite"></div>
+            <input id="statusServers" data-key="statusServers" type="hidden" value="[]">
+            <button id="addStatusServerButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态目标</button>
+          </div>
+          <div class="admin-field"><label for="statusTimeout">状态超时</label><input id="statusTimeout" data-key="statusTimeout" type="text" placeholder="例如 5s"></div>
+          <div class="admin-field"><label for="statusCacheTTL">状态缓存</label><input id="statusCacheTTL" data-key="statusCacheTTL" type="text" placeholder="例如 25s"></div>
+          <div class="admin-field"><label for="statusMonitorInterval">采样间隔</label><input id="statusMonitorInterval" data-key="statusMonitorInterval" type="text" placeholder="例如 1m"></div>
+          <div class="admin-field"><label for="statusAlertAfter">离线告警阈值</label><input id="statusAlertAfter" data-key="statusAlertAfter" type="text" placeholder="例如 2m"></div>
+          <details class="admin-config-details wide">
+            <summary>备用状态 API</summary>
+            <div class="admin-field wide status-list-field">
+              <label id="statusAPIs-label">状态 API</label>
+              <div id="statusAPIs-list" class="status-list" role="group" aria-labelledby="statusAPIs-label" aria-live="polite"></div>
+              <input id="statusAPIs" data-key="statusAPIs" type="hidden" value="[]">
+              <button id="addStatusAPIButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态 API</button>
+            </div>
+          </details>
+
+          <div class="feature-toggle-card wide" id="statusAlertSettings" data-feature-card="statusAlertEmailEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">邮件告警</span>
+                <p class="feature-toggle-desc">全部线路离线达到阈值后向指定邮箱发送通知；启用前请先开启上方 SMTP 邮件服务。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用邮件告警">
+                <input id="statusAlertEmailEnabled" data-key="statusAlertEmailEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="feature-toggle-body" data-toggle-body="statusAlertEmailEnabled" hidden>
+              <div class="feature-toggle-grid">
+                <div class="admin-field wide">
+                  <label for="statusAlertEmail">收件邮箱</label>
+                  <input id="statusAlertEmail" data-key="statusAlertEmail" type="email" autocomplete="email" placeholder="ops@example.com">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-toggle-card wide" data-feature-card="statusAlertWebhookEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">Webhook 告警</span>
+                <p class="feature-toggle-desc">全部线路离线或恢复时向外部 HTTP/HTTPS 地址推送告警，可自定义请求方法、请求头与消息模板。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用 Webhook 告警">
+                <input id="statusAlertWebhookEnabled" data-key="statusAlertWebhookEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="feature-toggle-body" data-toggle-body="statusAlertWebhookEnabled" hidden>
+              <div class="feature-toggle-grid">
+                <div class="admin-field">
+                  <label for="statusAlertWebhookURL">Webhook 地址</label>
+                  <input id="statusAlertWebhookURL" data-key="statusAlertWebhookURL" type="url" autocomplete="url" placeholder="https://example.com/webhook">
+                </div>
+                <div class="admin-field">
+                  <label for="statusAlertWebhookMethod">请求方法</label>
+                  <select id="statusAlertWebhookMethod" data-key="statusAlertWebhookMethod">
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                  </select>
+                </div>
+                <div class="admin-field wide">
+                  <label for="statusAlertWebhookHeaders">自定义请求头（可选）</label>
+                  <textarea id="statusAlertWebhookHeaders" data-key="statusAlertWebhookHeaders" rows="3" spellcheck="false" placeholder="支持 JSON 对象或每行 Key: Value，例如 Authorization: Bearer token（清空请填 {}）"></textarea>
+                </div>
+                <div class="admin-field wide">
+                  <label for="statusAlertWebhookOutageBody">离线告警消息模板（可选）</label>
+                  <textarea id="statusAlertWebhookOutageBody" data-key="statusAlertWebhookOutageBody" rows="4" spellcheck="false" placeholder="留空使用默认 JSON；支持下方变量占位符，例如 {&quot;text&quot;:&quot;{{state}}：{{targets}}&quot;}"></textarea>
+                </div>
+                <div class="admin-field wide">
+                  <label for="statusAlertWebhookRecoveryBody">恢复通知消息模板（可选）</label>
+                  <textarea id="statusAlertWebhookRecoveryBody" data-key="statusAlertWebhookRecoveryBody" rows="4" spellcheck="false" placeholder="留空使用默认 JSON；支持下方变量占位符，例如 {&quot;text&quot;:&quot;{{state}}（恢复于 {{recoveredAt}}）&quot;}"></textarea>
+                </div>
+              </div>
+              <div class="mail-vars-box webhook-vars-box">
+                <span class="mail-vars-title">可用变量（点击插入）：</span>
+                <div id="webhook-tpl-vars" class="mail-vars-list"></div>
+              </div>
+              <div class="webhook-test-bar">
+                <div class="admin-field">
+                  <label for="webhook-test-event">发送测试告警</label>
+                  <div class="webhook-test-row">
+                    <select id="webhook-test-event" aria-label="测试事件类型">
+                      <option value="outage">线路离线告警</option>
+                      <option value="recovery">线路恢复通知</option>
+                    </select>
+                    <button id="webhook-test-send" class="admin-button secondary" type="button">发送测试 Webhook</button>
+                  </div>
+                </div>
+                <p id="webhook-test-status" class="admin-message mail-tpl-status" role="status" aria-live="polite"></p>
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-toggle-card wide" data-feature-card="statusAlertRecoveryEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">线路恢复后通知</span>
+                <p class="feature-toggle-desc">发送离线告警后，当线路重新恢复在线时通过已启用的告警渠道自动发送恢复通知。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用线路恢复后通知">
+                <input id="statusAlertRecoveryEnabled" data-key="statusAlertRecoveryEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
         </fieldset>
 
         <fieldset class="admin-config-group">
@@ -492,162 +781,6 @@
           <div class="admin-field"><label for="avatarDir">头像目录</label><input id="avatarDir" data-key="avatarDir" type="text"></div>
           <div class="admin-field"><label for="tlsCertFile">TLS 证书链</label><input id="tlsCertFile" data-key="tlsCertFile" type="text" placeholder="gbcserver/server.pem"></div>
           <div class="admin-field"><label for="tlsKeyFile">TLS 私钥</label><input id="tlsKeyFile" data-key="tlsKeyFile" type="text" placeholder="gbcserver/server.key"></div>
-        </fieldset>
-
-        <fieldset class="admin-config-group">
-          <legend>邮件与状态</legend>
-          <details class="admin-config-details">
-            <summary>SMTP 发件配置</summary>
-            <div class="admin-config-details-grid">
-              <div class="admin-field"><label for="mailHost">SMTP 主机</label><input id="mailHost" data-key="mailHost" type="text"></div>
-              <div class="admin-field"><label for="mailPort">SMTP 端口</label><input id="mailPort" data-key="mailPort" type="number" min="1" max="65535"></div>
-              <div class="admin-field"><label for="mailUsername">SMTP 用户名</label><input id="mailUsername" data-key="mailUsername" type="text"></div>
-              <div class="admin-field"><label for="mailPassword">SMTP 新密码</label><input id="mailPassword" data-key="mailPassword" type="password" autocomplete="new-password" placeholder="留空表示不修改"></div>
-              <div class="admin-field"><label for="mailFromName">发件人名称</label><input id="mailFromName" data-key="mailFromName" type="text"></div>
-              <div class="admin-field"><label for="mailFromAddress">发件地址</label><input id="mailFromAddress" data-key="mailFromAddress" type="email"></div>
-              <div class="admin-field"><label for="mailSecure">SMTP 安全</label><select id="mailSecure" data-key="mailSecure"><option value="true">开启</option><option value="false">停用</option></select></div>
-            </div>
-          </details>
-          <details class="admin-config-details wide" id="mailTemplateSettings">
-            <summary>邮件模板自定义（支持 HTML）</summary>
-            <div class="mail-template-workspace">
-              <input id="mailTemplates" data-key="mailTemplates" type="hidden" value="">
-              <div class="mail-template-toolbar">
-                <div class="mail-scene-tabs" role="tablist" aria-label="邮件场景">
-                  <button type="button" class="mail-scene-tab active" role="tab" aria-selected="true" data-mail-scene="register">注册验证码</button>
-                  <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="reset">重置密码</button>
-                  <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="statusOutage">线路离线告警</button>
-                  <button type="button" class="mail-scene-tab" role="tab" aria-selected="false" data-mail-scene="statusRecovery">线路恢复通知</button>
-                </div>
-                <div class="mail-mode-switch" role="group" aria-label="编辑模式">
-                  <button type="button" class="mail-mode-btn active" data-mail-mode="visual" aria-pressed="true">可视化配置</button>
-                  <button type="button" class="mail-mode-btn" data-mail-mode="html" aria-pressed="false">HTML 源码</button>
-                </div>
-              </div>
-              <div class="mail-template-body">
-                <div class="mail-template-editor">
-                  <div class="admin-field">
-                    <label for="mail-tpl-subject">邮件主题</label>
-                    <input id="mail-tpl-subject" type="text" autocomplete="off">
-                  </div>
-                  <div id="mail-tpl-visual-fields" class="mail-visual-fields">
-                    <div class="mail-visual-row">
-                      <div class="admin-field">
-                        <label for="mail-tpl-brand">品牌名称</label>
-                        <input id="mail-tpl-brand" type="text" autocomplete="off">
-                      </div>
-                      <div class="admin-field">
-                        <label for="mail-tpl-color-hex">主题色</label>
-                        <div class="mail-color-field">
-                          <input id="mail-tpl-color-picker" type="color" value="#2f6feb" aria-label="选择主题色">
-                          <input id="mail-tpl-color-hex" type="text" value="#2f6feb" maxlength="7" autocomplete="off" spellcheck="false" placeholder="#2f6feb">
-                        </div>
-                      </div>
-                    </div>
-                    <div class="admin-field">
-                      <label for="mail-tpl-title">邮件主标题</label>
-                      <input id="mail-tpl-title" type="text" autocomplete="off">
-                    </div>
-                    <div class="admin-field">
-                      <label for="mail-tpl-intro">引导说明</label>
-                      <textarea id="mail-tpl-intro" rows="3"></textarea>
-                    </div>
-                    <div class="mail-visual-row">
-                      <div class="admin-field">
-                        <label for="mail-tpl-highlight-label">重点信息标签</label>
-                        <input id="mail-tpl-highlight-label" type="text" autocomplete="off">
-                      </div>
-                      <div class="admin-field">
-                        <label for="mail-tpl-highlight-value">重点内容</label>
-                        <input id="mail-tpl-highlight-value" type="text" autocomplete="off">
-                      </div>
-                    </div>
-                    <div class="admin-field">
-                      <label for="mail-tpl-footer">页脚说明</label>
-                      <textarea id="mail-tpl-footer" rows="2"></textarea>
-                    </div>
-                  </div>
-                  <div id="mail-tpl-html-fields" class="mail-html-fields" hidden>
-                    <div class="mail-html-header">
-                      <label for="mail-tpl-html">自定义 HTML 源码</label>
-                      <button id="mail-tpl-import-visual" class="admin-button secondary" type="button">从可视化模板导入 HTML</button>
-                    </div>
-                    <textarea id="mail-tpl-html" rows="12" spellcheck="false" placeholder="留空将回退到可视化模板；支持完整 HTML、内联 CSS 与下方变量占位符"></textarea>
-                  </div>
-                  <div class="mail-vars-box">
-                    <span class="mail-vars-title">可用变量（点击插入）：</span>
-                    <div id="mail-tpl-vars" class="mail-vars-list"></div>
-                  </div>
-                  <div class="mail-editor-actions">
-                    <button id="mail-tpl-reset" class="admin-button warning" type="button">恢复当前场景默认</button>
-                  </div>
-                  <div class="mail-test-bar">
-                    <div class="admin-field">
-                      <label for="mail-test-to">发送测试邮件</label>
-                      <div class="mail-test-row">
-                        <input id="mail-test-to" type="email" autocomplete="email" placeholder="收件人邮箱，例如 ops@example.com">
-                        <button id="mail-test-send" class="admin-button secondary" type="button">发送测试</button>
-                      </div>
-                    </div>
-                    <p id="mail-tpl-status" class="admin-message mail-tpl-status" role="status" aria-live="polite"></p>
-                  </div>
-                </div>
-                <div class="mail-template-preview">
-                  <div class="mail-preview-header">
-                    <div class="mail-preview-meta">
-                      <span class="mail-preview-badge">实时预览</span>
-                      <strong id="mail-preview-subject">--</strong>
-                    </div>
-                    <div class="mail-preview-viewport" role="group" aria-label="预览宽度">
-                      <button type="button" class="mail-vp-btn active" data-mail-vp="desktop" aria-pressed="true">桌面</button>
-                      <button type="button" class="mail-vp-btn" data-mail-vp="mobile" aria-pressed="false">手机</button>
-                    </div>
-                  </div>
-                  <div class="mail-preview-stage" id="mail-preview-stage">
-                    <iframe id="mail-preview-frame" class="mail-preview-frame" title="邮件预览" sandbox=""></iframe>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </details>
-          <div class="admin-field wide status-list-field">
-            <label id="statusServers-label">状态目标</label>
-            <p class="admin-muted status-list-hint">A / AAAA 记录需填写端口（可由端口更新 Webhook 动态覆写）；SRV 记录自动解析 _minecraft._tcp.&lt;主机&gt;，端口可留空。</p>
-            <div id="statusServers-list" class="status-list" role="group" aria-labelledby="statusServers-label" aria-live="polite"></div>
-            <input id="statusServers" data-key="statusServers" type="hidden" value="[]">
-            <button id="addStatusServerButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态目标</button>
-          </div>
-          <details class="admin-config-details wide">
-            <summary>备用状态 API</summary>
-            <div class="admin-field wide status-list-field">
-              <label id="statusAPIs-label">状态 API</label>
-              <div id="statusAPIs-list" class="status-list" role="group" aria-labelledby="statusAPIs-label" aria-live="polite"></div>
-              <input id="statusAPIs" data-key="statusAPIs" type="hidden" value="[]">
-              <button id="addStatusAPIButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态 API</button>
-            </div>
-          </details>
-          <div class="admin-field"><label for="statusTimeout">状态超时</label><input id="statusTimeout" data-key="statusTimeout" type="text" placeholder="例如 5s"></div>
-          <div class="admin-field"><label for="statusCacheTTL">状态缓存</label><input id="statusCacheTTL" data-key="statusCacheTTL" type="text" placeholder="例如 25s"></div>
-          <div class="admin-field"><label for="statusMonitorInterval">采样间隔</label><input id="statusMonitorInterval" data-key="statusMonitorInterval" type="text" placeholder="例如 1m"></div>
-          <div class="admin-field"><label for="statusAlertAfter">离线告警阈值</label><input id="statusAlertAfter" data-key="statusAlertAfter" type="text" placeholder="例如 2m"></div>
-          <details class="admin-config-details wide" id="statusAlertSettings">
-            <summary>告警通知</summary>
-            <div class="admin-config-details-grid">
-              <div class="admin-field">
-                <label class="admin-toggle"><span>邮件告警</span><input id="statusAlertEmailEnabled" data-key="statusAlertEmailEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
-                <div class="admin-alert-target" data-alert-target="statusAlertEmailEnabled"><label for="statusAlertEmail">收件邮箱</label><input id="statusAlertEmail" data-key="statusAlertEmail" type="email" autocomplete="email"></div>
-              </div>
-              <div class="admin-field">
-                <label class="admin-toggle"><span>Webhook 告警</span><input id="statusAlertWebhookEnabled" data-key="statusAlertWebhookEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
-                <div class="admin-alert-target" data-alert-target="statusAlertWebhookEnabled"><label for="statusAlertWebhookURL">Webhook 地址</label><input id="statusAlertWebhookURL" data-key="statusAlertWebhookURL" type="url" autocomplete="url" placeholder="留空表示不修改"></div>
-              </div>
-              <div class="admin-field">
-                <label class="admin-toggle"><span>线路恢复后通知</span><input id="statusAlertRecoveryEnabled" data-key="statusAlertRecoveryEnabled" type="checkbox"><span class="admin-toggle-track" aria-hidden="true"></span></label>
-              </div>
-            </div>
-          </details>
-          <div class="admin-field wide"><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
-          <div class="admin-field"><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" type="text" placeholder="例如 5s"></div>
         </fieldset>
 
         <div class="admin-actions config-actions">

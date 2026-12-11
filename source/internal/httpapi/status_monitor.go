@@ -352,7 +352,87 @@ func (s *Server) statusHistory(ctx context.Context, key string, now time.Time) (
 	return summary, nil
 }
 
+type statusAlertRuntimeConfig struct {
+	AlertAfter         time.Duration
+	EmailEnabled       bool
+	Email              string
+	WebhookEnabled     bool
+	WebhookURL         string
+	WebhookMethod      string
+	WebhookHeaders     string
+	WebhookOutageBody  string
+	WebhookRecoveryBody string
+	RecoveryEnabled    bool
+}
+
+func (s *Server) loadStatusAlertRuntimeConfig(ctx context.Context) statusAlertRuntimeConfig {
+	cfg := statusAlertRuntimeConfig{
+		AlertAfter:          s.Config.StatusAlertAfter,
+		EmailEnabled:        s.Config.StatusAlertEmailEnabled,
+		Email:               s.Config.StatusAlertEmail,
+		WebhookEnabled:      s.Config.StatusAlertWebhookEnabled,
+		WebhookURL:          s.Config.StatusAlertWebhookURL,
+		WebhookMethod:       s.Config.StatusAlertWebhookMethod,
+		WebhookHeaders:      s.Config.StatusAlertWebhookHeaders,
+		WebhookOutageBody:   s.Config.StatusAlertWebhookOutageBody,
+		WebhookRecoveryBody: s.Config.StatusAlertWebhookRecoveryBody,
+		RecoveryEnabled:     s.Config.StatusAlertRecoveryEnabled,
+	}
+	if cfg.AlertAfter <= 0 {
+		cfg.AlertAfter = 2 * time.Minute
+	}
+	if strings.TrimSpace(cfg.WebhookMethod) == "" {
+		cfg.WebhookMethod = http.MethodPost
+	}
+	if s.DB == nil {
+		return cfg
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertAfter"); err == nil && ok {
+		if d, parseErr := time.ParseDuration(strings.TrimSpace(raw)); parseErr == nil && d >= 5*time.Second && d <= 30*24*time.Hour {
+			cfg.AlertAfter = d
+		}
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertEmailEnabled"); err == nil && ok {
+		if b, parseErr := strconv.ParseBool(strings.TrimSpace(raw)); parseErr == nil {
+			cfg.EmailEnabled = b
+		}
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertEmail"); err == nil && ok {
+		cfg.Email = strings.TrimSpace(raw)
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertWebhookEnabled"); err == nil && ok {
+		if b, parseErr := strconv.ParseBool(strings.TrimSpace(raw)); parseErr == nil {
+			cfg.WebhookEnabled = b
+		}
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertWebhookURL"); err == nil && ok {
+		cfg.WebhookURL = strings.TrimSpace(raw)
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertWebhookMethod"); err == nil && ok && strings.TrimSpace(raw) != "" {
+		if method, methodErr := validateStatusAlertWebhookMethod(raw); methodErr == nil {
+			cfg.WebhookMethod = method
+		}
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertWebhookHeaders"); err == nil && ok {
+		cfg.WebhookHeaders = strings.TrimSpace(raw)
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertWebhookOutageBody"); err == nil && ok {
+		cfg.WebhookOutageBody = raw
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertWebhookRecoveryBody"); err == nil && ok {
+		cfg.WebhookRecoveryBody = raw
+	}
+	if raw, ok, err := s.configStore.Get(ctx, "statusAlertRecoveryEnabled"); err == nil && ok {
+		if b, parseErr := strconv.ParseBool(strings.TrimSpace(raw)); parseErr == nil {
+			cfg.RecoveryEnabled = b
+		}
+	}
+	return cfg
+}
+
 func (s *Server) evaluateStatusAlert(ctx context.Context, allOffline bool, observedAt time.Time) (string, time.Time, error) {
+	alertCfg := s.loadStatusAlertRuntimeConfig(ctx)
+	mailEnabled := s.isMailEnabled(ctx)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", time.Time{}, err
@@ -379,15 +459,15 @@ func (s *Server) evaluateStatusAlert(ctx context.Context, allOffline bool, obser
 			outageStartedAt = observedAt
 		}
 		eventOutageStartedAt = outageStartedAt
-		channelsEnabled := (s.Config.StatusAlertEmailEnabled && strings.TrimSpace(s.Config.StatusAlertEmail) != "") ||
-			(s.Config.StatusAlertWebhookEnabled && strings.TrimSpace(s.Config.StatusAlertWebhookURL) != "")
-		if !alertSentAt.Valid && channelsEnabled && observedAt.Sub(outageStartedAt) >= s.Config.StatusAlertAfter {
+		channelsEnabled := (mailEnabled && alertCfg.EmailEnabled && strings.TrimSpace(alertCfg.Email) != "") ||
+			(alertCfg.WebhookEnabled && strings.TrimSpace(alertCfg.WebhookURL) != "")
+		if !alertSentAt.Valid && channelsEnabled && observedAt.Sub(outageStartedAt) >= alertCfg.AlertAfter {
 			alertSentAt = sql.NullInt64{Int64: nowMillis, Valid: true}
 			event = "outage"
 		}
 	} else if !outageStartedAt.IsZero() {
 		eventOutageStartedAt = outageStartedAt
-		if alertSentAt.Valid && s.Config.StatusAlertRecoveryEnabled {
+		if alertSentAt.Valid && alertCfg.RecoveryEnabled {
 			event = "recovery"
 		}
 		outageStartedAt = time.Time{}
@@ -414,18 +494,21 @@ func (s *Server) evaluateStatusAlert(ctx context.Context, allOffline bool, obser
 }
 
 func (s *Server) dispatchStatusAlert(ctx context.Context, event string, outageStartedAt time.Time, targets []statusTarget) {
+	alertCfg := s.loadStatusAlertRuntimeConfig(ctx)
 	recovered := event == "recovery"
 	state := "全部线路离线"
 	if recovered {
 		state = "线路状态已恢复"
 	}
+	now := time.Now()
 	targetLines := make([]string, 0, len(targets))
 	for _, target := range targets {
 		targetLines = append(targetLines, formatStatusTargetLabel(target))
 	}
-	if s.Config.StatusAlertEmailEnabled && strings.TrimSpace(s.Config.StatusAlertEmail) != "" {
-		if s.Config.MailSender == nil {
-			log.Print("状态邮件告警发送失败：未配置 SMTP")
+	if s.isMailEnabled(ctx) && alertCfg.EmailEnabled && strings.TrimSpace(alertCfg.Email) != "" {
+		sender, senderErr := s.resolveLiveMailSender(ctx)
+		if senderErr != nil {
+			log.Printf("状态邮件告警发送失败：%v", senderErr)
 		} else {
 			scene := mailSceneStatusOutage
 			if recovered {
@@ -434,67 +517,263 @@ func (s *Server) dispatchStatusAlert(ctx context.Context, event string, outageSt
 			rendered := s.renderMailForScene(ctx, scene, map[string]string{
 				"state":           state,
 				"outageStartedAt": outageStartedAt.Format(time.RFC3339),
-				"recoveredAt":     time.Now().Format(time.RFC3339),
+				"recoveredAt":     now.Format(time.RFC3339),
 				"targetsText":     formatAlertTargetsText(targetLines),
 				"targetsHtml":     formatAlertTargetsHTML(targetLines),
 			})
-			rendered.To = s.Config.StatusAlertEmail
+			rendered.To = alertCfg.Email
 			sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-			if err := s.sendMail(sendCtx, rendered); err != nil {
-				log.Printf("状态邮件告警发送失败: %v", err)
+			var sendErr error
+			if rich, ok := sender.(RichMailSender); ok {
+				sendErr = rich.SendMessage(sendCtx, rendered)
+			} else {
+				sendErr = sender.Send(sendCtx, rendered.To, rendered.Subject, rendered.TextBody)
+			}
+			if sendErr != nil {
+				log.Printf("状态邮件告警发送失败: %v", sendErr)
 			}
 			cancel()
 		}
 	}
-	if s.Config.StatusAlertWebhookEnabled && strings.TrimSpace(s.Config.StatusAlertWebhookURL) != "" {
-		alertTargets := make([]map[string]any, 0, len(targets))
-		for _, target := range targets {
-			entry := map[string]any{
-				"name": target.Name, "host": target.Host, "port": target.Port,
-			}
-			if target.RecordType == StatusRecordTypeSRV {
-				entry["recordType"] = StatusRecordTypeSRV
-				if target.ResolvedPort > 0 {
-					entry["port"] = target.ResolvedPort
-				}
-				if target.ResolvedHost != "" {
-					entry["resolvedHost"] = target.ResolvedHost
-				}
-				if target.ResolvedPort > 0 {
-					entry["resolvedPort"] = target.ResolvedPort
-				}
-				entry["resolvedViaSRV"] = target.ResolvedViaSRV
-			}
-			alertTargets = append(alertTargets, entry)
+	if alertCfg.WebhookEnabled && strings.TrimSpace(alertCfg.WebhookURL) != "" {
+		templateBody := alertCfg.WebhookOutageBody
+		if recovered {
+			templateBody = alertCfg.WebhookRecoveryBody
 		}
+		body, defaultContentType, err := buildStatusAlertWebhookPayload(event, outageStartedAt, now, targets, templateBody)
+		if err != nil {
+			log.Printf("状态 Webhook 告警编码失败: %v", err)
+			return
+		}
+		statusCode, err := sendStatusAlertWebhook(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType)
+		if err != nil {
+			log.Printf("状态 Webhook 告警发送失败: %v", err)
+			return
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			log.Printf("状态 Webhook 告警返回 HTTP %d", statusCode)
+		}
+	}
+}
+
+func jsonStringEscapeInner(value string) string {
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded) < 2 {
+		return value
+	}
+	return string(encoded[1 : len(encoded)-1])
+}
+
+func buildStatusAlertWebhookPayload(event string, outageStartedAt, now time.Time, targets []statusTarget, customTemplate string) (string, string, error) {
+	recovered := event == "recovery"
+	status := "offline"
+	state := "全部线路离线"
+	recoveredAt := ""
+	if recovered {
+		status = "recovered"
+		state = "线路状态已恢复"
+		recoveredAt = now.Format(time.RFC3339)
+	}
+	alertTargets := make([]map[string]any, 0, len(targets))
+	targetLines := make([]string, 0, len(targets))
+	for _, target := range targets {
+		targetLines = append(targetLines, formatStatusTargetLabel(target))
+		entry := map[string]any{
+			"name": target.Name, "host": target.Host, "port": target.Port,
+		}
+		if target.RecordType == StatusRecordTypeSRV {
+			entry["recordType"] = StatusRecordTypeSRV
+			if target.ResolvedPort > 0 {
+				entry["port"] = target.ResolvedPort
+			}
+			if target.ResolvedHost != "" {
+				entry["resolvedHost"] = target.ResolvedHost
+			}
+			if target.ResolvedPort > 0 {
+				entry["resolvedPort"] = target.ResolvedPort
+			}
+			entry["resolvedViaSRV"] = target.ResolvedViaSRV
+		}
+		alertTargets = append(alertTargets, entry)
+	}
+	trimmedTemplate := strings.TrimSpace(customTemplate)
+	if trimmedTemplate == "" {
 		payload := map[string]any{
-			"event": event, "status": map[bool]string{true: "recovered", false: "offline"}[recovered],
-			"outageStartedAt": outageStartedAt.UnixMilli(), "targets": alertTargets,
+			"event":           event,
+			"status":          status,
+			"state":           state,
+			"time":            now.Format(time.RFC3339),
+			"outageStartedAt": outageStartedAt.UnixMilli(),
+			"targets":         alertTargets,
+		}
+		if recovered {
+			payload["recoveredAt"] = now.UnixMilli()
 		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
-			log.Print("状态 Webhook 告警编码失败")
-			return
+			return "", "", err
 		}
-		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		request, err := http.NewRequestWithContext(sendCtx, http.MethodPost, s.Config.StatusAlertWebhookURL, strings.NewReader(string(encoded)))
-		if err != nil {
-			log.Print("状态 Webhook 告警请求无效")
-			return
+		return string(encoded), "application/json", nil
+	}
+	targetsJSONBytes, err := json.Marshal(alertTargets)
+	if err != nil {
+		return "", "", err
+	}
+	isJSONLike := strings.HasPrefix(trimmedTemplate, "{") || strings.HasPrefix(trimmedTemplate, "[")
+	formatVar := func(v string) string {
+		if isJSONLike {
+			return jsonStringEscapeInner(v)
 		}
-		request.Header.Set("Content-Type", "application/json")
-		response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
-		if err != nil {
-			log.Print("状态 Webhook 告警发送失败")
-			return
+		return v
+	}
+	replacer := strings.NewReplacer(
+		"{{event}}", formatVar(event),
+		"{{status}}", formatVar(status),
+		"{{state}}", formatVar(state),
+		"{{time}}", formatVar(now.Format(time.RFC3339)),
+		"{{outageStartedAt}}", formatVar(outageStartedAt.Format(time.RFC3339)),
+		"{{recoveredAt}}", formatVar(recoveredAt),
+		"{{targets}}", formatVar(strings.Join(targetLines, "; ")),
+		"{{targetsJson}}", string(targetsJSONBytes),
+	)
+	rendered := replacer.Replace(customTemplate)
+	contentType := "text/plain; charset=utf-8"
+	if isJSONLike {
+		contentType = "application/json"
+	}
+	return rendered, contentType, nil
+}
+
+func sendStatusAlertWebhook(ctx context.Context, webhookURL, method, headersJSON, body, defaultContentType string) (int, error) {
+	normalizedMethod, err := validateStatusAlertWebhookMethod(method)
+	if err != nil {
+		return 0, err
+	}
+	headers, err := parseStatusAlertWebhookHeadersMap(headersJSON)
+	if err != nil {
+		return 0, err
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(sendCtx, normalizedMethod, webhookURL, strings.NewReader(body))
+	if err != nil {
+		return 0, errors.New("状态 Webhook 告警请求无效")
+	}
+	hasContentType := false
+	for k, v := range headers {
+		if strings.EqualFold(k, "Content-Type") {
+			hasContentType = true
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-		_ = response.Body.Close()
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			log.Printf("状态 Webhook 告警返回 HTTP %d", response.StatusCode)
+		request.Header.Set(k, v)
+	}
+	if !hasContentType && defaultContentType != "" {
+		request.Header.Set("Content-Type", defaultContentType)
+	}
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	_ = response.Body.Close()
+	return response.StatusCode, nil
+}
+
+func (s *Server) handleAdminAlertWebhookTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+		return
+	}
+	var input struct {
+		Event        string `json:"event"`
+		URL          string `json:"url"`
+		Method       string `json:"method"`
+		Headers      string `json:"headers"`
+		OutageBody   string `json:"outageBody"`
+		RecoveryBody string `json:"recoveryBody"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
+		return
+	}
+	event := strings.TrimSpace(input.Event)
+	if event == "" {
+		event = "outage"
+	}
+	if event != "outage" && event != "recovery" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试事件必须是 outage 或 recovery"})
+		return
+	}
+	saved := s.loadStatusAlertRuntimeConfig(r.Context())
+	targetURL := strings.TrimSpace(input.URL)
+	if targetURL == "" {
+		targetURL = strings.TrimSpace(saved.WebhookURL)
+	}
+	if targetURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请先填写并保存有效的 Webhook 地址"})
+		return
+	}
+	if _, err := validateStatusAlertWebhook(targetURL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	method := strings.TrimSpace(input.Method)
+	if method == "" {
+		method = saved.WebhookMethod
+	}
+	normalizedMethod, err := validateStatusAlertWebhookMethod(method)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	rawHeaders := strings.TrimSpace(input.Headers)
+	if rawHeaders == "" {
+		rawHeaders = saved.WebhookHeaders
+	}
+	normalizedHeaders, err := validateStatusAlertWebhookHeaders(rawHeaders)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	templateBody := input.OutageBody
+	if event == "recovery" {
+		templateBody = input.RecoveryBody
+	}
+	if strings.TrimSpace(templateBody) == "" {
+		if event == "recovery" {
+			templateBody = saved.WebhookRecoveryBody
+		} else {
+			templateBody = saved.WebhookOutageBody
 		}
 	}
+	if _, err := validateStatusAlertWebhookBody(templateBody); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	now := time.Now()
+	sampleTargets := []statusTarget{
+		{Name: "电信线路", Host: "mc.example.com", Port: 25565, RecordType: StatusRecordTypeSRV, ResolvedHost: "node1.example.com", ResolvedPort: 25575, ResolvedViaSRV: true},
+		{Name: "直连线路", Host: "v4.example.com", Port: 25565, RecordType: StatusRecordTypeA},
+	}
+	body, defaultContentType, err := buildStatusAlertWebhookPayload(event, now.Add(-3*time.Minute), now, sampleTargets, templateBody)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试消息编码失败：" + err.Error()})
+		return
+	}
+	statusCode, err := sendStatusAlertWebhook(r.Context(), targetURL, normalizedMethod, normalizedHeaders, body, defaultContentType)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试 Webhook 发送失败：" + err.Error()})
+		return
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "statusCode": statusCode, "message": fmt.Sprintf("测试 Webhook 返回非 2xx 状态码：HTTP %d", statusCode)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "statusCode": statusCode, "message": fmt.Sprintf("测试 Webhook 发送成功（HTTP %d）", statusCode)})
 }
 
 func validateStatusAlertEmail(value string) (string, error) {
@@ -519,4 +798,85 @@ func validateStatusAlertWebhook(value string) (string, error) {
 		return "", errors.New("状态告警 Webhook 必须是 HTTP 或 HTTPS 地址")
 	}
 	return trimmed, nil
+}
+
+func validateStatusAlertWebhookMethod(value string) (string, error) {
+	method := strings.ToUpper(strings.TrimSpace(value))
+	if method == "" {
+		return http.MethodPost, nil
+	}
+	switch method {
+	case http.MethodPost, http.MethodPut:
+		return method, nil
+	default:
+		return "", errors.New("状态告警 Webhook 请求方法仅支持 POST 或 PUT")
+	}
+}
+
+func parseStatusAlertWebhookHeadersMap(raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return map[string]string{}, nil
+	}
+	if len(trimmed) > 16*1024 {
+		return nil, errors.New("状态告警 Webhook 请求头不能超过 16 KiB")
+	}
+	headers := make(map[string]string)
+	if strings.HasPrefix(trimmed, "{") {
+		if err := json.Unmarshal([]byte(trimmed), &headers); err != nil {
+			return nil, errors.New("状态告警 Webhook 请求头 JSON 格式无效，请填写 JSON 对象或每行 Key: Value")
+		}
+	} else {
+		for _, line := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			colon := strings.Index(line, ":")
+			if colon <= 0 {
+				return nil, fmt.Errorf("状态告警 Webhook 请求头格式无效: %q（应为 Key: Value）", line)
+			}
+			k := strings.TrimSpace(line[:colon])
+			v := strings.TrimSpace(line[colon+1:])
+			headers[k] = v
+		}
+	}
+	if len(headers) > 20 {
+		return nil, errors.New("状态告警 Webhook 自定义请求头不能超过 20 项")
+	}
+	normalized := make(map[string]string, len(headers))
+	for k, v := range headers {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || strings.ContainsAny(key, " \t\r\n:") || strings.ContainsAny(val, "\r\n") {
+			return nil, fmt.Errorf("状态告警 Webhook 请求头 %q 包含非法字符", key)
+		}
+		if strings.EqualFold(key, "Host") || strings.EqualFold(key, "Content-Length") {
+			return nil, fmt.Errorf("状态告警 Webhook 请求头不允许覆写 %s", key)
+		}
+		normalized[key] = val
+	}
+	return normalized, nil
+}
+
+func validateStatusAlertWebhookHeaders(value string) (string, error) {
+	headers, err := parseStatusAlertWebhookHeadersMap(value)
+	if err != nil {
+		return "", err
+	}
+	if len(headers) == 0 {
+		return "", nil
+	}
+	encoded, err := json.Marshal(headers)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func validateStatusAlertWebhookBody(value string) (string, error) {
+	if len(value) > 32*1024 {
+		return "", errors.New("状态告警 Webhook 消息模板不能超过 32 KiB")
+	}
+	return value, nil
 }

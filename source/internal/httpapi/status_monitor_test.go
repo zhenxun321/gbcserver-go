@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"gbcserver/source/internal/store"
 )
 
 type recordedStatusMail struct {
@@ -149,5 +152,116 @@ func TestStatusAlertThresholdRecoveryAndBothChannels(t *testing.T) {
 	defer webhookMu.Unlock()
 	if len(webhookEvents) != 2 || webhookEvents[0] != "outage:offline" || webhookEvents[1] != "recovery:recovered" {
 		t.Fatalf("Webhook 告警与恢复事件错误: %#v", webhookEvents)
+	}
+}
+
+func TestCustomAlertWebhookDeliveryAndTestEndpoint(t *testing.T) {
+	server, db := testServer(t)
+	server.adminSessions.Put("admin-session", "admin", time.Now().Add(time.Hour))
+
+	var mu sync.Mutex
+	type receivedReq struct {
+		Method      string
+		Auth        string
+		Custom      string
+		ContentType string
+		Body        string
+	}
+	var received []receivedReq
+	var returnCode = http.StatusOK
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw map[string]any
+		bodyBytes := make([]byte, 0, 1024)
+		buf := make([]byte, 512)
+		for {
+			n, err := r.Body.Read(buf)
+			if n > 0 {
+				bodyBytes = append(bodyBytes, buf[:n]...)
+			}
+			if err != nil {
+				break
+			}
+		}
+		_ = json.Unmarshal(bodyBytes, &raw)
+		mu.Lock()
+		received = append(received, receivedReq{
+			Method:      r.Method,
+			Auth:        r.Header.Get("Authorization"),
+			Custom:      r.Header.Get("X-Alert-Source"),
+			ContentType: r.Header.Get("Content-Type"),
+			Body:        string(bodyBytes),
+		})
+		code := returnCode
+		mu.Unlock()
+		w.WriteHeader(code)
+	}))
+	defer target.Close()
+
+	cfg := store.ConfigStore{DB: db}
+	for k, v := range map[string]string{
+		"statusAlertWebhookEnabled":      "true",
+		"statusAlertWebhookURL":          target.URL,
+		"statusAlertWebhookMethod":       "PUT",
+		"statusAlertWebhookHeaders":      `{"Authorization":"Bearer saved-token","X-Alert-Source":"gbc-saved"}`,
+		"statusAlertWebhookOutageBody":   `{"event":"{{event}}","state":"{{state}}","targets":"{{targets}}"}`,
+		"statusAlertWebhookRecoveryBody": `{"event":"{{event}}","status":"{{status}}","recoveredAt":"{{recoveredAt}}"}`,
+	} {
+		if err := cfg.Set(context.Background(), k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. 实际 dispatch 使用已保存的 PUT、自定义头和模板。
+	// English: Dispatch uses the saved PUT method, custom headers, and template.
+	server.dispatchStatusAlert(context.Background(), "outage", time.Now().Add(-2*time.Minute), []statusTarget{
+		{Name: "主线路", Host: "mc.example.test", Port: 25565},
+	})
+	mu.Lock()
+	if len(received) != 1 {
+		mu.Unlock()
+		t.Fatalf("应收到 1 次告警推送，得到 %d", len(received))
+	}
+	first := received[0]
+	mu.Unlock()
+	if first.Method != http.MethodPut || first.Auth != "Bearer saved-token" || first.Custom != "gbc-saved" {
+		t.Fatalf("自定义告警 Webhook 方法或请求头错误: %+v", first)
+	}
+	if !strings.Contains(first.Body, `"event":"outage"`) || !strings.Contains(first.Body, "主线路") {
+		t.Fatalf("自定义告警消息模板未正确渲染: %s", first.Body)
+	}
+
+	// 2. 测试接口留空字段回退已保存配置（recovery 事件）。
+	// English: Blank test fields fall back to saved configuration for a recovery event.
+	testReq := httptest.NewRequest(http.MethodPost, "/api/admin/alert/webhook/test", strings.NewReader(`{"event":"recovery"}`))
+	testReq.Header.Set("Content-Type", "application/json")
+	testReq.Header.Set("X-Admin-Session", "admin-session")
+	testRes := httptest.NewRecorder()
+	server.ServeHTTP(testRes, testReq)
+	if testRes.Code != http.StatusOK || !strings.Contains(testRes.Body.String(), `"success":true`) {
+		t.Fatalf("测试 Webhook 应成功: %d %s", testRes.Code, testRes.Body.String())
+	}
+	mu.Lock()
+	if len(received) != 2 {
+		mu.Unlock()
+		t.Fatalf("应累计收到 2 次推送，得到 %d", len(received))
+	}
+	second := received[1]
+	mu.Unlock()
+	if second.Method != http.MethodPut || second.Auth != "Bearer saved-token" || !strings.Contains(second.Body, `"status":"recovered"`) {
+		t.Fatalf("测试 Webhook 未正确回退已保存配置或渲染 recovery 模板: %+v", second)
+	}
+
+	// 3. 目标返回非 2xx 时测试接口应返回 400。
+	// English: The test endpoint returns 400 when the target responds with a non-2xx status.
+	mu.Lock()
+	returnCode = http.StatusBadGateway
+	mu.Unlock()
+	failReq := httptest.NewRequest(http.MethodPost, "/api/admin/alert/webhook/test", strings.NewReader(`{"event":"outage"}`))
+	failReq.Header.Set("Content-Type", "application/json")
+	failReq.Header.Set("X-Admin-Session", "admin-session")
+	failRes := httptest.NewRecorder()
+	server.ServeHTTP(failRes, failReq)
+	if failRes.Code != http.StatusBadRequest || !strings.Contains(failRes.Body.String(), "502") {
+		t.Fatalf("目标返回 502 时测试接口应报错: %d %s", failRes.Code, failRes.Body.String())
 	}
 }

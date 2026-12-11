@@ -1,6 +1,10 @@
 (() => {
   const sessionKey = 'adminSession';
-  const clearableConfigKeys = new Set(['mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates', 'statusAlertEmail', 'statusServers', 'statusAPIs']);
+  const clearableConfigKeys = new Set([
+    'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
+    'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
+    'statusServers', 'statusAPIs'
+  ]);
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
   const status = document.querySelector('#admin-config-status');
@@ -587,6 +591,53 @@
     }
   }
 
+  const webhookTemplateVars = [
+    ['{{event}}', '事件类型'],
+    ['{{status}}', '英文状态'],
+    ['{{state}}', '状态摘要'],
+    ['{{time}}', '发送时间'],
+    ['{{outageStartedAt}}', '离线开始时间'],
+    ['{{recoveredAt}}', '恢复时间'],
+    ['{{targets}}', '线路列表文本'],
+    ['{{targetsJson}}', '线路 JSON 数组']
+  ];
+  let lastWebhookFocusedInput = null;
+
+  function setWebhookTestStatus(text) {
+    const node = document.querySelector('#webhook-test-status');
+    if (node) node.textContent = text ? translate(text) : '';
+  }
+
+  function renderWebhookVarsBar() {
+    const list = document.querySelector('#webhook-tpl-vars');
+    if (!list) return;
+    list.textContent = '';
+    webhookTemplateVars.forEach(([token, label]) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'mail-var-chip';
+      chip.textContent = token;
+      chip.title = `${translate(label)}: ${translate('点击插入')} ${token}`;
+      chip.addEventListener('click', () => insertWebhookVariable(token));
+      list.appendChild(chip);
+    });
+  }
+
+  function insertWebhookVariable(token) {
+    let target = lastWebhookFocusedInput;
+    if (!target || target.closest('[hidden]')) {
+      target = document.querySelector('#statusAlertWebhookOutageBody');
+    }
+    if (!target) return;
+    const start = Number.isInteger(target.selectionStart) ? target.selectionStart : target.value.length;
+    const end = Number.isInteger(target.selectionEnd) ? target.selectionEnd : target.value.length;
+    target.value = target.value.slice(0, start) + token + target.value.slice(end);
+    target.focus();
+    const cursor = start + token.length;
+    if (typeof target.setSelectionRange === 'function') target.setSelectionRange(cursor, cursor);
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   function fillConfig(values = {}) {
     form?.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
@@ -595,7 +646,7 @@
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
       }
-      if (['adminPassword', 'adminTOTPSecret', 'mailPassword'].includes(key)) {
+      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
         input.value = '';
         return;
       }
@@ -605,39 +656,45 @@
     renderStatusList('statusAPIs', values.statusAPIs);
     mailTemplatesState = parseMailTemplatesConfig(values.mailTemplates);
     renderMailTemplateEditor();
+    renderWebhookVarsBar();
     const password = form?.querySelector('[data-key="adminPassword"]');
     const totp = form?.querySelector('[data-key="adminTOTPSecret"]');
     const mail = form?.querySelector('[data-key="mailPassword"]');
-    if (password) password.placeholder = values.adminPasswordConfigured ? '留空表示不修改' : '请设置管理员密码';
-    if (totp) totp.placeholder = values.adminTOTPConfigured ? '留空表示不修改' : '请填写 TOTP 密钥';
-    if (mail) mail.placeholder = values.mailPasswordConfigured ? '留空表示不修改' : 'SMTP 密码';
+    if (password) password.placeholder = translate(values.adminPasswordConfigured ? '留空表示不修改' : '请设置管理员密码');
+    if (totp) totp.placeholder = translate(values.adminTOTPConfigured ? '留空表示不修改' : '请填写 TOTP 密钥');
+    if (mail) mail.placeholder = translate(values.mailPasswordConfigured ? '留空表示不修改' : 'SMTP 密码');
     const webhook = form?.querySelector('[data-key="statusAlertWebhookURL"]');
-    if (webhook) webhook.placeholder = values.statusAlertWebhookConfigured ? '已配置，留空表示不修改' : 'https://example.com/webhook';
-    syncAlertTargets();
+    if (webhook) webhook.placeholder = translate(values.statusAlertWebhookConfigured ? '已配置，留空表示不修改' : 'https://example.com/webhook');
+    const webhookHeaders = form?.querySelector('[data-key="statusAlertWebhookHeaders"]');
+    if (webhookHeaders) {
+      webhookHeaders.placeholder = translate(values.statusAlertWebhookHeadersConfigured
+        ? '已配置，留空表示不修改；清空请填 {}'
+        : '支持 JSON 对象或每行 Key: Value，例如 Authorization: Bearer token（清空请填 {}）');
+    }
+    setWebhookTestStatus('');
+    syncFeatureToggles();
   }
 
-  function syncAlertTargets() {
-    form?.querySelectorAll('[data-alert-target]').forEach(target => {
-      const toggle = form.querySelector(`[data-key="${target.dataset.alertTarget}"]`);
-      target.hidden = !toggle?.checked;
+  function syncFeatureToggles() {
+    form?.querySelectorAll('[data-feature-card]').forEach(card => {
+      const key = card.dataset.featureCard;
+      const toggle = form.querySelector(`[data-key="${key}"]`);
+      card.classList.toggle('is-enabled', Boolean(toggle?.checked));
     });
-  }
-
-  function applyReleaseProfile(enabled) {
-    document.body.dataset.githubRelease = String(enabled);
-    const heading = form?.closest('.admin-panel')?.querySelector('.admin-panel-heading h2');
-    const kicker = form?.closest('.admin-panel')?.querySelector('.admin-panel-kicker');
-    if (heading) heading.textContent = enabled ? '管理系统' : '运行配置';
-    if (kicker) kicker.textContent = enabled ? 'MANAGEMENT SETTINGS' : 'DATABASE SETTINGS';
-    const webGroup = [...(form?.querySelectorAll('fieldset') || [])].find(group => group.querySelector('#adminPath'));
-    if (webGroup?.querySelector('legend')) webGroup.querySelector('legend').textContent = 'Web 与管理员';
-    const configNav = document.querySelector('.nav-item[data-page="admin-config"] .nav-text');
-    if (configNav) configNav.textContent = enabled ? '管理系统' : '运行配置';
+    form?.querySelectorAll('[data-toggle-body]').forEach(body => {
+      const key = body.dataset.toggleBody;
+      const toggle = form.querySelector(`[data-key="${key}"]`);
+      const enabled = Boolean(toggle?.checked);
+      const wasHidden = body.hidden;
+      body.hidden = !enabled;
+      if (key === 'mailEnabled' && enabled && wasHidden) {
+        scheduleMailPreview(true);
+      }
+    });
   }
 
   async function loadConfig() {
     const result = await requestConfig('GET');
-    applyReleaseProfile(Boolean(result.githubRelease));
     fillConfig(result.config || {});
     await refreshTOTPState();
     if (status) status.textContent = '管理员配置已从数据库读取。';
@@ -667,6 +724,10 @@
       if (key === 'adminTOTPSecret') return;
       if (key === 'adminPassword' || key === 'mailPassword') {
         if (input.value !== '') values[key] = input.value;
+        return;
+      }
+      if (key === 'statusAlertWebhookURL' || key === 'statusAlertWebhookHeaders') {
+        if (input.value.trim() !== '') values[key] = input.value;
         return;
       }
       if (input.type === 'checkbox') {
@@ -892,13 +953,18 @@
     }
   });
   form?.querySelectorAll('.admin-toggle input[type="checkbox"]').forEach(input => {
-    input.addEventListener('change', syncAlertTargets);
+    input.addEventListener('change', syncFeatureToggles);
   });
 
-  fetch('/api/publicConfig', { cache: 'no-store' })
-    .then(response => response.json())
-    .then(result => applyReleaseProfile(Boolean(result.githubRelease)))
-    .catch(() => {});
+  ['#statusAlertWebhookOutageBody', '#statusAlertWebhookRecoveryBody'].forEach(selector => {
+    const node = document.querySelector(selector);
+    if (!node) return;
+    node.addEventListener('focus', () => { lastWebhookFocusedInput = node; });
+  });
+
+  renderWebhookVarsBar();
+  syncFeatureToggles();
+
   document.querySelector('#uninstallAutostartButton')?.addEventListener('click', async event => {
     const ok = await (window.confirmAdminAction
       ? window.confirmAdminAction({
@@ -1005,12 +1071,41 @@
     });
   });
 
-  document.querySelector('#mailTemplateSettings')?.addEventListener('toggle', event => {
-    if (event.currentTarget.open) scheduleMailPreview(true);
-  });
-
   document.addEventListener('gbcserver:languagechange', () => {
     renderMailVarsBar(activeMailScene);
+    renderWebhookVarsBar();
+  });
+
+  document.querySelector('#webhook-test-send')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const eventType = document.querySelector('#webhook-test-event')?.value || 'outage';
+    const url = document.querySelector('#statusAlertWebhookURL')?.value.trim() || '';
+    const method = document.querySelector('#statusAlertWebhookMethod')?.value || 'POST';
+    const headers = document.querySelector('#statusAlertWebhookHeaders')?.value || '';
+    const outageBody = document.querySelector('#statusAlertWebhookOutageBody')?.value || '';
+    const recoveryBody = document.querySelector('#statusAlertWebhookRecoveryBody')?.value || '';
+    button.disabled = true;
+    setWebhookTestStatus('正在发送测试 Webhook...');
+    try {
+      const response = await fetch('/api/admin/alert/webhook/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+        body: JSON.stringify({
+          event: eventType,
+          url,
+          method,
+          headers,
+          outageBody,
+          recoveryBody
+        })
+      });
+      const result = await responseJSON(response, '测试 Webhook 发送失败');
+      setWebhookTestStatus(result.message || '测试 Webhook 已发送。');
+    } catch (error) {
+      setWebhookTestStatus(error.message || '测试 Webhook 发送失败');
+    } finally {
+      button.disabled = false;
+    }
   });
 
   document.querySelector('#mail-test-send')?.addEventListener('click', async event => {

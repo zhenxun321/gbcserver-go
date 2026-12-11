@@ -21,17 +21,27 @@ import (
 var adminEditableConfigKeys = map[string]struct{}{
 	"httpPort": {}, "httpsPort": {}, "adminPath": {}, "adminUsername": {},
 	"whitelistListen": {}, "couponListen": {}, "staticDir": {}, "avatarDir": {}, "tlsKeyFile": {}, "tlsCertFile": {},
-	"bodyLimitBytes": {}, "serverID": {}, "webhookPath": {}, "signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
-	"mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
+	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
+	"portWebhookEnabled": {}, "webhookPath": {},
+	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
+	"mailEnabled": {}, "mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
 	"mailTemplates": {},
 	"statusServers": {}, "statusAPIs": {}, "statusTimeout": {}, "statusCacheTTL": {}, "mojangEndpoint": {}, "mojangTimeout": {},
 	"statusMonitorInterval": {}, "statusAlertAfter": {}, "statusAlertEmailEnabled": {}, "statusAlertEmail": {},
-	"statusAlertWebhookEnabled": {}, "statusAlertWebhookURL": {}, "statusAlertRecoveryEnabled": {},
+	"statusAlertWebhookEnabled": {}, "statusAlertWebhookURL": {}, "statusAlertWebhookMethod": {},
+	"statusAlertWebhookHeaders": {}, "statusAlertWebhookOutageBody": {}, "statusAlertWebhookRecoveryBody": {},
+	"statusAlertRecoveryEnabled": {},
 }
 
 var statusMonitorConfigDefaults = map[string]string{
+	"shopEnabled": "true",
+	"mailEnabled": "false",
+	"portWebhookEnabled": "false",
+	"webhookPath": "/webhook/update-port",
 	"statusMonitorInterval": "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
+	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
+	"statusAlertWebhookOutageBody": "", "statusAlertWebhookRecoveryBody": "",
 	"statusAlertRecoveryEnabled": "true",
 }
 
@@ -191,18 +201,25 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if _, exists := values["mailEnabled"]; !exists {
+		if strings.TrimSpace(values["mailHost"]) != "" {
+			values["mailEnabled"] = "true"
+		}
+	}
 	for key, fallback := range statusMonitorConfigDefaults {
 		if _, exists := values[key]; !exists {
 			values[key] = fallback
 		}
 	}
-	result := make(map[string]any, len(values)+3)
+	result := make(map[string]any, len(values)+4)
 	for key, value := range values {
 		switch key {
 		case "adminTOTPSecret", "mailPassword":
 			result[key+"Configured"] = strings.TrimSpace(value) != ""
 		case "statusAlertWebhookURL":
 			result["statusAlertWebhookConfigured"] = strings.TrimSpace(value) != ""
+		case "statusAlertWebhookHeaders":
+			result["statusAlertWebhookHeadersConfigured"] = strings.TrimSpace(value) != ""
 		default:
 			result[key] = value
 		}
@@ -228,6 +245,12 @@ func validateAdminConfigValue(key, value string) (string, error) {
 	if key == "mailTemplates" {
 		return validateMailTemplatesJSON(value)
 	}
+	if key == "statusAlertWebhookHeaders" {
+		return validateStatusAlertWebhookHeaders(value)
+	}
+	if key == "statusAlertWebhookOutageBody" || key == "statusAlertWebhookRecoveryBody" {
+		return validateStatusAlertWebhookBody(value)
+	}
 	if strings.ContainsAny(value, "\r\n") {
 		return "", fmt.Errorf("配置键 %s 不能包含换行", key)
 	}
@@ -245,7 +268,16 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("管理员入口必须是非根路径，且不能包含空格、? 或 #")
 		}
 		return adminPath, nil
-	case "adminUsername", "serverID", "webhookPath", "staticDir", "avatarDir", "tlsKeyFile", "tlsCertFile", "mojangEndpoint":
+	case "webhookPath":
+		if trimmed == "" {
+			return "", errors.New("webhookPath 不能为空")
+		}
+		webhookPath := path.Clean("/" + trimmed)
+		if webhookPath == "/" || strings.ContainsAny(trimmed, " ?#") {
+			return "", errors.New("线路端口更新 Webhook 路径必须是非根路径，且不能包含空格、? 或 #")
+		}
+		return webhookPath, nil
+	case "adminUsername", "serverID", "staticDir", "avatarDir", "tlsKeyFile", "tlsCertFile", "mojangEndpoint":
 		if trimmed == "" {
 			return "", fmt.Errorf("%s 不能为空", key)
 		}
@@ -256,6 +288,8 @@ func validateAdminConfigValue(key, value string) (string, error) {
 		return validateStatusAlertEmail(trimmed)
 	case "statusAlertWebhookURL":
 		return validateStatusAlertWebhook(trimmed)
+	case "statusAlertWebhookMethod":
+		return validateStatusAlertWebhookMethod(trimmed)
 	case "whitelistListen", "couponListen":
 		if err := plugin.ValidateListenAddress(trimmed); err != nil {
 			return "", fmt.Errorf("%s 无效: %w", key, err)
@@ -285,7 +319,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("statusAlertAfter 必须在 5s 至 30d 之间")
 		}
 		return duration.String(), nil
-	case "onlineMode", "mailSecure", "statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
+	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
 		if err != nil {
 			return "", fmt.Errorf("%s 必须是 true 或 false", key)
@@ -425,6 +459,48 @@ func (s *Server) validateStatusAlertChannels(ctx context.Context, updates map[st
 		}
 		return value, nil
 	}
+	smtpEnabledValue, err := getValue("mailEnabled", "")
+	if err != nil {
+		return err
+	}
+	smtpHost, err := getValue("mailHost", "")
+	if err != nil {
+		return err
+	}
+	fromAddress, err := getValue("mailFromAddress", "")
+	if err != nil {
+		return err
+	}
+	smtpEnabled := false
+	if strings.TrimSpace(smtpEnabledValue) == "" {
+		smtpEnabled = strings.TrimSpace(smtpHost) != ""
+	} else {
+		parsed, parseErr := strconv.ParseBool(strings.TrimSpace(smtpEnabledValue))
+		if parseErr != nil {
+			return errors.New("mailEnabled 必须是 true 或 false")
+		}
+		smtpEnabled = parsed
+	}
+	if smtpEnabled && (strings.TrimSpace(smtpHost) == "" || strings.TrimSpace(fromAddress) == "") {
+		return errors.New("启用 SMTP 邮件服务时必须填写 SMTP 主机和发件地址")
+	}
+	portWebhookEnabledValue, err := getValue("portWebhookEnabled", "false")
+	if err != nil {
+		return err
+	}
+	portWebhookEnabled, err := strconv.ParseBool(strings.TrimSpace(portWebhookEnabledValue))
+	if err != nil {
+		return errors.New("portWebhookEnabled 必须是 true 或 false")
+	}
+	if portWebhookEnabled {
+		webhookPath, err := getValue("webhookPath", "/webhook/update-port")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(webhookPath) == "" || path.Clean("/"+strings.TrimSpace(webhookPath)) == "/" {
+			return errors.New("启用线路端口更新 Webhook 时必须填写有效的 Webhook 路径")
+		}
+	}
 	mailEnabledValue, err := getValue("statusAlertEmailEnabled", "false")
 	if err != nil {
 		return err
@@ -438,16 +514,11 @@ func (s *Server) validateStatusAlertChannels(ctx context.Context, updates map[st
 		return err
 	}
 	if mailEnabled {
+		if !smtpEnabled {
+			return errors.New("启用邮件告警前请先启用并配置 SMTP 邮件服务")
+		}
 		if _, err := validateStatusAlertEmail(mailTarget); err != nil || strings.TrimSpace(mailTarget) == "" {
 			return errors.New("启用邮件告警时必须填写有效的收件邮箱")
-		}
-		smtpHost, err := getValue("mailHost", "")
-		if err != nil {
-			return err
-		}
-		fromAddress, err := getValue("mailFromAddress", "")
-		if err != nil {
-			return err
 		}
 		if strings.TrimSpace(smtpHost) == "" || strings.TrimSpace(fromAddress) == "" {
 			return errors.New("启用邮件告警前请先配置 SMTP 主机和发件地址")
@@ -545,5 +616,5 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取配置失败"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": config, "reloadRequired": reloadRequired, "githubRelease": s.Config.GitHubRelease, "updatedAt": time.Now().UnixMilli()})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": config, "reloadRequired": reloadRequired, "updatedAt": time.Now().UnixMilli()})
 }

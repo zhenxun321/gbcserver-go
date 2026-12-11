@@ -949,7 +949,6 @@ func TestAdminTOTPRebindRequiresCurrentCode(t *testing.T) {
 
 func TestSiteBrandingCustomizationIsRemoved(t *testing.T) {
 	server, db := testServer(t)
-	server.Config.GitHubRelease = true
 	server.adminSessions.Put("admin-session", "admin", time.Now().Add(time.Hour))
 	configStore := store.ConfigStore{DB: db}
 	if err := configStore.Set(context.Background(), "siteName", "旧自定义名称"); err != nil {
@@ -976,16 +975,16 @@ func TestSiteBrandingCustomizationIsRemoved(t *testing.T) {
 	publicGetResponse := httptest.NewRecorder()
 	server.ServeHTTP(publicGetResponse, publicGet)
 	var initialPublic struct {
-		Success       bool              `json:"success"`
-		Branding      map[string]string `json:"branding"`
-		GitHubRelease bool              `json:"githubRelease"`
-		Limits        map[string]any    `json:"limits"`
+		Success     bool              `json:"success"`
+		Branding    map[string]string `json:"branding"`
+		ShopEnabled bool              `json:"shopEnabled"`
+		Limits      map[string]any    `json:"limits"`
 	}
 	if err := json.Unmarshal(publicGetResponse.Body.Bytes(), &initialPublic); err != nil {
 		t.Fatal(err)
 	}
-	if !initialPublic.Success || initialPublic.Branding != nil || !initialPublic.GitHubRelease || len(initialPublic.Limits) == 0 {
-		t.Fatalf("公开配置应保留发布标记和限制配置且不暴露文案: %#v", initialPublic)
+	if !initialPublic.Success || initialPublic.Branding != nil || !initialPublic.ShopEnabled || len(initialPublic.Limits) == 0 || strings.Contains(publicGetResponse.Body.String(), "githubRelease") {
+		t.Fatalf("公开配置应包含 shopEnabled 与限制配置且不暴露文案或 githubRelease: %#v %s", initialPublic, publicGetResponse.Body.String())
 	}
 
 	update := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"siteName":"新名称"}`))
@@ -1056,7 +1055,7 @@ func TestAdminPageIsOnlyAvailableAtConfiguredEntry(t *testing.T) {
 	}
 }
 
-func TestGitHubReleaseUsesEmbeddedAdminAssetsOverStaleDeploymentFiles(t *testing.T) {
+func TestEmbeddedAdminAssetsTakePrecedenceOverStaleDeploymentFiles(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -1089,7 +1088,7 @@ func TestGitHubReleaseUsesEmbeddedAdminAssetsOverStaleDeploymentFiles(t *testing
 		"i18n-admin.js":   &fstest.MapFile{Data: []byte("current translation script")},
 		"login.html":      &fstest.MapFile{Data: []byte("embedded player page")},
 	}
-	server, err := New(db, staticDir, "", Config{GitHubRelease: true, StaticFS: embedded})
+	server, err := New(db, staticDir, "", Config{StaticFS: embedded})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1179,5 +1178,96 @@ func TestConcurrentPurchaseCannotOversell(t *testing.T) {
 	}
 	if points != 90 || stock != 0 || coupons != 1 {
 		t.Fatalf("并发购买状态错误: points=%d stock=%d coupons=%d", points, stock, coupons)
+	}
+}
+
+func TestFeatureTogglesShopPortWebhookAndMail(t *testing.T) {
+	server, db := testServer(t)
+	server.adminSessions.Put("admin-session", "admin", time.Now().Add(time.Hour))
+	server.sessions.Put("player-session", "PlayerOne", time.Now().Add(time.Hour))
+	cfg := store.ConfigStore{DB: db}
+
+	// 1. shopEnabled=false 拦截玩家查询与兑换，但允许管理员管理。
+	// English: shopEnabled=false blocks player queries and redemptions while allowing admin management.
+	if err := cfg.Set(context.Background(), "shopEnabled", "false"); err != nil {
+		t.Fatal(err)
+	}
+	pubRes := httptest.NewRecorder()
+	server.ServeHTTP(pubRes, httptest.NewRequest(http.MethodGet, "/api/publicConfig", nil))
+	if pubRes.Code != http.StatusOK || !strings.Contains(pubRes.Body.String(), `"shopEnabled":false`) {
+		t.Fatalf("关闭商城后 publicConfig 应返回 shopEnabled=false: %d %s", pubRes.Code, pubRes.Body.String())
+	}
+	playerShopRes := httptest.NewRecorder()
+	server.ServeHTTP(playerShopRes, httptest.NewRequest(http.MethodGet, "/api?method=getShopItems", nil))
+	if playerShopRes.Code != http.StatusOK || !strings.Contains(playerShopRes.Body.String(), `"disabled":true`) || !strings.Contains(playerShopRes.Body.String(), "管理员未启用商城") {
+		t.Fatalf("关闭商城后玩家查询应被拦截: %d %s", playerShopRes.Code, playerShopRes.Body.String())
+	}
+	adminShopReq := httptest.NewRequest(http.MethodGet, "/api?method=getShopItems", nil)
+	adminShopReq.Header.Set("X-Admin-Session", "admin-session")
+	adminShopRes := httptest.NewRecorder()
+	server.ServeHTTP(adminShopRes, adminShopReq)
+	if adminShopRes.Code != http.StatusOK || !strings.Contains(adminShopRes.Body.String(), `"success":true`) || !strings.Contains(adminShopRes.Body.String(), `"shopEnabled":false`) {
+		t.Fatalf("关闭商城后管理员仍应可查看并收到 shopEnabled=false: %d %s", adminShopRes.Code, adminShopRes.Body.String())
+	}
+	buyReq := httptest.NewRequest(http.MethodPost, "/api?method=purchaseItem&username=PlayerOne&itemId=item-1", nil)
+	buyReq.Header.Set("X-Web-Session", "player-session")
+	buyRes := httptest.NewRecorder()
+	server.ServeHTTP(buyRes, buyReq)
+	if buyRes.Code != http.StatusOK || !strings.Contains(buyRes.Body.String(), `"disabled":true`) {
+		t.Fatalf("关闭商城后兑换应被拦截: %d %s", buyRes.Code, buyRes.Body.String())
+	}
+
+	// 2. portWebhookEnabled=false 禁用端口更新与健康检查接口。
+	// English: portWebhookEnabled=false disables the port update and health-check endpoints.
+	server.Config.StatusServers = []StatusServerConfig{{Name: "主线", Host: "127.0.0.1", DefaultPort: 25565, RecordType: StatusRecordTypeA}}
+	if err := cfg.Set(context.Background(), "portWebhookEnabled", "false"); err != nil {
+		t.Fatal(err)
+	}
+	healthOff := httptest.NewRecorder()
+	server.ServeHTTP(healthOff, httptest.NewRequest(http.MethodGet, "/webhook/update-port/health", nil))
+	if healthOff.Code != http.StatusNotFound {
+		t.Fatalf("portWebhookEnabled=false 时健康检查应返回 404，得到 %d", healthOff.Code)
+	}
+	postOff := httptest.NewRecorder()
+	postOffReq := httptest.NewRequest(http.MethodPost, "/webhook/update-port", strings.NewReader(`{"name":"主线","host":"127.0.0.1","port":25570}`))
+	postOffReq.Header.Set("Content-Type", "application/json")
+	server.ServeHTTP(postOff, postOffReq)
+	if postOff.Code != http.StatusNotFound {
+		t.Fatalf("portWebhookEnabled=false 时端口更新应返回 404，得到 %d", postOff.Code)
+	}
+	if err := cfg.Set(context.Background(), "portWebhookEnabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	healthOn := httptest.NewRecorder()
+	server.ServeHTTP(healthOn, httptest.NewRequest(http.MethodGet, "/webhook/update-port/health", nil))
+	if healthOn.Code != http.StatusOK {
+		t.Fatalf("portWebhookEnabled=true 时健康检查应返回 200，得到 %d", healthOn.Code)
+	}
+	postOn := httptest.NewRecorder()
+	postOnReq := httptest.NewRequest(http.MethodPost, "/webhook/update-port", strings.NewReader(`{"name":"主线","host":"127.0.0.1","port":25570}`))
+	postOnReq.Header.Set("Content-Type", "application/json")
+	server.ServeHTTP(postOn, postOnReq)
+	if postOn.Code != http.StatusOK {
+		t.Fatalf("portWebhookEnabled=true 时端口更新应返回 200，得到 %d %s", postOn.Code, postOn.Body.String())
+	}
+
+	// 3. mailEnabled=false 停用邮件测试发送。
+	// English: mailEnabled=false disables test email delivery.
+	if err := cfg.Set(context.Background(), "mailEnabled", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(context.Background(), "mailHost", "smtp.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(context.Background(), "mailFromAddress", "noreply@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	mailTestReq := httptest.NewRequest(http.MethodPost, "/api/admin/mail/test", strings.NewReader(`{"to":"ops@example.test","scene":"register"}`))
+	mailTestReq.Header.Set("Content-Type", "application/json")
+	mailTestReq.Header.Set("X-Admin-Session", "admin-session")
+	mailTestRes := httptest.NewRecorder()
+	server.ServeHTTP(mailTestRes, mailTestReq)
+	if mailTestRes.Code != http.StatusBadRequest || !strings.Contains(mailTestRes.Body.String(), "未启用") {
+		t.Fatalf("mailEnabled=false 时测试邮件应被拒绝: %d %s", mailTestRes.Code, mailTestRes.Body.String())
 	}
 }

@@ -38,22 +38,31 @@ type Config struct {
 	SignTimezoneOffset          int
 	SignTimezoneExplicit        bool
 	MaxOnlineTime               time.Duration
-	ServerID                    string
-	WebhookPath                 string
-	StatusServers               []StatusServerConfig
-	StatusAPIs                  []StatusAPIConfig
-	StatusTimeout               time.Duration
-	StatusCacheTTL              time.Duration
-	StatusMonitorInterval       time.Duration
-	StatusAlertAfter            time.Duration
-	StatusAlertEmailEnabled     bool
-	StatusAlertEmail            string
-	StatusAlertWebhookEnabled   bool
-	StatusAlertWebhookURL       string
-	StatusAlertRecoveryEnabled  bool
-	StatusAlertRecoveryExplicit bool
-	GitHubRelease               bool
-	MojangLookup                MojangLookup
+	ServerID                         string
+	ShopEnabled                      bool
+	ShopEnabledExplicit              bool
+	MailEnabled                      bool
+	MailEnabledExplicit              bool
+	PortWebhookEnabled               bool
+	PortWebhookEnabledExplicit       bool
+	WebhookPath                      string
+	StatusServers                    []StatusServerConfig
+	StatusAPIs                       []StatusAPIConfig
+	StatusTimeout                    time.Duration
+	StatusCacheTTL                   time.Duration
+	StatusMonitorInterval            time.Duration
+	StatusAlertAfter                 time.Duration
+	StatusAlertEmailEnabled          bool
+	StatusAlertEmail                 string
+	StatusAlertWebhookEnabled        bool
+	StatusAlertWebhookURL            string
+	StatusAlertWebhookMethod         string
+	StatusAlertWebhookHeaders        string
+	StatusAlertWebhookOutageBody     string
+	StatusAlertWebhookRecoveryBody   string
+	StatusAlertRecoveryEnabled       bool
+	StatusAlertRecoveryExplicit      bool
+	MojangLookup                     MojangLookup
 	SRVLookup                   SRVLookupFunc
 	MailSender                  MailSender
 	AdminUsername               string
@@ -283,6 +292,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/config", s.handleAdminConfig)
 	s.mux.HandleFunc("/api/admin/mail/preview", s.handleAdminMailPreview)
 	s.mux.HandleFunc("/api/admin/mail/test", s.handleAdminMailTest)
+	s.mux.HandleFunc("/api/admin/alert/webhook/test", s.handleAdminAlertWebhookTest)
 	s.mux.HandleFunc("/api/admin/plugin-tokens", s.handleAdminPluginTokens)
 	s.mux.HandleFunc("/api/admin/plugin-tokens/", s.handleAdminPluginToken)
 	s.mux.HandleFunc("/api/admin/control", s.handleAdminControl)
@@ -305,7 +315,7 @@ func (s *Server) routes() {
 		var staticFiles fs.FS
 		switch {
 		case s.staticFS != nil && s.staticDir != "":
-			staticFiles = fallbackFS{primary: os.DirFS(s.staticDir), fallback: s.staticFS, embeddedAdmin: s.Config.GitHubRelease}
+			staticFiles = fallbackFS{primary: os.DirFS(s.staticDir), fallback: s.staticFS}
 		case s.staticFS != nil:
 			staticFiles = s.staticFS
 		default:
@@ -376,17 +386,17 @@ func isIndexHomepageAsset(requestPath string) bool {
 	}
 }
 
-// fallbackFS 让部署目录中的可写上传文件覆盖内嵌只读资源，其他文件从内嵌 FS 提供。
+// fallbackFS 优先使用程序内嵌的管理页面与共享样式，其余可写或自定义资源优先读取部署目录。
+// English: Serve embedded admin pages and shared styles first; use deployment files for other writable or custom assets.
 type fallbackFS struct {
-	primary       fs.FS
-	fallback      fs.FS
-	embeddedAdmin bool
+	primary  fs.FS
+	fallback fs.FS
 }
 
 func (f fallbackFS) Open(name string) (fs.File, error) {
 	adminAsset := isProtectedAdminAsset("/" + name)
 	sharedMaterialStyles := strings.EqualFold(path.Clean("/"+name), "/material.css")
-	if f.embeddedAdmin && (adminAsset || sharedMaterialStyles) {
+	if adminAsset || sharedMaterialStyles {
 		if file, err := f.fallback.Open(name); err == nil {
 			return file, nil
 		}
@@ -419,8 +429,8 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{
-		"success":       true,
-		"githubRelease": s.Config.GitHubRelease,
+		"success":     true,
+		"shopEnabled": s.isShopEnabled(request.Context()),
 		"limits": map[string]any{
 			"maxAvatarBytes":              s.Config.MaxAvatarBytes,
 			"maxItemImageBytes":           s.Config.MaxItemImageBytes,
@@ -430,6 +440,48 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 			"bodyLimitBytes":              s.Config.BodyLimitBytes,
 		},
 	})
+}
+
+func (s *Server) isShopEnabled(ctx context.Context) bool {
+	if s.DB != nil {
+		if value, exists, err := s.configStore.Get(ctx, "shopEnabled"); err == nil && exists {
+			if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(value)); parseErr == nil {
+				return parsed
+			}
+		}
+	}
+	if s.Config.ShopEnabledExplicit {
+		return s.Config.ShopEnabled
+	}
+	return true
+}
+
+func (s *Server) isMailEnabled(ctx context.Context) bool {
+	if s.DB != nil {
+		if value, exists, err := s.configStore.Get(ctx, "mailEnabled"); err == nil && exists {
+			if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(value)); parseErr == nil {
+				return parsed
+			}
+		}
+	}
+	if s.Config.MailEnabledExplicit {
+		return s.Config.MailEnabled
+	}
+	return s.Config.MailSender != nil
+}
+
+func (s *Server) isPortWebhookEnabled(ctx context.Context) bool {
+	if s.DB != nil {
+		if value, exists, err := s.configStore.Get(ctx, "portWebhookEnabled"); err == nil && exists {
+			if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(value)); parseErr == nil {
+				return parsed
+			}
+		}
+	}
+	if s.Config.PortWebhookEnabledExplicit {
+		return s.Config.PortWebhookEnabled
+	}
+	return true
 }
 
 func (s *Server) handlePorts(writer http.ResponseWriter, request *http.Request) {
@@ -1073,6 +1125,17 @@ func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Reque
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	adminSession := request.Header.Get("X-Admin-Session")
+	if adminSession == "" {
+		adminSession = request.URL.Query().Get("session")
+	}
+	_, isAdmin := s.adminSessions.Get(adminSession)
+	shopEnabled := s.isShopEnabled(request.Context())
+	if !shopEnabled && !isAdmin {
+		writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "disabled": true, "shopEnabled": false, "message": "管理员未启用商城"})
+		return
+	}
 	rows, err := s.DB.QueryContext(request.Context(), `
 		SELECT id,name,item_id,amount,points,stock,image,description,created_at,updated_at
 		FROM shop_items ORDER BY rowid`)
@@ -1108,7 +1171,7 @@ func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Reque
 	writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
 	writer.Header().Set("Pragma", "no-cache")
 	writer.Header().Set("Expires", "0")
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "items": items})
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "shopEnabled": shopEnabled, "items": items})
 }
 
 func nullStringValue(value sql.NullString) any {

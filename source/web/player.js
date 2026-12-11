@@ -176,8 +176,13 @@
                     });
                     const shopItemsData = await shopItemsResponse.json();
 
+                    if (shopItemsData.disabled || shopItemsData.shopEnabled === false) {
+                        applyShopEnabledState(false);
+                        showNotification(shopItemsData.message || '管理员未启用商城', 'error');
+                        return;
+                    }
                     if (!shopItemsData.success) {
-                        showNotification('获取商品信息失败', 'error');
+                        showNotification(shopItemsData.message || '获取商品信息失败', 'error');
                         return;
                     }
 
@@ -209,6 +214,9 @@
                             fetchUserInfo()
                         ]);
                         showNotification(data.message || '兑换成功');
+                    } else if (data.disabled) {
+                        applyShopEnabledState(false);
+                        showNotification(data.message || '管理员未启用商城', 'error');
                     } else {
                         showNotification(`兑换失败: ${data.message || '未知错误'}`, 'error');
                     }
@@ -285,6 +293,17 @@
                 refreshShop({ silent: true });
             }
 
+            function applyShopEnabledState(enabled) {
+                const isEnabled = enabled !== false;
+                window.__shopEnabled = isEnabled;
+                const disabledNotice = document.getElementById('shop-disabled-notice');
+                const activeContent = document.getElementById('shop-active-content');
+                const refreshBtn = document.getElementById('shop-refresh-btn');
+                if (disabledNotice) disabledNotice.hidden = isEnabled;
+                if (activeContent) activeContent.hidden = !isEnabled;
+                if (refreshBtn) refreshBtn.hidden = !isEnabled;
+            }
+
             // 刷新商城；所有库存、积分和兑换码状态均以服务端响应为准。
             async function refreshShop({ silent = false } = {}) {
                 const requestId = ++shopRefreshRequestId;
@@ -302,8 +321,15 @@
                     const data = await responses[0].json();
 
                     if (requestId !== shopRefreshRequestId) return;
+                    if (data.disabled || data.shopEnabled === false) {
+                        applyShopEnabledState(false);
+                        latestShopItems = [];
+                        shopLastRefreshAt = Date.now();
+                        return;
+                    }
                     if (!data.success) throw new Error(data.message || '获取商品列表失败');
 
+                    applyShopEnabledState(true);
                     latestShopItems = Array.isArray(data.items) ? data.items : [];
                     renderShopItems(latestShopItems);
                     
@@ -1744,9 +1770,12 @@
             window.__itemImageMaxBytes = window.__itemImageMaxBytes || (5 * 1024 * 1024);
             window.__couponItemMaxAmount = window.__couponItemMaxAmount || 2304;
             (function syncPublicLimits() {
-                fetch('/api/publicConfig')
+                fetch('/api/publicConfig', { cache: 'no-store' })
                     .then(r => r.json())
                     .then(cfg => {
+                        if (cfg && cfg.success && typeof cfg.shopEnabled === 'boolean') {
+                            applyShopEnabledState(cfg.shopEnabled);
+                        }
                         const avatarLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxAvatarBytes;
                         const itemImageLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxItemImageBytes;
                         const couponItemLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxCouponItemAmount;

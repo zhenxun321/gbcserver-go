@@ -409,6 +409,67 @@ html[data-theme="dark"] .nav-item.active {
     text-align: center;
 }
 
+.shop-admin-disabled-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border: 1px solid var(--warning);
+    border-radius: var(--radius-card, 8px);
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.shop-admin-disabled-banner[hidden],
+.shop-disabled-state[hidden],
+#shop-active-content[hidden],
+#shop-refresh-btn[hidden] {
+    display: none !important;
+}
+
+.shop-disabled-state {
+    min-height: 240px;
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 36px 24px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-card, 8px);
+    background: var(--surface);
+    text-align: center;
+}
+
+.shop-disabled-icon {
+    width: 52px;
+    height: 52px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--surface-soft);
+    color: var(--muted);
+    font-size: 22px;
+}
+
+.shop-disabled-state h3 {
+    margin: 4px 0 0;
+    color: var(--ink-strong);
+    font-size: 18px;
+    font-weight: 650;
+}
+
+.shop-disabled-state p {
+    margin: 0;
+    max-width: 420px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
 .admin-page #shop .coupon-management {
     min-width: 0;
     display: grid;

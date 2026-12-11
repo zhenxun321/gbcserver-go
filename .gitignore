@@ -25,6 +25,12 @@ avatars/
 **/target/
 **/dependency-reduced-pom.xml
 
+# 本地构建、打包与开发测试脚本（不上传至 GitHub） / Local build, packaging, and development test scripts (keep off GitHub)
+source/compat/
+source/scripts/
+source/build.ps1
+source/package.ps1
+
 # 本地 Go 工具链与构建缓存
 .codex-tools/
 .smoke/

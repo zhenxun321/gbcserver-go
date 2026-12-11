@@ -418,13 +418,14 @@ func (s *Server) renderMailForScene(ctx context.Context, scene string, vars map[
 }
 
 func (s *Server) sendMail(ctx context.Context, msg MailMessage) error {
-	if s.Config.MailSender == nil {
-		return errors.New("未配置 SMTP 邮件发送器")
+	sender, err := s.resolveLiveMailSender(ctx)
+	if err != nil {
+		return err
 	}
-	if rich, ok := s.Config.MailSender.(RichMailSender); ok {
+	if rich, ok := sender.(RichMailSender); ok {
 		return rich.SendMessage(ctx, msg)
 	}
-	return s.Config.MailSender.Send(ctx, msg.To, msg.Subject, msg.TextBody)
+	return sender.Send(ctx, msg.To, msg.Subject, msg.TextBody)
 }
 
 func sampleVarsForMailScene(scene string) map[string]string {
@@ -522,6 +523,9 @@ func (s *Server) handleAdminMailPreview(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) resolveLiveMailSender(ctx context.Context) (MailSender, error) {
+	if !s.isMailEnabled(ctx) {
+		return nil, errors.New("SMTP 邮件服务未启用，请先开启 SMTP 开关并保存配置")
+	}
 	if s.DB != nil {
 		host, _, _ := s.configStore.Get(ctx, "mailHost")
 		fromAddr, _, _ := s.configStore.Get(ctx, "mailFromAddress")
