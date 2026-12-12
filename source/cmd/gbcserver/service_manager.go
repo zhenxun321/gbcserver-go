@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -70,6 +71,8 @@ func runControlCommand(action string, args []string) int {
 	}
 	return 0
 }
+
+var errWindowsTrayUnavailable = errors.New("windows tray unavailable")
 
 func runManagedStart(dataDir, _ string, tray bool) int {
 	commands := make(chan managedCommand, 1)
@@ -199,6 +202,11 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 				runtime.stop(2)
 				return 0
 			case err := <-trayDone:
+				if errors.Is(err, errWindowsTrayUnavailable) {
+					cliFprintln(os.Stderr, "未检测到 Windows 桌面托盘环境，已自动切换为无托盘模式继续运行。")
+					trayDone = nil
+					continue commandLoop
+				}
 				runtime.stop(2)
 				if err != nil {
 					cliFprintln(os.Stderr, "Windows 托盘退出:", err)

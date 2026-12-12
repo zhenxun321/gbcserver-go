@@ -183,7 +183,7 @@ func TestGitHubUpdateCheckerAndAdminEndpoint(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch mode.Load() {
 		case 0:
-			_, _ = w.Write([]byte(`{"tag_name":"v1.0.6","name":"v1.0.6 Release","html_url":"https://github.com/zhenxun321/gbcserver-go/releases/tag/v1.0.6","published_at":"2026-12-20T00:00:00Z","body":"Bug fixes","draft":false,"prerelease":false}`))
+			_, _ = w.Write([]byte(`{"tag_name":"v9.9.9","name":"v9.9.9 Release","html_url":"https://github.com/zhenxun321/gbcserver-go/releases/tag/v9.9.9","published_at":"2026-12-20T00:00:00Z","body":"Bug fixes","draft":false,"prerelease":false}`))
 		case 1:
 			_, _ = w.Write([]byte(`{"tag_name":"v1.1.0-beta.1","name":"Beta","html_url":"https://github.com/zhenxun321/gbcserver-go/releases/tag/v1.1.0-beta.1","draft":false,"prerelease":true}`))
 		case 2:
@@ -218,7 +218,7 @@ func TestGitHubUpdateCheckerAndAdminEndpoint(t *testing.T) {
 	if err := json.Unmarshal(checkRec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if !resp.Success || !resp.Update.HasUpdate || resp.Update.LatestTag != "v1.0.6" || resp.Update.CurrentVersion != version.Current {
+	if !resp.Success || !resp.Update.HasUpdate || resp.Update.LatestTag != "v9.9.9" || resp.Update.CurrentVersion != version.Current {
 		t.Fatalf("新版本检测结果不符合预期: %+v", resp.Update)
 	}
 
@@ -228,7 +228,7 @@ func TestGitHubUpdateCheckerAndAdminEndpoint(t *testing.T) {
 	statusReq.Header.Set("X-Admin-Session", "admin-upd")
 	statusRec := httptest.NewRecorder()
 	s.ServeHTTP(statusRec, statusReq)
-	if statusRec.Code != http.StatusOK || !strings.Contains(statusRec.Body.String(), `"latestTag":"v1.0.6"`) {
+	if statusRec.Code != http.StatusOK || !strings.Contains(statusRec.Body.String(), `"latestTag":"v9.9.9"`) {
 		t.Fatalf("status 未返回缓存更新结果: %d %s", statusRec.Code, statusRec.Body.String())
 	}
 

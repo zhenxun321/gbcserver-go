@@ -5,9 +5,9 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -92,19 +92,24 @@ type notifyIconDataW struct {
 }
 
 type windowsTray struct {
-	hwnd     windows.Handle
-	dataDir  string
-	logPath  string
-	webURLMu sync.RWMutex
-	webURL   string
+	hwnd              windows.Handle
+	icon              uintptr
+	taskbarCreatedMsg uint32
+	dataDir           string
+	logPath           string
+	webURLMu          sync.RWMutex
+	webURL            string
 }
 
-var activeWindowsTray *windowsTray
+var (
+	activeWindowsTrayMu sync.RWMutex
+	activeWindowsTray   *windowsTray
+)
 
 var (
-	trayUser32        = syscall.NewLazyDLL("user32.dll")
-	trayKernel32      = syscall.NewLazyDLL("kernel32.dll")
-	trayShell32       = syscall.NewLazyDLL("shell32.dll")
+	trayUser32        = windows.NewLazySystemDLL("user32.dll")
+	trayKernel32      = windows.NewLazySystemDLL("kernel32.dll")
+	trayShell32       = windows.NewLazySystemDLL("shell32.dll")
 	procRegister      = trayUser32.NewProc("RegisterClassExW")
 	procUnregister    = trayUser32.NewProc("UnregisterClassW")
 	procCreateWindow  = trayUser32.NewProc("CreateWindowExW")
@@ -123,12 +128,17 @@ var (
 	procDestroyMenu   = trayUser32.NewProc("DestroyMenu")
 	procLoadIcon      = trayUser32.NewProc("LoadIconW")
 	procLoadCursor    = trayUser32.NewProc("LoadCursorW")
+	procRegWindowMsg  = trayUser32.NewProc("RegisterWindowMessageW")
 	procGetModule     = trayKernel32.NewProc("GetModuleHandleW")
 	procShellNotify   = trayShell32.NewProc("Shell_NotifyIconW")
 	procShellExecute  = trayShell32.NewProc("ShellExecuteW")
 )
 
 func runWindowsTray(dataDir, _ string, webURL string, updates <-chan trayUpdate) error {
+	// Win32 窗口与消息队列严格绑定到当前 OS 线程，必须锁定线程防止 Go 调度器迁移导致托盘假死或退出卡死。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	dataDir, err := filepath.Abs(strings.TrimSpace(dataDir))
 	if err != nil {
 		return fmt.Errorf("解析托盘数据目录失败: %w", err)
@@ -141,35 +151,90 @@ func runWindowsTray(dataDir, _ string, webURL string, updates <-chan trayUpdate)
 	icon, _, _ := procLoadIcon.Call(0, uintptr(idiApplication))
 	cursor, _, _ := procLoadCursor.Call(0, uintptr(idcArrow))
 	windowProc := windows.NewCallback(trayWindowProc)
-	class := trayWndClassEx{CbSize: uint32(unsafe.Sizeof(trayWndClassEx{})), WndProc: windowProc, Instance: windows.Handle(module), Icon: windows.Handle(icon), Cursor: windows.Handle(cursor), ClassName: className, SmallIcon: windows.Handle(icon)}
-	procRegister.Call(uintptr(unsafe.Pointer(&class)))
-	hwnd, _, callErr := procCreateWindow.Call(wsExToolWindow, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(className)), wsPopup, 0, 0, 0, 0, 0, 0, module, 0)
-	if hwnd == 0 {
-		return fmt.Errorf("创建 Windows 托盘窗口失败: %w", callErr)
+	class := trayWndClassEx{
+		CbSize:    uint32(unsafe.Sizeof(trayWndClassEx{})),
+		WndProc:   windowProc,
+		Instance:  windows.Handle(module),
+		Icon:      windows.Handle(icon),
+		Cursor:    windows.Handle(cursor),
+		ClassName: className,
+		SmallIcon: windows.Handle(icon),
 	}
-	tray := &windowsTray{hwnd: windows.Handle(hwnd), dataDir: dataDir, logPath: filepath.Join(dataDir, "gbcserver.log"), webURL: webURL}
+	procRegister.Call(uintptr(unsafe.Pointer(&class)))
+	hwnd, _, callErr := procCreateWindow.Call(
+		wsExToolWindow,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(className)),
+		wsPopup,
+		0, 0, 0, 0, 0, 0,
+		module,
+		0,
+	)
+	if hwnd == 0 {
+		procUnregister.Call(uintptr(unsafe.Pointer(className)), module)
+		return fmt.Errorf("%w: 创建 Windows 托盘窗口失败: %v", errWindowsTrayUnavailable, callErr)
+	}
+
+	var taskbarCreatedMsg uint32
+	if msgName, err := windows.UTF16PtrFromString("TaskbarCreated"); err == nil && procRegWindowMsg.Find() == nil {
+		msgID, _, _ := procRegWindowMsg.Call(uintptr(unsafe.Pointer(msgName)))
+		taskbarCreatedMsg = uint32(msgID)
+	}
+
+	tray := &windowsTray{
+		hwnd:              windows.Handle(hwnd),
+		icon:              icon,
+		taskbarCreatedMsg: taskbarCreatedMsg,
+		dataDir:           dataDir,
+		logPath:           filepath.Join(dataDir, "gbcserver.log"),
+		webURL:            webURL,
+	}
+	activeWindowsTrayMu.Lock()
 	activeWindowsTray = tray
+	activeWindowsTrayMu.Unlock()
+
+	stopUpdates := make(chan struct{})
 	updatesDone := make(chan struct{})
 	go func() {
 		defer close(updatesDone)
-		for update := range updates {
-			tray.webURLMu.Lock()
-			tray.webURL = update.webURL
-			tray.webURLMu.Unlock()
+		for {
+			select {
+			case <-stopUpdates:
+				return
+			case update, ok := <-updates:
+				if !ok {
+					return
+				}
+				tray.webURLMu.Lock()
+				tray.webURL = update.webURL
+				tray.webURLMu.Unlock()
+			}
 		}
 	}()
+
 	defer func() {
-		activeWindowsTray = nil
+		close(stopUpdates)
 		<-updatesDone
+		activeWindowsTrayMu.Lock()
+		if activeWindowsTray == tray {
+			activeWindowsTray = nil
+		}
+		activeWindowsTrayMu.Unlock()
 		tray.removeIcon()
 		procDestroy.Call(hwnd)
 		procUnregister.Call(uintptr(unsafe.Pointer(className)), module)
 	}()
-	tray.addIcon(icon)
+
+	if !tray.addIcon(icon) {
+		// Windows Server Core、Session 0 服务会话或无桌面会话中可能无 Explorer 任务栏，优雅降级为控制台模式。
+		return fmt.Errorf("%w: 当前会话不可用系统托盘", errWindowsTrayUnavailable)
+	}
+
 	var message trayMsg
 	for {
 		result, _, getErr := procGetMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
-		if int64(result) == -1 {
+		// Win32 GetMessageW 返回 32 位 BOOL（失败为 -1）；使用 int32 转换以同时兼容 windows/386 与 64 位架构。
+		if int32(result) == -1 {
 			return fmt.Errorf("读取托盘消息失败: %w", getErr)
 		}
 		if result == 0 {
@@ -181,10 +246,26 @@ func runWindowsTray(dataDir, _ string, webURL string, updates <-chan trayUpdate)
 }
 
 func trayWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+	activeWindowsTrayMu.RLock()
 	tray := activeWindowsTray
+	activeWindowsTrayMu.RUnlock()
+
 	if tray != nil {
+		if tray.taskbarCreatedMsg != 0 && message == tray.taskbarCreatedMsg {
+			// explorer.exe 重启后自动恢复托盘图标
+			tray.addIcon(tray.icon)
+			return 0
+		}
 		switch message {
-		case trayWindowMessage, wmContextMenu, wmRButtonUp:
+		case trayWindowMessage:
+			switch uint32(lParam & 0xffff) {
+			case wmRButtonUp, wmContextMenu:
+				tray.showMenu()
+			case wmLButtonUp:
+				tray.openTarget(tray.currentWebURL())
+			}
+			return 0
+		case wmContextMenu, wmRButtonUp:
 			tray.showMenu()
 			return 0
 		case wmLButtonUp:
@@ -202,11 +283,19 @@ func trayWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintpt
 	return result
 }
 
-func (tray *windowsTray) addIcon(icon uintptr) {
-	data := notifyIconDataW{CbSize: uint32(unsafe.Sizeof(notifyIconDataW{})), Wnd: tray.hwnd, ID: 1, Flags: nifMessage | nifIcon | nifTip, CallbackMessage: trayWindowMessage, Icon: windows.Handle(icon)}
+func (tray *windowsTray) addIcon(icon uintptr) bool {
+	data := notifyIconDataW{
+		CbSize:          uint32(unsafe.Sizeof(notifyIconDataW{})),
+		Wnd:             tray.hwnd,
+		ID:              1,
+		Flags:           nifMessage | nifIcon | nifTip,
+		CallbackMessage: trayWindowMessage,
+		Icon:            windows.Handle(icon),
+	}
 	tip, _ := windows.UTF16FromString("GBC Server")
 	copy(data.Tip[:], tip)
-	procShellNotify.Call(nimAdd, uintptr(unsafe.Pointer(&data)))
+	ok, _, _ := procShellNotify.Call(nimAdd, uintptr(unsafe.Pointer(&data)))
+	return ok != 0
 }
 
 func (tray *windowsTray) removeIcon() {

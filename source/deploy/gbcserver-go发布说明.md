@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.0.4
+# Gbcserver-Go v1.0.6
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,23 +6,17 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [新增] 运行配置增加独立可选功能开关：支持按需启停积分商城（`shopEnabled`）、线路端口更新 Webhook（`portWebhookEnabled` / `webhookPath`）与 SMTP 邮件服务（`mailEnabled`）。
-- [新增] 状态告警通知升级为平铺式独立开关卡片，告警 Webhook 支持自定义请求方法（`POST`/`PUT`）、自定义请求头、离线/恢复消息模板、变量一键插入及一键测试发送（`POST /api/admin/alert/webhook/test`）。
-- [新增] 状态监控支持可选 Minecraft SRV 记录解析，并在解析失败时使用回退端口；SRV 线路不接受端口 Webhook 更新。
-- [新增] SMTP 邮件支持可视化模板和自定义 HTML 模板，可预览并发送测试邮件，覆盖注册验证、密码重置和状态告警。
-- [新增] 管理端危险操作统一使用二次确认，并用语义颜色区分危险、警告和成功操作。
-- [更新] 管理端下拉菜单支持键盘操作；补齐 Material 3 动效与中英文动态翻译，并支持减少动态效果设置。
-- [修复] 修复兑换码状态列未居中及多处管理端布局问题；清理已弃用的 CSS 写法并改善 HTML 语义。
+- [新增] 数据库在线自动备份：基于 SQLite `VACUUM INTO` 在线热备并压缩为 ZIP（默认每 24 小时备份一次、保留最近 7 份、存放在数据目录 `backups/` 下，支持自定义目录与策略）；管理端支持立即备份、刷新列表、下载与删除。
+- [新增] 全系列跨平台/跨架构原生构建矩阵扩展至 23 个目标：覆盖 Windows（`386`/`amd64`/`arm64`）、Linux（`386`/`amd64`/`arm64`/`armv5`/`armv6`/`armv7`/`loong64` 龙芯/`ppc64le`/`riscv64`/`s390x`）、macOS（`amd64`/`arm64`）、FreeBSD（`386`/`amd64`/`arm`/`arm64`）、OpenBSD（`amd64`/`arm64`）、NetBSD（`amd64`）与 illumos（`amd64`）。
+- [修复] 全面加固 Windows 10/11 与 Windows Server 2016–2025 兼容性：托盘消息循环线程绑定、`windows/386` 32 位 `GetMessageW` 判定修复、鼠标悬停误弹菜单修复、`explorer.exe` 重启自动恢复托盘、Server Core/无桌面会话自动降级运行、切换 `NewLazySystemDLL` 防 DLL 劫持、非管理员 `Global\`/`Local\` 单实例锁自动回退以及控制台 UTF-8 编码初始化。
+- [更新] 升级纯 Go SQLite 驱动 `modernc.org/sqlite` 至 `v1.64.0`（`modernc.org/libc v1.80.1`），改善跨平台支持与底层性能。
 
 ## Changelog
 
-- [Added] Independent feature switches in Runtime settings for the points shop (`shopEnabled`), port update webhook (`portWebhookEnabled` / `webhookPath`), and SMTP mail service (`mailEnabled`).
-- [Added] Flat status alert toggle cards with customizable alert webhooks (`POST`/`PUT`, custom headers, outage/recovery payload templates, clickable variable chips, and test delivery via `POST /api/admin/alert/webhook/test`).
-- [Added] Optional Minecraft SRV resolution for status monitoring, with a fallback port when lookup fails. SRV targets do not accept port webhook updates.
-- [Added] Visual and custom HTML email templates with previews and test emails for registration, password resets, and status alerts.
-- [Added] A shared confirmation dialog for dangerous admin actions, with semantic colors for dangerous, warning, and successful operations.
-- [Updated] Added keyboard support to admin dropdowns, completed Material 3 motion and dynamic Chinese/English translations, and honored reduced-motion preferences.
-- [Fixed] Centered the coupon status column, corrected admin layouts, removed deprecated CSS usage, and improved HTML semantics.
+- [Added] Online SQLite database auto-backup using `VACUUM INTO` + ZIP archiving (enabled by default every 24h, keeping 7 recent backups under `<dataDir>/backups`, customizable in Admin settings) with POST management endpoints and Admin UI for immediate backup, listing, download, and deletion.
+- [Added] Expanded native pure-Go release matrix to 23 targets: Windows (`386`/`amd64`/`arm64`), Linux (`386`/`amd64`/`arm64`/`armv5`/`armv6`/`armv7`/`loong64`/`ppc64le`/`riscv64`/`s390x`), macOS (`amd64`/`arm64`), FreeBSD (`386`/`amd64`/`arm`/`arm64`), OpenBSD (`amd64`/`arm64`), NetBSD (`amd64`), and illumos (`amd64`).
+- [Fixed] Hardened Windows 10/11 & Server 2016–2025 compatibility: OS-thread affinity for tray message loop, `windows/386` `GetMessageW` error check, `lParam` mouse event dispatch, `TaskbarCreated` tray recovery, graceful Server Core/headless fallback, `NewLazySystemDLL` loading, `Global\` to `Local\` mutex fallback for non-admin users, and UTF-8 console code page initialization.
+- [Updated] Upgraded pure-Go SQLite driver `modernc.org/sqlite` to `v1.64.0` (`modernc.org/libc v1.80.1`).
 
 ## 安装与启动
 

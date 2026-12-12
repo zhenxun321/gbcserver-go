@@ -100,6 +100,12 @@ type Config struct {
 	UpdateCheckRepo                  string
 	UpdateCheckEndpoint              string
 	UpdateHTTPClient                 *http.Client
+	DataDir                          string
+	DBBackupEnabled                  bool
+	DBBackupEnabledExplicit          bool
+	DBBackupInterval                 time.Duration
+	DBBackupKeepCount                int
+	DBBackupDir                      string
 }
 
 const (
@@ -202,6 +208,12 @@ type Server struct {
 	updateMu             sync.Mutex
 	updateStatus         UpdateCheckStatus
 	updateCheckerStarted bool
+	backupMu             sync.Mutex
+	backupOpMu           sync.Mutex
+	backupStarted        bool
+	backupLastRunAt      int64
+	backupLastFile       string
+	backupLastError      string
 }
 
 type statusFlightCall struct {
@@ -368,6 +380,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/plugin-tokens/", s.handleAdminPluginToken)
 	s.mux.HandleFunc("/api/admin/control", s.handleAdminControl)
 	s.mux.HandleFunc("/api/admin/update", s.handleAdminUpdate)
+	s.mux.HandleFunc("/api/admin/backups/list", s.handleAdminBackupsList)
+	s.mux.HandleFunc("/api/admin/backups/create", s.handleAdminBackupsCreate)
+	s.mux.HandleFunc("/api/admin/backups/download", s.handleAdminBackupsDownload)
+	s.mux.HandleFunc("/api/admin/backups/delete", s.handleAdminBackupsDelete)
 	s.mux.HandleFunc("/api/userInfo", s.handleUserInfo)
 	s.mux.HandleFunc("/api/sign", s.handleSign)
 	s.mux.HandleFunc("/api/signHistory", s.handleSignHistory)

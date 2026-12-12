@@ -32,6 +32,7 @@ import (
 )
 
 func main() {
+	configurePlatformConsole()
 	// 双击 Windows 程序进入托盘；Linux 直接运行时进入后台服务。
 	if len(os.Args) == 1 {
 		switch runtime.GOOS {
@@ -756,6 +757,7 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 		StatusAlertWebhookOutageBody: statusAlertWebhookOutageBody, StatusAlertWebhookRecoveryBody: statusAlertWebhookRecoveryBody,
 		StatusAlertRecoveryEnabled: statusAlertRecoveryEnabled, StatusAlertRecoveryExplicit: true,
 		MojangLookup: mojangLookup,
+		DataDir:      *dataDir,
 	})
 	if err != nil {
 		cliFprintln(os.Stderr, "创建 Web handler 失败:", err)
@@ -764,6 +766,7 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 	handler.StartStatusMonitor(ctx)
 	handler.StartBackgroundCleanup(ctx)
 	handler.StartUpdateChecker(ctx)
+	handler.StartDatabaseBackupScheduler(ctx)
 	var certificate *tls.Certificate
 	loadedCertificate, err := tls.LoadX509KeyPair(*tlsCertFile, *tlsKeyFile)
 	if err != nil {

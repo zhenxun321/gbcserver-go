@@ -4,7 +4,7 @@
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
-    'trustedProxies', 'pluginAllowedCIDRs', 'httpListenHost', 'updateCheckAPIBase'
+    'trustedProxies', 'pluginAllowedCIDRs', 'httpListenHost', 'updateCheckAPIBase', 'dbBackupDir'
   ]);
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
@@ -52,7 +52,7 @@
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.5';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.6';
     if (linkEl) {
       if (update.releaseUrl) {
         linkEl.href = update.releaseUrl;
@@ -744,6 +744,7 @@
       const updateResult = await requestUpdate('status');
       renderUpdateStatus(updateResult.update);
     } catch (_) {}
+    await loadBackupList();
     if (status) status.textContent = '管理员配置已从数据库读取。';
   }
 
@@ -822,6 +823,166 @@
       button.disabled = false;
     }
   });
+
+  async function requestBackups(action, payload) {
+    const response = await fetch(`/api/admin/backups/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+      body: JSON.stringify(payload || {})
+    });
+    return responseJSON(response, '操作数据库备份失败');
+  }
+
+  function formatBackupSize(bytes) {
+    const size = Number(bytes) || 0;
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function formatBackupTime(ms) {
+    if (!ms) return '-';
+    try {
+      return new Date(ms).toLocaleString();
+    } catch (_) {
+      return String(ms);
+    }
+  }
+
+  function renderBackupList(data) {
+    const statusEl = document.querySelector('#dbBackupStatus');
+    const listEl = document.querySelector('#dbBackupList');
+    const items = Array.isArray(data?.items) ? data.items : [];
+    if (statusEl) {
+      const dirText = data?.backupDir ? `目录：${data.backupDir}` : '';
+      const errText = data?.lastError ? `（最近出错：${data.lastError}）` : '';
+      statusEl.textContent = `共 ${items.length} 份备份${dirText ? ` · ${dirText}` : ''}${errText}`;
+    }
+    if (!listEl) return;
+    listEl.textContent = '';
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'admin-muted';
+      empty.textContent = '暂无数据库备份，点击“立即备份”可立刻生成一份 ZIP 快照。';
+      listEl.appendChild(empty);
+      return;
+    }
+    items.forEach(item => {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.flexWrap = 'wrap';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '8px';
+      row.style.padding = '8px 10px';
+      row.style.borderRadius = '8px';
+      row.style.border = '1px solid var(--md-sys-color-outline-variant, rgba(128,128,128,0.25))';
+
+      const meta = document.createElement('div');
+      meta.style.display = 'flex';
+      meta.style.flexDirection = 'column';
+      meta.style.gap = '2px';
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = item.filename;
+      const subEl = document.createElement('span');
+      subEl.className = 'admin-muted';
+      subEl.textContent = `${formatBackupSize(item.sizeBytes)} · ${formatBackupTime(item.createdAt)}`;
+      meta.appendChild(nameEl);
+      meta.appendChild(subEl);
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.gap = '6px';
+
+      const downloadBtn = document.createElement('button');
+      downloadBtn.type = 'button';
+      downloadBtn.className = 'admin-button secondary';
+      downloadBtn.textContent = '下载';
+      downloadBtn.addEventListener('click', async () => {
+        downloadBtn.disabled = true;
+        try {
+          const resp = await fetch('/api/admin/backups/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+            body: JSON.stringify({ filename: item.filename })
+          });
+          if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(errData.message || '下载备份失败');
+          }
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = item.filename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (error) {
+          setMessage(error.message);
+        } finally {
+          downloadBtn.disabled = false;
+        }
+      });
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'admin-button danger';
+      deleteBtn.textContent = '删除';
+      deleteBtn.addEventListener('click', async () => {
+        const confirmed = typeof window.showAdminConfirm === 'function'
+          ? await window.showAdminConfirm({ title: '删除数据库备份', message: `确定永久删除备份文件 ${item.filename}？`, confirmText: '删除', tone: 'danger' })
+          : window.confirm(`确定永久删除备份文件 ${item.filename}？`);
+        if (!confirmed) return;
+        deleteBtn.disabled = true;
+        try {
+          const result = await requestBackups('delete', { filename: item.filename });
+          renderBackupList(result);
+          setMessage(result.message || '备份已删除');
+        } catch (error) {
+          setMessage(error.message);
+        } finally {
+          deleteBtn.disabled = false;
+        }
+      });
+
+      actions.appendChild(downloadBtn);
+      actions.appendChild(deleteBtn);
+      row.appendChild(meta);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  }
+
+  async function loadBackupList() {
+    const statusEl = document.querySelector('#dbBackupStatus');
+    try {
+      const result = await requestBackups('list');
+      renderBackupList(result);
+    } catch (error) {
+      if (statusEl) statusEl.textContent = `加载备份列表失败：${error.message}`;
+    }
+  }
+
+  document.querySelector('#createDbBackupNowButton')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const statusEl = document.querySelector('#dbBackupStatus');
+    if (statusEl) statusEl.textContent = '正在创建在线热备 ZIP...';
+    try {
+      const result = await requestBackups('create');
+      renderBackupList(result);
+      setMessage(result.message || '数据库备份已创建');
+    } catch (error) {
+      setMessage(error.message);
+      if (statusEl) statusEl.textContent = `创建备份失败：${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.querySelector('#refreshDbBackupListButton')?.addEventListener('click', () => loadBackupList());
   document.querySelector('#generatePortWebhookSecretButton')?.addEventListener('click', async () => {
     const input = form?.querySelector('[data-key="portWebhookSecret"]');
     if (!input) return;

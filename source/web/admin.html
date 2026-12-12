@@ -807,7 +807,7 @@
           <div class="admin-field wide">
             <label>GitHub 新版本检测（仅检测，不自动升级）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.5（尚未检测）</span>
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.6（尚未检测）</span>
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
             </div>
@@ -815,6 +815,24 @@
           <div class="admin-field"><label for="updateCheckEnabled">自动检测 GitHub 更新</label><select id="updateCheckEnabled" data-key="updateCheckEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
           <div class="admin-field"><label for="updateCheckIntervalHours">自动检测间隔（小时）</label><input id="updateCheckIntervalHours" data-key="updateCheckIntervalHours" type="number" min="1" max="168" placeholder="12"></div>
           <div class="admin-field wide"><label for="updateCheckAPIBase">GitHub API 代理/镜像地址（可选）</label><input id="updateCheckAPIBase" data-key="updateCheckAPIBase" type="text" placeholder="留空默认 https://api.github.com；可填自建代理前缀"></div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>数据库自动备份</legend>
+          <div class="admin-field"><label for="dbBackupEnabled">定时自动备份（ZIP 压缩）</label><select id="dbBackupEnabled" data-key="dbBackupEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+          <div class="admin-field"><label for="dbBackupIntervalHours">自动备份间隔（小时）</label><input id="dbBackupIntervalHours" data-key="dbBackupIntervalHours" type="number" min="1" max="720" placeholder="24"></div>
+          <div class="admin-field"><label for="dbBackupKeepCount">保留最近备份份数</label><input id="dbBackupKeepCount" data-key="dbBackupKeepCount" type="number" min="1" max="365" placeholder="7"></div>
+          <div class="admin-field wide"><label for="dbBackupDir">备份存放目录（可选）</label><input id="dbBackupDir" data-key="dbBackupDir" type="text" placeholder="留空默认存放在数据目录 backups/ 下"></div>
+          <div class="admin-field wide">
+            <label>备份管理</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <button id="createDbBackupNowButton" class="admin-button secondary" type="button">立即备份</button>
+              <button id="refreshDbBackupListButton" class="admin-button ghost" type="button">刷新列表</button>
+              <span id="dbBackupStatus" class="admin-muted">备份列表未加载</span>
+            </div>
+            <p class="admin-muted" style="margin:6px 0 8px;">如需恢复备份，请先停止服务，解压 ZIP 中的 gbcserver.db 替换当前数据库文件后再启动。</p>
+            <div id="dbBackupList" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
         </fieldset>
 
         <fieldset class="admin-config-group">

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -16,7 +17,23 @@ type windowsInstanceLock struct {
 }
 
 func acquireInstanceLock(_ string) (instanceLock, error) {
-	return acquireWindowsInstanceLock(`Global\GBCServer.Instance`)
+	return acquireWindowsInstanceLockWithFallback(`Global\GBCServer.Instance`, `Local\GBCServer.Instance`)
+}
+
+func acquireWindowsInstanceLockWithFallback(globalName, localName string) (instanceLock, error) {
+	lock, err := acquireWindowsInstanceLock(globalName)
+	if err == nil {
+		return lock, nil
+	}
+	if errors.Is(err, errInstanceAlreadyRunning) {
+		return nil, err
+	}
+	// 非管理员账户、远程桌面会话或受限沙箱缺少 SeCreateGlobalPrivilege 时，创建 Global\ 内核对象会返回 ERROR_ACCESS_DENIED；
+	// 自动回退到当前会话的 Local\ 命名空间以确保任何权限环境下均可正常启动。
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) && strings.TrimSpace(localName) != "" {
+		return acquireWindowsInstanceLock(localName)
+	}
+	return nil, err
 }
 
 func windowsInstanceLockSDDL() string {

@@ -48,6 +48,7 @@ func bootstrapDeployment(dataDir, _ string) (string, string, error) {
 		"portWebhookAuthEnabled": "false", "portWebhookSecret": "",
 		"allowLegacyQuerySession": "true", "webLoginThrottleEnabled": "true", "hideLoginUserEnumeration": "true",
 		"strictLocalAdminSetup": "true", "trustedProxies": "",
+		"dbBackupEnabled": "true", "dbBackupIntervalHours": "24", "dbBackupKeepCount": "7", "dbBackupDir": "",
 		"signTimezoneOffset": "8", "maxOnlineTime": "3214080000000ms", "onlineMode": "false",
 		"mailHost": "", "mailPort": "465", "mailUsername": "", "mailPassword": "", "mailFromName": "", "mailFromAddress": "", "mailSecure": "true", "mailTemplates": "",
 		"statusServers": "", "statusAPIs": "", "statusTimeout": "5s", "statusCacheTTL": "25s",

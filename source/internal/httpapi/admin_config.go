@@ -29,6 +29,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
 	"strictLocalAdminSetup": {}, "trustedProxies": {},
 	"updateCheckEnabled": {}, "updateCheckIntervalHours": {}, "updateCheckAPIBase": {},
+	"dbBackupEnabled": {}, "dbBackupIntervalHours": {}, "dbBackupKeepCount": {}, "dbBackupDir": {},
 	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
 	"mailEnabled": {}, "mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
 	"mailTemplates": {},
@@ -57,6 +58,10 @@ var statusMonitorConfigDefaults = map[string]string{
 	"updateCheckEnabled":       "true",
 	"updateCheckIntervalHours": "12",
 	"updateCheckAPIBase":       "",
+	"dbBackupEnabled":          "true",
+	"dbBackupIntervalHours":    "24",
+	"dbBackupKeepCount":        "7",
+	"dbBackupDir":              "",
 	"statusMonitorInterval":    "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
@@ -370,7 +375,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 		return duration.String(), nil
 	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
 		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "strictLocalAdminSetup",
-		"updateCheckEnabled",
+		"updateCheckEnabled", "dbBackupEnabled",
 		"statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
 		if err != nil {
@@ -383,6 +388,23 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("updateCheckIntervalHours 必须是 1-168 之间的整数小时")
 		}
 		return strconv.Itoa(hours), nil
+	case "dbBackupIntervalHours":
+		hours, err := strconv.Atoi(trimmed)
+		if err != nil || hours < 1 || hours > 720 {
+			return "", errors.New("dbBackupIntervalHours 必须是 1-720 之间的整数小时")
+		}
+		return strconv.Itoa(hours), nil
+	case "dbBackupKeepCount":
+		count, err := strconv.Atoi(trimmed)
+		if err != nil || count < 1 || count > 365 {
+			return "", errors.New("dbBackupKeepCount 必须是 1-365 之间的整数份数")
+		}
+		return strconv.Itoa(count), nil
+	case "dbBackupDir":
+		if strings.ContainsAny(trimmed, "\r\n\x00") {
+			return "", errors.New("dbBackupDir 包含非法字符")
+		}
+		return trimmed, nil
 	case "updateCheckAPIBase":
 		if trimmed == "" {
 			return "", nil
