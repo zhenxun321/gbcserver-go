@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"os/signal"
@@ -22,6 +23,19 @@ type managedRuntime struct {
 	cancel  context.CancelFunc
 	results chan serviceExit
 	ready   chan string
+	db      *sql.DB
+}
+
+func (r *managedRuntime) stop(remaining int) {
+	if r == nil {
+		return
+	}
+	r.cancel()
+	waitForServiceExits(r.results, remaining)
+	if r.db != nil {
+		_ = r.db.Close()
+		r.db = nil
+	}
 }
 
 type trayUpdate struct {
@@ -92,11 +106,14 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 		}
 	}
 	for {
-		runtime := startManagedRuntime(processContext, webArgs, pluginArgs, adminControl)
+		runtime, err := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl)
+		if err != nil {
+			cliFprintln(os.Stderr, "GBC Server 启动失败:", err)
+			return 1
+		}
 		exited, err := waitManagedRuntimeReady(runtime, processContext)
 		if err != nil {
-			runtime.cancel()
-			waitForServiceExits(runtime.results, 2-exited)
+			runtime.stop(2 - exited)
 			if processContext.Err() != nil {
 				return 0
 			}
@@ -106,8 +123,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 		if control == nil {
 			control, err = startControlServer(dataDir, commands)
 			if err != nil {
-				runtime.cancel()
-				waitForServiceExits(runtime.results, 2)
+				runtime.stop(2)
 				cliFprintln(os.Stderr, "GBC Server 管理通道启动失败:", err)
 				return 1
 			}
@@ -118,24 +134,33 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 			select {
 			case command := <-commands:
 				if command.Action == "reload" {
-					runtime.cancel()
-					waitForServiceExits(runtime.results, 2)
+					runtime.stop(2)
 					candidateWebArgs, candidatePluginArgs := managedServiceArgs(dataDir)
-					candidateRuntime := startManagedRuntime(processContext, candidateWebArgs, candidatePluginArgs, adminControl)
-					candidateExited, startupErr := waitManagedRuntimeReady(candidateRuntime, processContext)
+					candidateRuntime, startErr := startManagedRuntime(processContext, dataDir, candidateWebArgs, candidatePluginArgs, adminControl)
+					var candidateExited int
+					startupErr := startErr
+					if startupErr == nil {
+						candidateExited, startupErr = waitManagedRuntimeReady(candidateRuntime, processContext)
+					}
 					if startupErr != nil {
-						candidateRuntime.cancel()
-						waitForServiceExits(candidateRuntime.results, 2-candidateExited)
+						if candidateRuntime != nil {
+							candidateRuntime.stop(2 - candidateExited)
+						}
 						if processContext.Err() != nil {
 							return 0
 						}
 						cliFprintln(os.Stderr, "数据库配置启动失败，正在恢复当前服务:", startupErr)
 						webArgs, pluginArgs = managedServiceArgs(dataDir)
-						restoredRuntime := startManagedRuntime(processContext, webArgs, pluginArgs, adminControl)
-						restoredExited, restoreErr := waitManagedRuntimeReady(restoredRuntime, processContext)
+						restoredRuntime, restoreStartErr := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl)
+						var restoredExited int
+						restoreErr := restoreStartErr
+						if restoreErr == nil {
+							restoredExited, restoreErr = waitManagedRuntimeReady(restoredRuntime, processContext)
+						}
 						if restoreErr != nil {
-							restoredRuntime.cancel()
-							waitForServiceExits(restoredRuntime.results, 2-restoredExited)
+							if restoredRuntime != nil {
+								restoredRuntime.stop(2 - restoredExited)
+							}
 							if processContext.Err() != nil {
 								return 0
 							}
@@ -155,15 +180,13 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 					cliFprintln(os.Stdout, "GBC Server 配置已重新加载；Web 与插件 listener 已就绪。")
 					continue commandLoop
 				}
-				runtime.cancel()
-				waitForServiceExits(runtime.results, 2)
+				runtime.stop(2)
 				if command.Action == "stop" {
 					cliFprintln(os.Stdout, "GBC Server 正在停止。")
 					return 0
 				}
 			case result := <-runtime.results:
-				runtime.cancel()
-				waitForServiceExits(runtime.results, 1)
+				runtime.stop(1)
 				if processContext.Err() != nil {
 					return 0
 				}
@@ -173,12 +196,10 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 				}
 				return result.code
 			case <-processContext.Done():
-				runtime.cancel()
-				waitForServiceExits(runtime.results, 2)
+				runtime.stop(2)
 				return 0
 			case err := <-trayDone:
-				runtime.cancel()
-				waitForServiceExits(runtime.results, 2)
+				runtime.stop(2)
 				if err != nil {
 					cliFprintln(os.Stderr, "Windows 托盘退出:", err)
 					return 1
@@ -189,16 +210,20 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 	}
 }
 
-func startManagedRuntime(processContext context.Context, webArgs, pluginArgs []string, adminControl func(string) error) *managedRuntime {
+func startManagedRuntime(processContext context.Context, dataDir string, webArgs, pluginArgs []string, adminControl func(string) error) (*managedRuntime, error) {
+	sharedDB, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+	if err != nil {
+		return nil, err
+	}
 	serviceContext, cancel := context.WithCancel(processContext)
-	runtime := &managedRuntime{cancel: cancel, results: make(chan serviceExit, 2), ready: make(chan string, 2)}
+	runtime := &managedRuntime{cancel: cancel, results: make(chan serviceExit, 2), ready: make(chan string, 2), db: sharedDB}
 	go func() {
-		runtime.results <- serviceExit{name: "Web", code: runWebServeWithAdminControl(webArgs, serviceContext, runtime.ready, adminControl)}
+		runtime.results <- serviceExit{name: "Web", code: runWebServeWithDB(webArgs, serviceContext, runtime.ready, adminControl, sharedDB)}
 	}()
 	go func() {
-		runtime.results <- serviceExit{name: "插件", code: runPluginServeWithReady(pluginArgs, serviceContext, runtime.ready)}
+		runtime.results <- serviceExit{name: "插件", code: runPluginServeWithDB(pluginArgs, serviceContext, runtime.ready, sharedDB)}
 	}()
-	return runtime
+	return runtime, nil
 }
 
 func waitManagedRuntimeReady(runtime *managedRuntime, processContext context.Context) (int, error) {

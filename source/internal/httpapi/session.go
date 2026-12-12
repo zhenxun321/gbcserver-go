@@ -67,3 +67,22 @@ func (s *sessionStore) DeleteUser(username string) {
 		}
 	}
 }
+
+func (s *sessionStore) Prune(now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for id, session := range s.sessions {
+		if !session.expires.After(now) {
+			delete(s.sessions, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (s *sessionStore) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions)
+}

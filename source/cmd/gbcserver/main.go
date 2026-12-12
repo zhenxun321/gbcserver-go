@@ -26,6 +26,7 @@ import (
 	"gbcserver/source/internal/legacyimport"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
+	"gbcserver/source/web"
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 )
@@ -375,6 +376,10 @@ func runWebServeWithReady(args []string, ctx context.Context, ready chan<- strin
 }
 
 func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error) int {
+	return runWebServeWithDB(args, ctx, ready, adminControl, nil)
+}
+
+func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error, sharedDB *sql.DB) int {
 	flags := newCommandFlags("web-serve", "[--data-dir <目录>] [--db <规范化SQLite>] [选项]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "默认存储根目录；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
@@ -442,12 +447,16 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 	if strings.TrimSpace(*tlsCertFile) == "" {
 		*tlsCertFile = filepath.Join(*dataDir, "server.pem")
 	}
-	db, err := openNormalizedDB(*dbPath)
-	if err != nil {
-		cliFprintln(os.Stderr, err)
-		return 1
+	db := sharedDB
+	if db == nil {
+		var err error
+		db, err = openNormalizedDB(*dbPath)
+		if err != nil {
+			cliFprintln(os.Stderr, err)
+			return 1
+		}
+		defer db.Close()
 	}
-	defer db.Close()
 	configStore := store.ConfigStore{DB: db}
 	loadConfigValue := func(key, fallback string) string {
 		value, ok, loadErr := configStore.Get(ctx, key)
@@ -727,6 +736,7 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 		return 1
 	}
 	handler.StartStatusMonitor(ctx)
+	handler.StartBackgroundCleanup(ctx)
 	var certificate *tls.Certificate
 	loadedCertificate, err := tls.LoadX509KeyPair(*tlsCertFile, *tlsKeyFile)
 	if err != nil {
@@ -742,11 +752,7 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 }
 
 func embeddedStaticFS() fs.FS {
-	static, err := fs.Sub(embeddedWebFiles, "web")
-	if err != nil {
-		return nil
-	}
-	return static
+	return web.EmbeddedFiles
 }
 
 func parseStatusServers(value string) ([]httpapi.StatusServerConfig, error) {
@@ -1169,18 +1175,14 @@ func runInitDB(args []string) int {
 		cliFprintln(os.Stderr, "关闭新数据库文件失败:", err)
 		return 1
 	}
-	db, err := sql.Open("sqlite", abs)
+	db, err := store.OpenReadWrite(abs)
 	if err != nil {
 		cliFprintln(os.Stderr, "创建 SQLite 失败:", err)
 		return 1
 	}
-	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err = db.ExecContext(ctx, "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
-	if err == nil {
-		err = store.Migrate(ctx, db)
-	}
+	err = store.Migrate(ctx, db)
 	if err == nil {
 		err = db.Close()
 	} else {
@@ -1214,12 +1216,11 @@ func runUpgradeDB(args []string) int {
 		cliFprintln(os.Stderr, "已有数据库文件不存在或路径无效")
 		return 1
 	}
-	db, err := sql.Open("sqlite", abs)
+	db, err := store.OpenReadWrite(abs)
 	if err != nil {
 		cliFprintln(os.Stderr, "打开 SQLite 失败:", err)
 		return 1
 	}
-	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var migrationTable int
@@ -1246,9 +1247,7 @@ func runUpgradeDB(args []string) int {
 		cliFprintln(os.Stderr, "数据库 schema 版本不支持升级:", currentVersion)
 		return 1
 	}
-	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"); err == nil {
-		err = store.Migrate(ctx, db)
-	}
+	err = store.Migrate(ctx, db)
 	if closeErr := db.Close(); err == nil {
 		err = closeErr
 	}
@@ -1335,6 +1334,10 @@ func runPluginServeWithContext(args []string, ctx context.Context) int {
 }
 
 func runPluginServeWithReady(args []string, ctx context.Context, ready chan<- string) int {
+	return runPluginServeWithDB(args, ctx, ready, nil)
+}
+
+func runPluginServeWithDB(args []string, ctx context.Context, ready chan<- string, sharedDB *sql.DB) int {
 	flags := newCommandFlags("plugin-serve", "[--data-dir <data目录>] [--db <SQLite>] [--whitelist-listen <IP:端口>] [--coupon-listen <IP:端口>]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "data 文件夹本身；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
@@ -1353,12 +1356,16 @@ func runPluginServeWithReady(args []string, ctx context.Context, ready chan<- st
 		cliFprintln(os.Stderr, "监听地址不能为空；--db 未提供时默认使用 <data-dir>/gbcserver.db")
 		return 2
 	}
-	db, err := openNormalizedDB(*dbPath)
-	if err != nil {
-		cliFprintln(os.Stderr, err)
-		return 1
+	db := sharedDB
+	if db == nil {
+		var err error
+		db, err = openNormalizedDB(*dbPath)
+		if err != nil {
+			cliFprintln(os.Stderr, err)
+			return 1
+		}
+		defer db.Close()
 	}
-	defer db.Close()
 	pluginConfigStore := store.ConfigStore{DB: db}
 	expectedServerID := "default"
 	if configured, ok, readErr := pluginConfigStore.Get(ctx, "serverID"); readErr != nil {
@@ -1396,12 +1403,11 @@ func runPluginServeWithReady(args []string, ctx context.Context, ready chan<- st
 	if configured, ok, readErr := pluginConfigStore.Get(ctx, "couponListen"); readErr == nil && ok && !couponExplicit && strings.TrimSpace(configured) != "" {
 		*couponAddress = configured
 	}
-	err = plugin.ServeWithReady(ctx, db, plugin.ListenerConfig{
+	if err := plugin.ServeWithReady(ctx, db, plugin.ListenerConfig{
 		WhitelistAddress: strings.TrimSpace(*whitelistAddress),
 		CouponAddress:    strings.TrimSpace(*couponAddress),
 		ExpectedServerID: expectedServerID, SignTimezoneOffsetHours: signTimezoneOffset, SignTimezoneExplicit: signTimezoneExplicit,
-	}, ready)
-	if err != nil {
+	}, ready); err != nil {
 		cliFprintln(os.Stderr, "plugin-serve 退出:", err)
 		return 1
 	}
@@ -1522,18 +1528,9 @@ func openNormalizedDB(path string) (*sql.DB, error) {
 	if info.IsDir() {
 		return nil, fmt.Errorf("规范化 SQLite 路径指向目录: %s", path)
 	}
-	db, err := sql.Open("sqlite", abs)
+	db, err := store.OpenReadWrite(abs)
 	if err != nil {
 		return nil, fmt.Errorf("打开规范化 SQLite 失败: %w", err)
-	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("初始化 SQLite 连接失败: %w", err)
-	}
-	if err := db.Ping(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("连接规范化 SQLite 失败: %w", err)
 	}
 	var schemaVersion string
 	if err := db.QueryRow("SELECT version FROM schema_migrations ORDER BY applied_at DESC, rowid DESC LIMIT 1").Scan(&schemaVersion); err != nil || schemaVersion != store.SchemaVersion {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -78,16 +77,13 @@ func initializeDatabaseIfMissing(path string) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("关闭新数据库文件失败: %w", err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := store.OpenReadWrite(path)
 	if err != nil {
 		return fmt.Errorf("打开新 SQLite 失败: %w", err)
 	}
-	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;"); err == nil {
-		err = store.Migrate(ctx, db)
-	}
+	err = store.Migrate(ctx, db)
 	if closeErr := db.Close(); err == nil {
 		err = closeErr
 	}

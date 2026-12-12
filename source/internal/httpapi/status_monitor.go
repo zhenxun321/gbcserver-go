@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gbcserver/source/internal/store"
 )
 
 const (
@@ -143,6 +145,9 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 	}
 	if _, err := s.DB.ExecContext(ctx, "DELETE FROM status_samples WHERE checked_at < ?", checkedAt.Add(-statusHistoryWindow).UnixMilli()); err != nil {
 		return err
+	}
+	if err := store.CheckpointWAL(ctx, s.DB, "PASSIVE"); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("SQLite WAL passive checkpoint 失败: %v", err)
 	}
 	event, outageStartedAt, err := s.evaluateStatusAlert(ctx, allOffline, checkedAt)
 	if err != nil {

@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -194,29 +193,7 @@ func loadAndValidate(ctx context.Context, sourcePath string) (sourceData, Report
 }
 
 func openReadOnly(path string) (*sql.DB, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	uriPath := filepath.ToSlash(absolute)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	uriURL := url.URL{Scheme: "file", Path: uriPath}
-	query := uriURL.Query()
-	query.Set("mode", "ro")
-	uriURL.RawQuery = query.Encode()
-	uri := uriURL.String()
-	db, err := sql.Open("sqlite", uri)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
+	return store.OpenReadOnly(path)
 }
 
 func decode[T any](values map[string]json.RawMessage, key string, target *T, report *Report) {
@@ -472,13 +449,8 @@ func importNewDatabase(ctx context.Context, targetPath string, data sourceData, 
 	}
 	defer os.RemoveAll(tempDir)
 	tempPath := filepath.Join(tempDir, "target.sqlite")
-	db, err := sql.Open("sqlite", tempPath)
+	db, err := store.OpenReadWrite(tempPath)
 	if err != nil {
-		return err
-	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;"); err != nil {
-		db.Close()
 		return err
 	}
 	if err := store.Migrate(ctx, db); err != nil {
@@ -500,7 +472,7 @@ func importNewDatabase(ctx context.Context, targetPath string, data sourceData, 
 		db.Close()
 		return err
 	}
-	if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	if err := store.CheckpointWAL(ctx, db, "TRUNCATE"); err != nil {
 		db.Close()
 		return err
 	}

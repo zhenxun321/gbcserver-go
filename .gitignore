@@ -39,7 +39,6 @@ source/.smoke/
 
 # 仅在本机运行时使用的商品图片
 source/web/items/
-source/cmd/gbcserver/web/items/
 
 # 中文分类目录中的本地运行数据
 source/**/config.json

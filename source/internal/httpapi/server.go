@@ -71,6 +71,12 @@ type Config struct {
 	AdminSessionTTL             time.Duration
 	AdminPath                   string
 	AdminControl                func(string) error
+	AccessLogFunc               func(AccessLogEntry)
+	CleanupInterval             time.Duration
+	RateLimitDisabled           bool
+	AuthRateLimitBurst          int
+	MailRateLimitBurst          int
+	RateLimitWindow             time.Duration
 }
 
 const (
@@ -148,6 +154,8 @@ type Server struct {
 	avatarDir            string
 	staticFS             fs.FS
 	mux                  *http.ServeMux
+	handler              http.Handler
+	rateLimiter          *ipRateLimiter
 	sessions             *sessionStore
 	adminSessions        *sessionStore
 	plugins              *plugin.SQLiteService
@@ -162,6 +170,8 @@ type Server struct {
 	statusMu             sync.Mutex
 	statusCache          map[string]statusCacheEntry
 	statusMonitorStarted bool
+	cleanupMu            sync.Mutex
+	cleanupStarted       bool
 }
 
 type verificationRecord struct {
@@ -266,16 +276,37 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	}
 	plugins := plugin.NewSQLiteService(db)
 	plugins.LoginTimezoneOffsetHours = config.SignTimezoneOffset
-	server := &Server{DB: db, Config: config, staticDir: staticDir, avatarDir: avatarDir, staticFS: config.StaticFS, mux: http.NewServeMux(), sessions: newSessionStore(), adminSessions: newSessionStore(), plugins: plugins, adminFailures: make(map[string]adminFailure), adminTOTPEnrollments: make(map[string]adminTOTPEnrollment), verifications: make(map[string]verificationRecord), statusCache: make(map[string]statusCacheEntry), configStore: store.ConfigStore{DB: db}}
+	server := &Server{
+		DB:                   db,
+		Config:               config,
+		staticDir:            staticDir,
+		avatarDir:            avatarDir,
+		staticFS:             config.StaticFS,
+		mux:                  http.NewServeMux(),
+		rateLimiter:          newIPRateLimiter(config.RateLimitDisabled, config.AuthRateLimitBurst, config.MailRateLimitBurst, config.RateLimitWindow),
+		sessions:             newSessionStore(),
+		adminSessions:        newSessionStore(),
+		plugins:              plugins,
+		adminFailures:        make(map[string]adminFailure),
+		adminTOTPEnrollments: make(map[string]adminTOTPEnrollment),
+		verifications:        make(map[string]verificationRecord),
+		statusCache:          make(map[string]statusCacheEntry),
+		configStore:          store.ConfigStore{DB: db},
+	}
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
 	server.routes()
+	server.handler = server.buildHandler(server.mux)
 	return server, nil
 }
 
 // ServeHTTP 使 Server 可直接交给 net/http。
 func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if s.handler != nil {
+		s.handler.ServeHTTP(writer, request)
+		return
+	}
 	s.mux.ServeHTTP(writer, request)
 }
 
@@ -571,6 +602,9 @@ func (s *Server) handleLegacyAPI(writer http.ResponseWriter, request *http.Reque
 			writePlain(writer, http.StatusOK, "传入参数错误！")
 			return
 		}
+	}
+	if !s.enforceLegacyRateLimit(writer, request, method) {
+		return
 	}
 	switch method {
 	case "login":
