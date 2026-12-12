@@ -3,7 +3,8 @@
   const clearableConfigKeys = new Set([
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
-    'statusServers', 'statusAPIs'
+    'statusServers', 'statusAPIs',
+    'trustedProxies', 'pluginAllowedCIDRs', 'httpListenHost', 'updateCheckAPIBase'
   ]);
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
@@ -29,12 +30,51 @@
   }
 
   async function requestConfig(method, values) {
-    const options = { method, headers: { 'X-Admin-Session': currentSession() } };
-    if (values) {
-      options.headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(values);
-    }
+    const payload = method === 'PUT' || values ? { action: 'update', values: values || {} } : { action: 'get' };
+    const options = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+      body: JSON.stringify(payload)
+    };
     return responseJSON(await fetch('/api/admin/config', options), '管理员会话已失效');
+  }
+
+  async function requestUpdate(action = 'status') {
+    const response = await fetch('/api/admin/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+      body: JSON.stringify({ action })
+    });
+    return responseJSON(response, '更新检测失败');
+  }
+
+  function renderUpdateStatus(update) {
+    const statusEl = document.querySelector('#updateCheckStatus');
+    const linkEl = document.querySelector('#updateReleaseLink');
+    if (!statusEl || !update) return;
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.5';
+    if (linkEl) {
+      if (update.releaseUrl) {
+        linkEl.href = update.releaseUrl;
+        linkEl.hidden = false;
+      } else {
+        linkEl.hidden = true;
+      }
+    }
+    if (update.error) {
+      statusEl.textContent = `当前版本：${current}（检测失败：${update.error}）`;
+      return;
+    }
+    if (update.hasUpdate && update.latestTag) {
+      statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current}，仅提示不自动升级）`;
+      return;
+    }
+    if (update.checkedAt) {
+      const latestText = update.latestTag ? `，最新 ${update.latestTag}` : '';
+      statusEl.textContent = `当前版本：${current}（已是最新${latestText}）`;
+      return;
+    }
+    statusEl.textContent = `当前版本：${current}（${update.enabled === false ? '已停用自动检测' : '等待检测'}）`;
   }
 
   async function requestServiceControl(action) {
@@ -118,7 +158,7 @@
   }
 
   async function refreshTOTPState() {
-    const result = await responseJSON(await fetch('/api/admin/status', { cache: 'no-store' }), '无法读取双重验证状态');
+    const result = await responseJSON(await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' }), '无法读取双重验证状态');
     setTOTPState(Boolean(result.totpEnabled));
     return Boolean(result.totpEnabled);
   }
@@ -646,8 +686,9 @@
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
       }
-      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
+      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
         input.value = '';
+        if (key === 'portWebhookSecret') input.type = 'password';
         return;
       }
       if (values[key] !== undefined) input.value = String(values[key]);
@@ -660,9 +701,11 @@
     const password = form?.querySelector('[data-key="adminPassword"]');
     const totp = form?.querySelector('[data-key="adminTOTPSecret"]');
     const mail = form?.querySelector('[data-key="mailPassword"]');
+    const portWebhookSecret = form?.querySelector('[data-key="portWebhookSecret"]');
     if (password) password.placeholder = translate(values.adminPasswordConfigured ? '留空表示不修改' : '请设置管理员密码');
     if (totp) totp.placeholder = translate(values.adminTOTPConfigured ? '留空表示不修改' : '请填写 TOTP 密钥');
     if (mail) mail.placeholder = translate(values.mailPasswordConfigured ? '留空表示不修改' : 'SMTP 密码');
+    if (portWebhookSecret) portWebhookSecret.placeholder = translate(values.portWebhookSecretConfigured ? '已配置，留空表示不修改' : '请设置或点击随机生成密钥');
     const webhook = form?.querySelector('[data-key="statusAlertWebhookURL"]');
     if (webhook) webhook.placeholder = translate(values.statusAlertWebhookConfigured ? '已配置，留空表示不修改' : 'https://example.com/webhook');
     const webhookHeaders = form?.querySelector('[data-key="statusAlertWebhookHeaders"]');
@@ -697,6 +740,10 @@
     const result = await requestConfig('GET');
     fillConfig(result.config || {});
     await refreshTOTPState();
+    try {
+      const updateResult = await requestUpdate('status');
+      renderUpdateStatus(updateResult.update);
+    } catch (_) {}
     if (status) status.textContent = '管理员配置已从数据库读取。';
   }
 
@@ -730,6 +777,10 @@
         if (input.value.trim() !== '') values[key] = input.value;
         return;
       }
+      if (key === 'portWebhookSecret') {
+        if (input.value.trim() !== '') values[key] = input.value.trim();
+        return;
+      }
       if (input.type === 'checkbox') {
         values[key] = String(input.checked);
         return;
@@ -757,6 +808,40 @@
 
   document.querySelector('#refreshButton')?.addEventListener('click', () => window.loadAdminConfig());
   document.querySelector('#logoutButton')?.addEventListener('click', () => window.logout?.());
+  document.querySelector('#checkUpdateNowButton')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const statusEl = document.querySelector('#updateCheckStatus');
+    if (statusEl) statusEl.textContent = '正在向 GitHub 检测最新版本...';
+    try {
+      const result = await requestUpdate('check');
+      renderUpdateStatus(result.update);
+    } catch (error) {
+      if (statusEl) statusEl.textContent = `检测失败：${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.querySelector('#generatePortWebhookSecretButton')?.addEventListener('click', async () => {
+    const input = form?.querySelector('[data-key="portWebhookSecret"]');
+    if (!input) return;
+    let secret = '';
+    if (window.crypto?.getRandomValues) {
+      const bytes = new Uint8Array(24);
+      window.crypto.getRandomValues(bytes);
+      secret = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      secret = `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(0, 48);
+    }
+    input.type = 'text';
+    input.value = secret;
+    try {
+      await navigator.clipboard?.writeText(secret);
+      setMessage('已生成并复制随机 Webhook 密钥，请点击保存配置使其生效。');
+    } catch (_) {
+      setMessage('已生成随机 Webhook 密钥，请及时复制并点击保存配置使其生效。');
+    }
+  });
   document.querySelector('#admin-totp-begin')?.addEventListener('click', async event => {
     const button = event.currentTarget;
     if (!document.querySelector('#admin-totp-enrollment')?.hidden) {
@@ -1170,7 +1255,7 @@
     if (loginCard) loginCard.style.display = 'none';
     if (setupPanel) setupPanel.style.display = 'none';
     try {
-      const result = await responseJSON(await fetch('/api/admin/status', { cache: 'no-store' }), '无法读取管理员状态');
+      const result = await responseJSON(await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' }), '无法读取管理员状态');
       if (result.initialized) {
         if (loginCard) loginCard.style.display = '';
         if (status) status.textContent = '管理员已初始化，请登录。';

@@ -5,7 +5,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -15,7 +17,7 @@ type linuxInstanceLock struct {
 	file *os.File
 }
 
-func acquireInstanceLock() (instanceLock, error) {
+func acquireInstanceLock(dataDir string) (instanceLock, error) {
 	if inherited := os.Getenv(instanceLockEnvironment); inherited != "" {
 		fd, err := strconv.Atoi(inherited)
 		if err != nil || fd < 3 {
@@ -29,15 +31,26 @@ func acquireInstanceLock() (instanceLock, error) {
 		return &linuxInstanceLock{file: file}, nil
 	}
 
-	return acquireLinuxInstanceLockAt("/tmp/gbcserver.instance.lock")
+	resolvedDir := strings.TrimSpace(dataDir)
+	if resolvedDir == "" {
+		resolvedDir = defaultDataDir()
+	}
+	absDir, err := filepath.Abs(resolvedDir)
+	if err != nil {
+		return nil, fmt.Errorf("解析单实例锁目录失败: %w", err)
+	}
+	if err := os.MkdirAll(absDir, 0o750); err != nil {
+		return nil, fmt.Errorf("创建单实例锁目录失败: %w", err)
+	}
+	return acquireLinuxInstanceLockAt(filepath.Join(absDir, "gbcserver.instance.lock"))
 }
 
 func acquireLinuxInstanceLockAt(path string) (instanceLock, error) {
-	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0o666)
+	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("打开系统单实例锁失败: %w", err)
 	}
-	if err := syscall.Fchmod(fd, 0o666); err != nil {
+	if err := syscall.Fchmod(fd, 0o600); err != nil {
 		_ = syscall.Close(fd)
 		return nil, fmt.Errorf("设置系统单实例锁权限失败: %w", err)
 	}

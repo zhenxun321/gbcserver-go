@@ -446,8 +446,10 @@
       <form id="configForm" class="admin-config-form">
         <fieldset class="admin-config-group">
           <legend>Web 与管理员</legend>
-          <div class="admin-field"><label for="httpPort">HTTP 端口</label><input id="httpPort" data-key="httpPort" type="number" min="1" max="65535"></div>
+          <div class="admin-field"><label for="httpPort">HTTP 端口（0 关闭明文）</label><input id="httpPort" data-key="httpPort" type="number" min="0" max="65535"></div>
           <div class="admin-field"><label for="httpsPort">HTTPS 端口</label><input id="httpsPort" data-key="httpsPort" type="number" min="1" max="65535"></div>
+          <div class="admin-field"><label for="httpListenHost">Web 监听地址</label><input id="httpListenHost" data-key="httpListenHost" type="text" placeholder="0.0.0.0（反代可填 127.0.0.1）"></div>
+          <div class="admin-field"><label for="httpRedirectHTTPS">HTTP 强制跳转 HTTPS</label><select id="httpRedirectHTTPS" data-key="httpRedirectHTTPS"><option value="false">停用</option><option value="true">开启（308 跳转）</option></select></div>
           <div class="admin-field"><label for="adminPath">管理员安全入口</label><input id="adminPath" data-key="adminPath" type="text" placeholder="/admin"></div>
           <div class="admin-field"><label for="adminUsername">管理员账户</label><input id="adminUsername" data-key="adminUsername" type="text" autocomplete="username"></div>
           <div class="admin-field"><label for="adminPassword">新管理员密码</label><input id="adminPassword" data-key="adminPassword" type="password" minlength="8" autocomplete="new-password" placeholder="留空表示不修改"></div>
@@ -517,8 +519,22 @@
                   <label for="webhookPath">线路端口更新路径</label>
                   <input id="webhookPath" data-key="webhookPath" type="text" placeholder="/webhook/update-port">
                 </div>
+                <div class="admin-field">
+                  <label for="portWebhookAuthEnabled">Webhook 密钥鉴权</label>
+                  <select id="portWebhookAuthEnabled" data-key="portWebhookAuthEnabled">
+                    <option value="false">停用（兼容模式）</option>
+                    <option value="true">开启（推荐）</option>
+                  </select>
+                </div>
+                <div class="admin-field wide">
+                  <label for="portWebhookSecret">Webhook 共享密钥（请求头 X-Webhook-Secret 或 Authorization: Bearer）</label>
+                  <div class="mail-test-row">
+                    <input id="portWebhookSecret" data-key="portWebhookSecret" type="password" autocomplete="new-password" placeholder="留空表示不修改">
+                    <button id="generatePortWebhookSecretButton" class="admin-button secondary" type="button">随机生成密钥</button>
+                  </div>
+                </div>
               </div>
-              <p class="admin-muted feature-toggle-hint">修改路径后需重新加载服务生效；健康检查位于 <code>&lt;路径&gt;/health</code>，建议在反向代理或防火墙限制访问来源。</p>
+              <p class="admin-muted feature-toggle-hint">修改路径后需重新加载服务生效；健康检查位于 <code>&lt;路径&gt;/health</code>，建议开启密钥鉴权或在反向代理/防火墙限制访问来源。</p>
             </div>
           </div>
         </fieldset>
@@ -773,6 +789,32 @@
           <legend>内网插件接口</legend>
           <div class="admin-field"><label for="whitelistListen">白名单监听地址</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
           <div class="admin-field"><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
+          <div class="admin-field wide"><label for="pluginAllowedCIDRs">插件源 IP 白名单（CIDR）</label><input id="pluginAllowedCIDRs" data-key="pluginAllowedCIDRs" type="text" placeholder="留空允许全部私网；多个用逗号分隔，例如 127.0.0.1,10.20.0.0/24"></div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>安全策略与网络边界</legend>
+          <div class="admin-field"><label for="allowLegacyGetApi">兼容旧版 GET/PUT/DELETE 接口</label><select id="allowLegacyGetApi" data-key="allowLegacyGetApi"><option value="false">禁止（全面 POST，推荐）</option><option value="true">允许（兼容旧客户端）</option></select></div>
+          <div class="admin-field"><label for="allowLegacyQuerySession">兼容 URL Session 参数</label><select id="allowLegacyQuerySession" data-key="allowLegacyQuerySession"><option value="true">允许（兼容旧客户端）</option><option value="false">禁止（仅请求头，推荐）</option></select></div>
+          <div class="admin-field"><label for="webLoginThrottleEnabled">玩家登录防爆破锁定</label><select id="webLoginThrottleEnabled" data-key="webLoginThrottleEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+          <div class="admin-field"><label for="hideLoginUserEnumeration">隐藏登录账号枚举提示</label><select id="hideLoginUserEnumeration" data-key="hideLoginUserEnumeration"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+          <div class="admin-field"><label for="strictLocalAdminSetup">严格本机初始化管理员</label><select id="strictLocalAdminSetup" data-key="strictLocalAdminSetup"><option value="true">开启（拒绝转发头，推荐）</option><option value="false">停用（允许本机反代）</option></select></div>
+          <div class="admin-field wide"><label for="trustedProxies">可信反向代理 IP/CIDR</label><input id="trustedProxies" data-key="trustedProxies" type="text" placeholder="留空不信任代理转发头；多个用逗号分隔，例如 127.0.0.1,10.0.0.0/8"></div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>版本与更新检测</legend>
+          <div class="admin-field wide">
+            <label>GitHub 新版本检测（仅检测，不自动升级）</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.5（尚未检测）</span>
+              <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
+              <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
+            </div>
+          </div>
+          <div class="admin-field"><label for="updateCheckEnabled">自动检测 GitHub 更新</label><select id="updateCheckEnabled" data-key="updateCheckEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+          <div class="admin-field"><label for="updateCheckIntervalHours">自动检测间隔（小时）</label><input id="updateCheckIntervalHours" data-key="updateCheckIntervalHours" type="number" min="1" max="168" placeholder="12"></div>
+          <div class="admin-field wide"><label for="updateCheckAPIBase">GitHub API 代理/镜像地址（可选）</label><input id="updateCheckAPIBase" data-key="updateCheckAPIBase" type="text" placeholder="留空默认 https://api.github.com；可填自建代理前缀"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">

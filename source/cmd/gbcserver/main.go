@@ -129,6 +129,7 @@ func runUnifiedStart(args []string) int {
 		cliFprintln(os.Stderr, "--tray 仅适用于 Windows")
 		return 2
 	}
+	lockTargetDir := *dataDir
 	if *autostart || *noAutostart {
 		if err := configureAutostartPlatform(*dataDir, *autostart); err != nil {
 			cliFprintln(os.Stderr, err)
@@ -141,7 +142,7 @@ func runUnifiedStart(args []string) int {
 		}
 	}
 
-	lock, err := acquireInstanceLock()
+	lock, err := acquireInstanceLock(lockTargetDir)
 	if errors.Is(err, errInstanceAlreadyRunning) {
 		cliFprintln(os.Stdout, "GBC Server 已在运行；本次 start 未执行。")
 		return 0
@@ -325,12 +326,13 @@ func writeDatabaseConfigValue(dataDir, key, value string) error {
 
 // runLockedService 让单独诊断 listener 也遵守整机单实例约束。
 func runLockedService(args []string, run func() int) int {
+	lockTargetDir := extractDataDirFlag(args)
 	for _, argument := range args {
 		if argument == "--help" || argument == "-h" || argument == "-help" {
 			return run()
 		}
 	}
-	lock, err := acquireInstanceLock()
+	lock, err := acquireInstanceLock(lockTargetDir)
 	if errors.Is(err, errInstanceAlreadyRunning) {
 		cliFprintln(os.Stdout, "GBC Server 已在运行；本次命令未执行。")
 		return 0
@@ -416,6 +418,8 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 	mailEnabled := false
 	mailEnabledExplicit := false
 	portWebhookEnabled := false
+	httpListenHost := "0.0.0.0"
+	httpRedirectHTTPS := false
 	statusAlertWebhookMethod := "POST"
 	statusAlertWebhookHeaders := ""
 	statusAlertWebhookOutageBody := ""
@@ -553,25 +557,47 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 		{"statusAPIs", statusAPIs}, {"statusAlertEmail", &statusAlertEmail}, {"statusAlertWebhookURL", &statusAlertWebhookURL},
 		{"statusAlertWebhookMethod", &statusAlertWebhookMethod}, {"statusAlertWebhookHeaders", &statusAlertWebhookHeaders},
 		{"statusAlertWebhookOutageBody", &statusAlertWebhookOutageBody}, {"statusAlertWebhookRecoveryBody", &statusAlertWebhookRecoveryBody},
-		{"mojangEndpoint", mojangEndpoint},
+		{"mojangEndpoint", mojangEndpoint}, {"httpListenHost", &httpListenHost},
 	} {
 		applyString(item.key, item.target)
 	}
-	if configured := loadConfigValue("httpPort", ""); configured != "" && !isExplicit("listen") {
+	httpListenHost = strings.TrimSpace(httpListenHost)
+	if httpListenHost == "" {
+		httpListenHost = "0.0.0.0"
+	}
+	if parsedListenIP := net.ParseIP(strings.Trim(httpListenHost, "[]")); parsedListenIP == nil {
+		cliFprintln(os.Stderr, "数据库配置 httpListenHost 必须是有效的 IP 字面值")
+		return 1
+	} else {
+		httpListenHost = parsedListenIP.String()
+	}
+	if err := applyBool("httpRedirectHTTPS", &httpRedirectHTTPS); err != nil {
+		cliFprintln(os.Stderr, err)
+		return 1
+	}
+	if configured := loadConfigValue("httpPort", "80"); !isExplicit("listen") {
 		port, parseErr := strconv.Atoi(configured)
 		if parseErr != nil {
 			cliFprintln(os.Stderr, "数据库配置 httpPort 必须是整数")
 			return 1
 		}
-		*listenAddress = net.JoinHostPort("0.0.0.0", strconv.Itoa(port))
+		if port < 0 || port > 65535 {
+			cliFprintln(os.Stderr, "数据库配置 httpPort 必须是 0-65535 之间的整数")
+			return 1
+		}
+		if port == 0 {
+			*listenAddress = ""
+		} else {
+			*listenAddress = net.JoinHostPort(httpListenHost, strconv.Itoa(port))
+		}
 	}
-	if configured := loadConfigValue("httpsPort", ""); configured != "" && !isExplicit("https-listen") {
+	if configured := loadConfigValue("httpsPort", "443"); !isExplicit("https-listen") {
 		port, parseErr := strconv.Atoi(configured)
 		if parseErr != nil {
 			cliFprintln(os.Stderr, "数据库配置 httpsPort 必须是整数")
 			return 1
 		}
-		*httpsListenAddress = net.JoinHostPort("0.0.0.0", strconv.Itoa(port))
+		*httpsListenAddress = net.JoinHostPort(httpListenHost, strconv.Itoa(port))
 	}
 	if err := applyInt64("bodyLimitBytes", bodyLimit); err != nil {
 		cliFprintln(os.Stderr, err)
@@ -665,7 +691,7 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 		cliFprintln(os.Stderr, "创建头像目录失败:", err)
 		return 1
 	}
-	if err := validateWebListenAddress(*listenAddress); err != nil {
+	if err := validateOptionalWebListenAddress(*listenAddress); err != nil {
 		cliFprintln(os.Stderr, "--listen 无效:", err)
 		return 2
 	}
@@ -714,8 +740,8 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
 		StaticFS:       embeddedStaticFS(),
 		BodyLimitBytes: *bodyLimit, ServerID: *serverID,
-		ShopEnabled:        shopEnabled, ShopEnabledExplicit: true,
-		MailEnabled:        mailEnabled, MailEnabledExplicit: true,
+		ShopEnabled: shopEnabled, ShopEnabledExplicit: true,
+		MailEnabled: mailEnabled, MailEnabledExplicit: true,
 		PortWebhookEnabled: portWebhookEnabled, PortWebhookEnabledExplicit: true,
 		WebhookPath:        *webhookPath,
 		SignTimezoneOffset: *signTimezone, MaxOnlineTime: *maxOnlineTime,
@@ -729,7 +755,7 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 		StatusAlertWebhookMethod: statusAlertWebhookMethod, StatusAlertWebhookHeaders: statusAlertWebhookHeaders,
 		StatusAlertWebhookOutageBody: statusAlertWebhookOutageBody, StatusAlertWebhookRecoveryBody: statusAlertWebhookRecoveryBody,
 		StatusAlertRecoveryEnabled: statusAlertRecoveryEnabled, StatusAlertRecoveryExplicit: true,
-		MojangLookup:  mojangLookup,
+		MojangLookup: mojangLookup,
 	})
 	if err != nil {
 		cliFprintln(os.Stderr, "创建 Web handler 失败:", err)
@@ -737,6 +763,7 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 	}
 	handler.StartStatusMonitor(ctx)
 	handler.StartBackgroundCleanup(ctx)
+	handler.StartUpdateChecker(ctx)
 	var certificate *tls.Certificate
 	loadedCertificate, err := tls.LoadX509KeyPair(*tlsCertFile, *tlsKeyFile)
 	if err != nil {
@@ -744,7 +771,11 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 	} else {
 		certificate = &loadedCertificate
 	}
-	if err := serveWebListenersWithReady(ctx, handler, strings.TrimSpace(*listenAddress), strings.TrimSpace(*httpsListenAddress), certificate, ready); err != nil {
+	if certificate == nil && strings.TrimSpace(*listenAddress) == "" {
+		cliFprintln(os.Stderr, "已关闭明文 HTTP（httpPort=0），但未配置有效 TLS 证书，无法启动 Web 服务")
+		return 1
+	}
+	if err := serveWebListenersWithOptions(ctx, handler, strings.TrimSpace(*listenAddress), strings.TrimSpace(*httpsListenAddress), certificate, httpRedirectHTTPS, ready); err != nil {
 		cliFprintln(os.Stderr, "Web listener 退出:", err)
 		return 1
 	}
@@ -1242,7 +1273,7 @@ func runUpgradeDB(args []string) int {
 		cliFprintln(os.Stderr, "读取 schema 版本失败:", err)
 		return 1
 	}
-	if currentVersion != "0001_normalized" && currentVersion != "0002_plugin_login_attempts_leases" && currentVersion != "0003_app_config" && currentVersion != store.SchemaVersion {
+	if !store.IsKnownSchemaVersion(currentVersion) {
 		db.Close()
 		cliFprintln(os.Stderr, "数据库 schema 版本不支持升级:", currentVersion)
 		return 1
@@ -1403,10 +1434,17 @@ func runPluginServeWithDB(args []string, ctx context.Context, ready chan<- strin
 	if configured, ok, readErr := pluginConfigStore.Get(ctx, "couponListen"); readErr == nil && ok && !couponExplicit && strings.TrimSpace(configured) != "" {
 		*couponAddress = configured
 	}
+	pluginAllowedCIDRs := ""
+	if configured, ok, readErr := pluginConfigStore.Get(ctx, "pluginAllowedCIDRs"); readErr != nil {
+		cliFprintln(os.Stderr, "读取数据库 pluginAllowedCIDRs 配置失败:", readErr)
+		return 1
+	} else if ok {
+		pluginAllowedCIDRs = strings.TrimSpace(configured)
+	}
 	if err := plugin.ServeWithReady(ctx, db, plugin.ListenerConfig{
 		WhitelistAddress: strings.TrimSpace(*whitelistAddress),
 		CouponAddress:    strings.TrimSpace(*couponAddress),
-		ExpectedServerID: expectedServerID, SignTimezoneOffsetHours: signTimezoneOffset, SignTimezoneExplicit: signTimezoneExplicit,
+		ExpectedServerID: expectedServerID, AllowedCIDRs: pluginAllowedCIDRs, SignTimezoneOffsetHours: signTimezoneOffset, SignTimezoneExplicit: signTimezoneExplicit,
 	}, ready); err != nil {
 		cliFprintln(os.Stderr, "plugin-serve 退出:", err)
 		return 1
@@ -1532,13 +1570,19 @@ func openNormalizedDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开规范化 SQLite 失败: %w", err)
 	}
-	var schemaVersion string
-	if err := db.QueryRow("SELECT version FROM schema_migrations ORDER BY applied_at DESC, rowid DESC LIMIT 1").Scan(&schemaVersion); err != nil || schemaVersion != store.SchemaVersion {
+	migrateCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	migrateResult, migrateErr := store.BackupAndAutoMigrate(migrateCtx, abs, db)
+	if migrateErr != nil {
 		db.Close()
-		if err != nil {
-			return nil, fmt.Errorf("数据库缺少规范化 schema_migrations，未初始化 token 表: %w", err)
+		return nil, migrateErr
+	}
+	if migrateResult.Upgraded {
+		if migrateResult.BackupPath != "" {
+			fmt.Fprintf(os.Stderr, "[DB] 检测到旧版数据库 schema (%s)，已备份至 %s 并自动升级到 %s\n", migrateResult.PreviousVersion, migrateResult.BackupPath, migrateResult.CurrentVersion)
+		} else {
+			fmt.Fprintf(os.Stderr, "[DB] 检测到旧版数据库 schema (%s)，已自动升级到 %s\n", migrateResult.PreviousVersion, migrateResult.CurrentVersion)
 		}
-		return nil, fmt.Errorf("数据库 schema 版本不受支持: %s", schemaVersion)
 	}
 	var tokenTableCount int
 	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='plugin_tokens'").Scan(&tokenTableCount); err != nil || tokenTableCount != 1 {

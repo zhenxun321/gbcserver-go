@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ type Handler struct {
 	Whitelist        WhitelistService
 	Coupons          CouponService
 	ExpectedServerID string
+	AllowedPrefixes  []netip.Prefix
 	MaxBodyBytes     int64
 	CouponRateLimit  int
 	rateMu           sync.Mutex
@@ -451,7 +453,23 @@ func (h *Handler) allowedSource(r *http.Request) bool {
 	if ip == nil {
 		return false
 	}
-	return isPrivateAddress(ip)
+	if !isPrivateAddress(ip) {
+		return false
+	}
+	if len(h.AllowedPrefixes) == 0 {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range h.AllowedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPrivateAddress(ip net.IP) bool {

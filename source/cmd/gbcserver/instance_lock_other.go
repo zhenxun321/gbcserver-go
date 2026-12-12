@@ -6,6 +6,6 @@ import "os"
 
 type otherInstanceLock struct{}
 
-func acquireInstanceLock() (instanceLock, error)    { return &otherInstanceLock{}, nil }
-func (*otherInstanceLock) Release()                 {}
-func (*otherInstanceLock) BackgroundFile() *os.File { return nil }
+func acquireInstanceLock(_ string) (instanceLock, error) { return &otherInstanceLock{}, nil }
+func (*otherInstanceLock) Release()                      {}
+func (*otherInstanceLock) BackgroundFile() *os.File      { return nil }

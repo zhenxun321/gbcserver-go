@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -29,6 +30,19 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	headerSession := strings.TrimSpace(r.Header.Get("X-Web-Session"))
+	var username string
+	var ok bool
+	if headerSession != "" {
+		username, ok = s.sessions.Get(headerSession)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
+			return
+		}
+	} else if !s.allowLegacyQuerySession(r.Context()) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
+		return
+	}
 	var payload struct {
 		Username string `json:"username"`
 		Avatar   string `json:"avatar"`
@@ -42,8 +56,17 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "参数错误"})
 		return
 	}
-	username, ok := s.sessions.Get(firstNonempty(r.Header.Get("X-Web-Session"), payload.Session))
+	if !ok {
+		username, ok = s.sessions.Get(strings.TrimSpace(payload.Session))
+	}
 	if !ok || !strings.EqualFold(username, payload.Username) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
+		return
+	}
+	if _, active, err := s.ensureActiveWebUser(r.Context(), username); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
+		return
+	} else if !active {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
@@ -93,9 +116,14 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// 先校验管理员会话，避免未认证请求消耗 multipart / base64 解析内存与 CPU。
+	headerSession := strings.TrimSpace(r.Header.Get("X-Admin-Session"))
+	if _, ok := s.adminSessions.Get(headerSession); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效或已过期"})
+		return
+	}
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	var data []byte
-	var session string
 	if contentType == "multipart/form-data" {
 		// multipart 是新的首选上传方式；限制整包大小，避免先把超大请求读入内存。
 		r.Body = http.MaxBytesReader(w, r.Body, s.Config.BodyLimitBytes)
@@ -103,7 +131,6 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "商品图片数据不合法或过大"})
 			return
 		}
-		session = firstNonempty(r.Header.Get("X-Admin-Session"), r.FormValue("session"))
 		file, _, err := r.FormFile("file")
 		if err != nil {
 			file, _, err = r.FormFile("image")
@@ -125,7 +152,6 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "商品图片数据不合法"})
 			return
 		}
-		session = firstNonempty(r.Header.Get("X-Admin-Session"), paramString(params["session"]))
 		var payload struct {
 			Image string `json:"image"`
 			Name  string `json:"name"`
@@ -142,10 +168,6 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
 			return
 		}
-	}
-	if _, ok := s.adminSessions.Get(session); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效或已过期"})
-		return
 	}
 	ext := uploadedImageExtension(data)
 	if ext == "" {
@@ -209,8 +231,7 @@ func uploadedImageExtension(data []byte) string {
 }
 
 func (s *Server) handleWebhookHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
+	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
 	if !s.isPortWebhookEnabled(r.Context()) {
@@ -219,6 +240,17 @@ func (s *Server) handleWebhookHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "status": "ok", "time": time.Now().UTC().Format(time.RFC3339)})
 }
+func extractWebhookSecret(r *http.Request) string {
+	if secret := strings.TrimSpace(r.Header.Get("X-Webhook-Secret")); secret != "" {
+		return secret
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
@@ -227,6 +259,14 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if !s.isPortWebhookEnabled(r.Context()) {
 		writePlain(w, http.StatusNotFound, "Port update webhook is disabled")
 		return
+	}
+	if s.portWebhookAuthEnabled(r.Context()) {
+		expected := s.portWebhookSecret(r.Context())
+		provided := extractWebhookSecret(r)
+		if expected == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			writePlain(w, http.StatusUnauthorized, "Unauthorized")
+			return
+		}
 	}
 	params, err := ParseLegacyParams(r, s.Config.BodyLimitBytes)
 	if err != nil {
@@ -240,18 +280,22 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	matched := false
+	sameHostTargets := 0
 	for _, server := range s.Config.StatusServers {
+		recordType, typeErr := NormalizeStatusRecordType(server.RecordType)
+		if typeErr == nil && recordType != StatusRecordTypeSRV && server.Host == host {
+			sameHostTargets++
+		}
 		if server.Name == name {
 			matched = true
 			if server.Host != host {
 				writePlain(w, 403, "Host mismatch")
 				return
 			}
-			if recordType, err := NormalizeStatusRecordType(server.RecordType); err == nil && recordType == StatusRecordTypeSRV {
+			if typeErr == nil && recordType == StatusRecordTypeSRV {
 				writePlain(w, 400, "SRV server uses DNS SRV resolution and does not accept port webhook updates")
 				return
 			}
-			break
 		}
 	}
 	if !matched {
@@ -263,7 +307,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		_, err = tx.ExecContext(r.Context(), "INSERT INTO ports(key,port,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET port=excluded.port,updated_at=excluded.updated_at", name, port, now)
 	}
-	if err == nil {
+	if err == nil && sameHostTargets == 1 {
 		_, err = tx.ExecContext(r.Context(), "INSERT INTO ports(key,port,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET port=excluded.port,updated_at=excluded.updated_at", host, port, now)
 	}
 	if err == nil {
@@ -279,8 +323,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
+	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
 	targets, err := s.statusTargets(r.Context())
@@ -306,7 +349,7 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if data == nil {
 			probeStarted := time.Now()
-			data = s.probeStatusTarget(r.Context(), target)
+			data = s.probeStatusTargetSingleflight(r.Context(), target)
 			if _, ok := data["latencyMs"]; !ok {
 				data["latencyMs"] = time.Since(probeStarted).Milliseconds()
 			}
@@ -364,7 +407,58 @@ func (s *Server) cachedStatus(key string) map[string]any {
 func (s *Server) cacheStatus(key string, data map[string]any) {
 	s.statusMu.Lock()
 	defer s.statusMu.Unlock()
-	s.statusCache[key] = statusCacheEntry{Data: data, ExpiresAt: time.Now().Add(s.Config.StatusCacheTTL)}
+	s.statusCache[key] = statusCacheEntry{Data: cloneStatusMap(data), ExpiresAt: time.Now().Add(s.Config.StatusCacheTTL)}
+}
+
+func cloneStatusMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// probeStatusTargetSingleflight 合并对同一目标的并发冷启动探测，避免缓存未命中时产生放大。
+func (s *Server) probeStatusTargetSingleflight(ctx context.Context, target statusTarget) map[string]any {
+	key := target.Key
+	if key == "" {
+		return s.probeStatusTarget(ctx, target)
+	}
+	s.statusFlightMu.Lock()
+	if s.statusFlights == nil {
+		s.statusFlights = make(map[string]*statusFlightCall)
+	}
+	if existing, ok := s.statusFlights[key]; ok {
+		s.statusFlightMu.Unlock()
+		select {
+		case <-existing.done:
+			return cloneStatusMap(existing.data)
+		case <-ctx.Done():
+			return map[string]any{"online": false, "error": "状态探测取消"}
+		}
+	}
+	call := &statusFlightCall{done: make(chan struct{})}
+	s.statusFlights[key] = call
+	s.statusFlightMu.Unlock()
+
+	timeout := s.Config.StatusTimeout + time.Second
+	if timeout <= time.Second {
+		timeout = 6 * time.Second
+	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	data := s.probeStatusTarget(probeCtx, target)
+	cancel()
+
+	call.data = data
+	s.statusFlightMu.Lock()
+	delete(s.statusFlights, key)
+	close(call.done)
+	s.statusFlightMu.Unlock()
+
+	return cloneStatusMap(data)
 }
 
 // probeStatus 先尝试 Minecraft TCP，再按配置顺序尝试第三方状态 API。

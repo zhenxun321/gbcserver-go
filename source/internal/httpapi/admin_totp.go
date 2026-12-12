@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -53,12 +52,8 @@ type adminTOTPEnrollment struct {
 	ExpiresAt     time.Time
 }
 
-func adminRequestFailureKey(request *http.Request) string {
-	key := request.RemoteAddr
-	if host, _, err := net.SplitHostPort(key); err == nil {
-		key = host
-	}
-	return key
+func (s *Server) adminRequestFailureKey(request *http.Request) string {
+	return s.clientIP(request)
 }
 
 func (s *Server) requireAdminTOTPWrite(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -94,7 +89,7 @@ func (s *Server) handleAdminTOTPBegin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	key := adminRequestFailureKey(r)
+	key := s.adminRequestFailureKey(r)
 	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
@@ -187,7 +182,7 @@ func (s *Server) handleAdminTOTPConfirm(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	key := adminRequestFailureKey(r)
+	key := s.adminRequestFailureKey(r)
 	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
@@ -253,7 +248,7 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	key := adminRequestFailureKey(r)
+	key := s.adminRequestFailureKey(r)
 	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,15 +30,15 @@ import (
 // Config 保存公开兼容接口展示的限制值。
 type Config struct {
 	// StaticFS 是内嵌的只读前端资源；磁盘目录优先，缺失文件再回退到此 FS。
-	StaticFS                    fs.FS
-	BodyLimitBytes              int64 `json:"bodyLimitBytes"`
-	MaxAvatarBytes              int64 `json:"maxAvatarBytes"`
-	MaxItemImageBytes           int64 `json:"maxItemImageBytes"`
-	MaxCouponItemAmount         int   `json:"maxCouponItemAmount"`
-	WebSessionTTL               time.Duration
-	SignTimezoneOffset          int
-	SignTimezoneExplicit        bool
-	MaxOnlineTime               time.Duration
+	StaticFS                         fs.FS
+	BodyLimitBytes                   int64 `json:"bodyLimitBytes"`
+	MaxAvatarBytes                   int64 `json:"maxAvatarBytes"`
+	MaxItemImageBytes                int64 `json:"maxItemImageBytes"`
+	MaxCouponItemAmount              int   `json:"maxCouponItemAmount"`
+	WebSessionTTL                    time.Duration
+	SignTimezoneOffset               int
+	SignTimezoneExplicit             bool
+	MaxOnlineTime                    time.Duration
 	ServerID                         string
 	ShopEnabled                      bool
 	ShopEnabledExplicit              bool
@@ -63,20 +64,42 @@ type Config struct {
 	StatusAlertRecoveryEnabled       bool
 	StatusAlertRecoveryExplicit      bool
 	MojangLookup                     MojangLookup
-	SRVLookup                   SRVLookupFunc
-	MailSender                  MailSender
-	AdminUsername               string
-	AdminPasswordHash           string
-	AdminTOTPSecret             string
-	AdminSessionTTL             time.Duration
-	AdminPath                   string
-	AdminControl                func(string) error
-	AccessLogFunc               func(AccessLogEntry)
-	CleanupInterval             time.Duration
-	RateLimitDisabled           bool
-	AuthRateLimitBurst          int
-	MailRateLimitBurst          int
-	RateLimitWindow             time.Duration
+	SRVLookup                        SRVLookupFunc
+	MailSender                       MailSender
+	AdminUsername                    string
+	AdminPasswordHash                string
+	AdminTOTPSecret                  string
+	AdminSessionTTL                  time.Duration
+	AdminPath                        string
+	AdminControl                     func(string) error
+	AccessLogFunc                    func(AccessLogEntry)
+	CleanupInterval                  time.Duration
+	RateLimitDisabled                bool
+	AuthRateLimitBurst               int
+	MailRateLimitBurst               int
+	RateLimitWindow                  time.Duration
+	AllowLegacyQuerySession          bool
+	AllowLegacyQuerySessionExplicit  bool
+	WebLoginThrottleEnabled          bool
+	WebLoginThrottleEnabledExplicit  bool
+	HideLoginUserEnumeration         bool
+	HideLoginUserEnumerationExplicit bool
+	StrictLocalAdminSetup            bool
+	StrictLocalAdminSetupExplicit    bool
+	PortWebhookAuthEnabled           bool
+	PortWebhookAuthEnabledExplicit   bool
+	PortWebhookSecret                string
+	TrustedProxies                   string
+	AllowLegacyGetAPI                bool
+	AllowLegacyGetAPIExplicit        bool
+	AppVersion                       string
+	UpdateCheckEnabled               bool
+	UpdateCheckEnabledExplicit       bool
+	UpdateCheckInterval              time.Duration
+	UpdateCheckAPIBase               string
+	UpdateCheckRepo                  string
+	UpdateCheckEndpoint              string
+	UpdateHTTPClient                 *http.Client
 }
 
 const (
@@ -162,6 +185,8 @@ type Server struct {
 	adminSetupMu         sync.Mutex
 	failureMu            sync.Mutex
 	adminFailures        map[string]adminFailure
+	webFailureMu         sync.Mutex
+	webLoginFailures     map[string]adminFailure
 	adminTOTPEnrollMu    sync.Mutex
 	adminTOTPEnrollments map[string]adminTOTPEnrollment
 	configStore          store.ConfigStore
@@ -170,12 +195,24 @@ type Server struct {
 	statusMu             sync.Mutex
 	statusCache          map[string]statusCacheEntry
 	statusMonitorStarted bool
+	statusFlightMu       sync.Mutex
+	statusFlights        map[string]*statusFlightCall
 	cleanupMu            sync.Mutex
 	cleanupStarted       bool
+	updateMu             sync.Mutex
+	updateStatus         UpdateCheckStatus
+	updateCheckerStarted bool
+}
+
+type statusFlightCall struct {
+	done chan struct{}
+	data map[string]any
 }
 
 type verificationRecord struct {
 	Code, Name, PasswordHash, UUID string
+	UserID                         int64
+	FailedAttempts                 int
 	ExpiresAt                      time.Time
 	Kind                           string
 }
@@ -288,9 +325,11 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		adminSessions:        newSessionStore(),
 		plugins:              plugins,
 		adminFailures:        make(map[string]adminFailure),
+		webLoginFailures:     make(map[string]adminFailure),
 		adminTOTPEnrollments: make(map[string]adminTOTPEnrollment),
 		verifications:        make(map[string]verificationRecord),
 		statusCache:          make(map[string]statusCacheEntry),
+		statusFlights:        make(map[string]*statusFlightCall),
 		configStore:          store.ConfigStore{DB: db},
 	}
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
@@ -314,6 +353,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/healthz", s.handleHealth)
 	s.mux.HandleFunc("/api/publicConfig", s.handlePublicConfig)
 	s.mux.HandleFunc("/api/webLogin", s.handleWebLogin)
+	s.mux.HandleFunc("/api/webLogout", s.handleWebLogout)
 	s.mux.HandleFunc("/api/adminLogin", s.handleAdminLogin)
 	s.mux.HandleFunc("/api/admin/status", s.handleAdminStatus)
 	s.mux.HandleFunc("/api/admin/setup", s.handleAdminSetup)
@@ -327,6 +367,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/plugin-tokens", s.handleAdminPluginTokens)
 	s.mux.HandleFunc("/api/admin/plugin-tokens/", s.handleAdminPluginToken)
 	s.mux.HandleFunc("/api/admin/control", s.handleAdminControl)
+	s.mux.HandleFunc("/api/admin/update", s.handleAdminUpdate)
 	s.mux.HandleFunc("/api/userInfo", s.handleUserInfo)
 	s.mux.HandleFunc("/api/sign", s.handleSign)
 	s.mux.HandleFunc("/api/signHistory", s.handleSignHistory)
@@ -439,8 +480,8 @@ func (f fallbackFS) Open(name string) (fs.File, error) {
 }
 
 func (s *Server) handleHealth(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", http.MethodGet)
+	if request.Method != http.MethodGet && request.Method != http.MethodPost {
+		writer.Header().Set("Allow", "GET, POST")
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -450,17 +491,16 @@ func (s *Server) handleHealth(writer http.ResponseWriter, request *http.Request)
 		writeJSON(writer, http.StatusServiceUnavailable, map[string]any{"status": "unavailable"})
 		return
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"status": "ok"})
+	writeJSON(writer, http.StatusOK, map[string]any{"status": "ok", "version": s.currentAppVersion()})
 }
 
 func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", http.MethodGet)
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"success":     true,
+		"version":     s.currentAppVersion(),
 		"shopEnabled": s.isShopEnabled(request.Context()),
 		"limits": map[string]any{
 			"maxAvatarBytes":              s.Config.MaxAvatarBytes,
@@ -516,9 +556,7 @@ func (s *Server) isPortWebhookEnabled(ctx context.Context) bool {
 }
 
 func (s *Server) handlePorts(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", http.MethodGet)
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
 	rows, err := s.DB.QueryContext(request.Context(), "SELECT key, port FROM ports ORDER BY key")
@@ -545,7 +583,10 @@ func (s *Server) handlePorts(writer http.ResponseWriter, request *http.Request) 
 }
 
 func (s *Server) handleLegacyAPI(writer http.ResponseWriter, request *http.Request) {
-	params, err := ParseLegacyParams(request, s.Config.BodyLimitBytes)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
+		return
+	}
+	params, err := parseLegacyParams(request, s.Config.BodyLimitBytes, s.allowLegacyQuerySession(request.Context()))
 	if err != nil {
 		writePlain(writer, http.StatusBadRequest, "请求参数不合法")
 		return
@@ -731,12 +772,10 @@ func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request,
 }
 
 func (s *Server) handleSign(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet && request.Method != http.MethodPost {
-		writer.Header().Set("Allow", "GET, POST")
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
-	params, err := ParseLegacyParams(request, s.Config.BodyLimitBytes)
+	params, err := parseLegacyParams(request, s.Config.BodyLimitBytes, s.allowLegacyQuerySession(request.Context()))
 	if err != nil {
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"success": false, "message": "请求参数不合法"})
 		return
@@ -760,8 +799,18 @@ func (s *Server) handleSign(writer http.ResponseWriter, request *http.Request) {
 	}
 	defer tx.Rollback()
 	var userID int64
-	if err := tx.QueryRowContext(request.Context(), "SELECT id FROM users WHERE name_key = ?", strings.ToLower(username)).Scan(&userID); err != nil {
+	var userStatus string
+	if err := tx.QueryRowContext(request.Context(), "SELECT id, status FROM users WHERE name_key = ?", strings.ToLower(username)).Scan(&userID, &userStatus); errors.Is(err, sql.ErrNoRows) {
+		s.sessions.DeleteUser(username)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
+		return
+	} else if err != nil {
+		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
+		return
+	}
+	if userStatus != "active" {
+		s.sessions.DeleteUser(username)
+		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
 	var totalDays, consecutiveDays, points int64
@@ -834,20 +883,27 @@ func (s *Server) handleSign(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) handleSignHistory(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", http.MethodGet)
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
 	username, ok := s.webSessionFromRequest(request)
-	requested := request.URL.Query().Get("username")
+	requested := strings.TrimSpace(request.URL.Query().Get("username"))
+	if request.Method == http.MethodPost && requested == "" && request.Body != nil {
+		if params, err := parseLegacyParams(request, s.Config.BodyLimitBytes, s.allowLegacyQuerySession(request.Context())); err == nil {
+			requested = strings.TrimSpace(paramString(params["username"]))
+		}
+	}
 	if !ok || (requested != "" && !strings.EqualFold(requested, username)) {
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	var userID int64
-	if err := s.DB.QueryRowContext(request.Context(), "SELECT id FROM users WHERE name_key = ?", strings.ToLower(username)).Scan(&userID); err != nil {
+	userID, active, err := s.ensureActiveWebUser(request.Context(), username)
+	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
+		return
+	}
+	if !active {
+		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
 	state, err := s.signState(request.Context(), userID, localSignDate(time.Now(), s.Config.SignTimezoneOffset))
@@ -860,20 +916,26 @@ func (s *Server) handleSignHistory(writer http.ResponseWriter, request *http.Req
 }
 
 func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", http.MethodGet)
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
 	sessionID := request.Header.Get("X-Web-Session")
 	if sessionID == "" {
 		sessionID = request.Header.Get("X-Admin-Session")
 	}
-	if sessionID == "" {
+	if sessionID == "" && s.allowLegacyQuerySession(request.Context()) {
 		sessionID = request.URL.Query().Get("session")
 	}
-	_, webOK := s.sessions.Get(sessionID)
+	webUser, webOK := s.sessions.Get(sessionID)
 	_, adminOK := s.adminSessions.Get(sessionID)
+	if webOK && !adminOK {
+		if _, active, err := s.ensureActiveWebUser(request.Context(), webUser); err != nil {
+			writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
+			return
+		} else if !active {
+			webOK = false
+		}
+	}
 	if !webOK && !adminOK {
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
@@ -914,7 +976,7 @@ func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Req
 
 func (s *Server) webSessionFromRequest(request *http.Request) (string, bool) {
 	sessionID := request.Header.Get("X-Web-Session")
-	if sessionID == "" {
+	if sessionID == "" && s.allowLegacyQuerySession(request.Context()) {
 		sessionID = request.URL.Query().Get("session")
 	}
 	return s.sessions.Get(sessionID)
@@ -1041,6 +1103,28 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"success": false, "message": "用户名和密码不能为空"})
 		return
 	}
+	throttleEnabled := s.webLoginThrottleEnabled(request.Context())
+	hideEnum := s.hideLoginUserEnumeration(request.Context())
+	throttleKey := s.clientIP(request) + ":" + strings.ToLower(strings.TrimSpace(username))
+	if throttleEnabled {
+		if retryAfter := s.webLoginRetryAfter(throttleKey, time.Now()); retryAfter > 0 {
+			seconds := int(math.Ceil(retryAfter.Seconds()))
+			writer.Header().Set("Retry-After", strconv.Itoa(seconds))
+			writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("登录尝试次数过多，请在 %d 秒后再试", seconds)})
+			return
+		}
+	}
+	recordFailure := func(defaultMessage string) {
+		if throttleEnabled {
+			if blocked := s.recordWebLoginFailure(throttleKey, time.Now()); blocked > 0 {
+				seconds := int(math.Ceil(blocked.Seconds()))
+				writer.Header().Set("Retry-After", strconv.Itoa(seconds))
+				writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("登录尝试次数过多，请在 %d 秒后再试", seconds)})
+				return
+			}
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": defaultMessage})
+	}
 	var userID int64
 	var canonicalName, passwordHash, status string
 	var email string
@@ -1049,7 +1133,11 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		FROM users WHERE name_key = ? LIMIT 1`, strings.ToLower(strings.TrimSpace(username))).
 		Scan(&userID, &canonicalName, &passwordHash, &status, &email)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
+		if hideEnum {
+			recordFailure("用户名或密码错误")
+		} else {
+			recordFailure("用户不存在")
+		}
 		return
 	}
 	if err != nil {
@@ -1065,8 +1153,15 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "密码错误"})
+		if hideEnum {
+			recordFailure("用户名或密码错误")
+		} else {
+			recordFailure("密码错误")
+		}
 		return
+	}
+	if throttleEnabled {
+		s.clearWebLoginFailures(throttleKey)
 	}
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -1087,15 +1182,36 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "session": sessionID, "username": canonicalName, "message": "登录成功"})
 }
 
-func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", http.MethodGet)
+func (s *Server) handleWebLogout(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	requestedName := strings.TrimSpace(request.URL.Query().Get("username"))
-	sessionID := request.Header.Get("X-Web-Session")
+	sessionID := strings.TrimSpace(request.Header.Get("X-Web-Session"))
 	if sessionID == "" {
+		if params, err := parseLegacyParams(request, s.Config.BodyLimitBytes, s.allowLegacyQuerySession(request.Context())); err == nil {
+			sessionID = strings.TrimSpace(paramString(params["session"]))
+		}
+	}
+	if sessionID != "" {
+		s.sessions.Delete(sessionID)
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "已退出登录"})
+}
+
+func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Request) {
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
+		return
+	}
+	requestedName := strings.TrimSpace(request.URL.Query().Get("username"))
+	if request.Method == http.MethodPost && requestedName == "" && request.Body != nil {
+		if params, err := parseLegacyParams(request, s.Config.BodyLimitBytes, s.allowLegacyQuerySession(request.Context())); err == nil {
+			requestedName = strings.TrimSpace(paramString(params["username"]))
+		}
+	}
+	sessionID := request.Header.Get("X-Web-Session")
+	if sessionID == "" && s.allowLegacyQuerySession(request.Context()) {
 		sessionID = request.URL.Query().Get("session")
 	}
 	username, ok := s.sessions.Get(sessionID)
@@ -1104,20 +1220,26 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	var userID int64
-	var joinDate string
+	var joinDate, userStatus string
 	var onlineTime int64
 	var lastLogin sql.NullString
 	var avatar sql.NullString
 	err := s.DB.QueryRowContext(request.Context(), `
-		SELECT id,join_date,online_time_ms,last_login,avatar_filename
+		SELECT id,status,join_date,online_time_ms,last_login,avatar_filename
 		FROM users WHERE name_key = ? LIMIT 1`, strings.ToLower(username)).
-		Scan(&userID, &joinDate, &onlineTime, &lastLogin, &avatar)
+		Scan(&userID, &userStatus, &joinDate, &onlineTime, &lastLogin, &avatar)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.sessions.DeleteUser(username)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
+		return
+	}
+	if userStatus != "active" {
+		s.sessions.DeleteUser(username)
+		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
 	var points int64
@@ -1154,13 +1276,11 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 }
 
 func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet && request.Method != http.MethodPost {
-		writer.Header().Set("Allow", "GET, POST")
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
 	adminSession := request.Header.Get("X-Admin-Session")
-	if adminSession == "" {
+	if adminSession == "" && s.allowLegacyQuerySession(request.Context()) {
 		adminSession = request.URL.Query().Get("session")
 	}
 	_, isAdmin := s.adminSessions.Get(adminSession)
@@ -1217,11 +1337,18 @@ func nullStringValue(value sql.NullString) any {
 
 // ParseLegacyParams 按旧 Express 顺序合并 query、body 和 session header。
 func ParseLegacyParams(request *http.Request, bodyLimit int64) (map[string]any, error) {
+	return parseLegacyParams(request, bodyLimit, true)
+}
+
+func parseLegacyParams(request *http.Request, bodyLimit int64, allowQuerySession bool) (map[string]any, error) {
 	if bodyLimit <= 0 {
 		bodyLimit = 25_000_000
 	}
 	params := make(map[string]any)
 	for key, values := range request.URL.Query() {
+		if !allowQuerySession && key == "session" {
+			continue
+		}
 		if len(values) > 0 {
 			params[key] = values[0]
 		}

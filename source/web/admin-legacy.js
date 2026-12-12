@@ -441,8 +441,13 @@
 
                 try {
                     showLoading(true);
-                    const response = await fetch(apiUrl({ method: 'deleteShopItem', itemId }), {
-                        headers: { 'X-Admin-Session': session }
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-Admin-Session': session
+                        },
+                        body: JSON.stringify({ method: 'deleteShopItem', itemId })
                     });
                     const data = await response.json();
 
@@ -655,15 +660,21 @@
                 if (!silent) showLoading(true);
 
                 try {
-                    const itemRequest = fetch(apiUrl({ method: 'getShopItems', t: Date.now() }), {
-                        headers: isAdmin ? { 'X-Admin-Session': getAdminSession() } : undefined,
+                    const itemHeaders = { 'Content-Type': 'application/json' };
+                    if (isAdmin) itemHeaders['X-Admin-Session'] = getAdminSession();
+                    const itemRequest = fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: itemHeaders,
+                        body: JSON.stringify({ method: 'getShopItems' }),
                         cache: 'no-store'
                     });
                     const requests = [itemRequest];
 
                     if (isAdmin) {
-                        requests.push(fetch(apiUrl({ method: 'getCoupons', t: Date.now() }), {
-                            headers: { 'X-Admin-Session': getAdminSession() },
+                        requests.push(fetch(API_BASE_URL, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'X-Admin-Session': getAdminSession() },
+                            body: JSON.stringify({ method: 'getCoupons' }),
                             cache: 'no-store'
                         }));
                     }
@@ -1174,7 +1185,11 @@
                     // 获取管理员会话
                     const session = localStorage.getItem('adminSession');
                     // 添加session参数到请求
-                    const response = await fetch(apiUrl({ method: 'deleteCoupon', code }), { headers: { 'X-Admin-Session': session } });
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Admin-Session': session },
+                        body: JSON.stringify({ method: 'deleteCoupon', code })
+                    });
                     const data = await response.json();
 
                     if (data.success) {
@@ -1245,7 +1260,7 @@
     button.disabled = true;
     showLoading(true);
     try {
-        const statusResponse = await fetch('/api/admin/status', { cache: 'no-store' });
+        const statusResponse = await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' });
         const adminStatus = await statusResponse.json();
         if (!statusResponse.ok || adminStatus.success === false) throw new Error(adminStatus.message || '无法读取管理员状态');
         setAdminTOTPLoginVisibility(Boolean(adminStatus.totpEnabled));
@@ -1466,7 +1481,11 @@
                     showLoading(true);
                     const session = localStorage.getItem('adminSession');
                     // 调用获取所有用户API
-                    const response = await fetch(`${API_BASE_URL}?method=getAllUsers`, { headers: { 'X-Admin-Session': session } });
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Admin-Session': session },
+                        body: JSON.stringify({ method: 'getAllUsers' })
+                    });
                     const data = await response.json();
 
                     if (!data.success) {
@@ -1857,7 +1876,7 @@
             window.__itemImageMaxBytes = window.__itemImageMaxBytes || (5 * 1024 * 1024);
             window.__couponItemMaxAmount = window.__couponItemMaxAmount || 2304;
             (function syncPublicLimits() {
-                fetch('/api/publicConfig')
+                fetch('/api/publicConfig', { method: 'POST', cache: 'no-store' })
                     .then(r => r.json())
                     .then(cfg => {
                         const avatarLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxAvatarBytes;
@@ -1883,7 +1902,7 @@
 window.addEventListener('load', () => { initPage(); document.body.classList.remove('loading'); });
 window.addEventListener('load', async () => {
     try {
-        const response = await fetch('/api/admin/status', { cache: 'no-store' });
+        const response = await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' });
         const result = await response.json();
         setAdminTOTPLoginVisibility(Boolean(result.totpEnabled));
     } catch (_) {

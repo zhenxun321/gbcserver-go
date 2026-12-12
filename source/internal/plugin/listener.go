@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,40 @@ type ListenerConfig struct {
 	WhitelistAddress        string
 	CouponAddress           string
 	ExpectedServerID        string
+	AllowedCIDRs            string
 	SignTimezoneOffsetHours int
 	SignTimezoneExplicit    bool
+}
+
+// ParseAllowedCIDRs 解析插件源 IP 白名单（逗号分隔 IP 或 CIDR；留空表示允许全部私网）。
+func ParseAllowedCIDRs(raw string) ([]netip.Prefix, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if strings.Contains(token, "/") {
+			prefix, err := netip.ParsePrefix(token)
+			if err != nil {
+				return nil, fmt.Errorf("插件白名单 CIDR 无效 %q: %w", token, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.Trim(token, "[]"))
+		if err != nil {
+			return nil, fmt.Errorf("插件白名单 IP 无效 %q: %w", token, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
 }
 
 // ValidateListenAddress 要求监听地址是服务端拥有的显式内网 IP。
@@ -61,6 +94,10 @@ func ServeWithReady(ctx context.Context, db *sql.DB, config ListenerConfig, read
 	if strings.EqualFold(config.WhitelistAddress, config.CouponAddress) {
 		return errors.New("白名单和兑换码必须使用不同监听地址")
 	}
+	allowedPrefixes, err := ParseAllowedCIDRs(config.AllowedCIDRs)
+	if err != nil {
+		return err
+	}
 	whitelistListener, err := net.Listen("tcp", config.WhitelistAddress)
 	if err != nil {
 		return fmt.Errorf("启动白名单 listener 失败: %w", err)
@@ -101,6 +138,7 @@ func ServeWithReady(ctx context.Context, db *sql.DB, config ListenerConfig, read
 		Whitelist:        service,
 		Coupons:          service,
 		ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
+		AllowedPrefixes:  allowedPrefixes,
 	}
 	servers := []*http.Server{
 		{Addr: config.WhitelistAddress, Handler: NewWhitelistHTTPHandler(handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024},

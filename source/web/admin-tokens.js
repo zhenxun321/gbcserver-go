@@ -16,7 +16,7 @@
     status.classList.toggle('error', isError);
   }
 
-  async function request(path, method = 'GET', body) {
+  async function request(path, method = 'POST', body) {
     const options = {
       method,
       cache: 'no-store',
@@ -92,7 +92,7 @@
           if (!ok) return;
           revoke.disabled = true;
           try {
-            await request(`/api/admin/plugin-tokens/${encodeURIComponent(item.token_id)}`, 'DELETE');
+            await request(`/api/admin/plugin-tokens/${encodeURIComponent(item.token_id)}`, 'POST');
             await loadTokens();
             setStatus('令牌已撤销。');
           } catch (error) {
@@ -108,7 +108,7 @@
 
   async function loadTokens() {
     try {
-      tokenData = await request('/api/admin/plugin-tokens');
+      tokenData = await request('/api/admin/plugin-tokens', 'POST', { action: 'list' });
       document.querySelector('#plugin-server-id').textContent = tokenData.serverID;
       if (!apiHostChanged) apiHost.value = defaultHost();
       renderTokens(tokenData.tokens || []);

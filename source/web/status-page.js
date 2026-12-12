@@ -128,7 +128,7 @@
     const refreshButton = document.querySelector('#refreshStatus');
     refreshButton?.classList.add('is-refreshing');
     try {
-      const response = await fetch(`/api/serverStatus?t=${Date.now()}`, { cache: 'no-store' });
+      const response = await fetch('/api/serverStatus', { method: 'POST', cache: 'no-store' });
       const data = await response.json();
       if (!response.ok || !data.success || !Array.isArray(data.servers)) {
         throw new Error(data.message || '状态接口暂不可用');

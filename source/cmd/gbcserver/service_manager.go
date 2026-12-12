@@ -242,18 +242,31 @@ func waitManagedRuntimeReady(runtime *managedRuntime, processContext context.Con
 }
 
 func webURLFromDataDir(dataDir string) string {
-	port := "80"
+	httpPort := "80"
+	httpsPort := "443"
 	db, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
 	if err == nil {
-		if value, ok, readErr := (store.ConfigStore{DB: db}).Get(context.Background(), "httpPort"); readErr == nil && ok && strings.TrimSpace(value) != "" {
-			port = strings.TrimSpace(value)
+		configStore := store.ConfigStore{DB: db}
+		if value, ok, readErr := configStore.Get(context.Background(), "httpPort"); readErr == nil && ok && strings.TrimSpace(value) != "" {
+			httpPort = strings.TrimSpace(value)
+		}
+		if value, ok, readErr := configStore.Get(context.Background(), "httpsPort"); readErr == nil && ok && strings.TrimSpace(value) != "" {
+			httpsPort = strings.TrimSpace(value)
 		}
 		_ = db.Close()
 	}
-	if _, err := strconv.Atoi(port); err != nil {
-		port = "80"
+	parsedHTTP, err := strconv.Atoi(httpPort)
+	if err != nil || parsedHTTP < 0 || parsedHTTP > 65535 {
+		parsedHTTP = 80
 	}
-	return "http://127.0.0.1:" + port + "/"
+	if parsedHTTP == 0 {
+		parsedHTTPS, httpsErr := strconv.Atoi(httpsPort)
+		if httpsErr != nil || parsedHTTPS < 1 || parsedHTTPS > 65535 {
+			parsedHTTPS = 443
+		}
+		return "https://127.0.0.1:" + strconv.Itoa(parsedHTTPS) + "/"
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(parsedHTTP) + "/"
 }
 
 func managedServiceArgs(dataDir string) ([]string, []string) {

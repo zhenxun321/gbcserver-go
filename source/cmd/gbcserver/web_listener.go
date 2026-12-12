@@ -28,34 +28,75 @@ func validateWebListenAddress(address string) error {
 	return nil
 }
 
+func validateOptionalWebListenAddress(address string) error {
+	if strings.TrimSpace(address) == "" {
+		return nil
+	}
+	return validateWebListenAddress(address)
+}
+
 func serveWebListeners(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate) error {
-	return serveWebListenersWithReady(ctx, handler, httpAddress, httpsAddress, certificate, nil)
+	return serveWebListenersWithOptions(ctx, handler, httpAddress, httpsAddress, certificate, false, nil)
 }
 
 func serveWebListenersWithReady(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate, ready chan<- string) error {
-	httpListener, err := net.Listen("tcp", httpAddress)
-	if err != nil {
-		return fmt.Errorf("启动 HTTP listener 失败: %w", err)
+	return serveWebListenersWithOptions(ctx, handler, httpAddress, httpsAddress, certificate, false, ready)
+}
+
+func serveWebListenersWithOptions(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate, redirectHTTPS bool, ready chan<- string) error {
+	httpAddress = strings.TrimSpace(httpAddress)
+	httpsAddress = strings.TrimSpace(httpsAddress)
+	if httpAddress == "" && certificate == nil {
+		return errors.New("已关闭明文 HTTP（httpPort=0），但未配置有效 TLS 证书，无法启动任何 Web listener")
 	}
-	servers := []*http.Server{newWebHTTPServer(httpAddress, handler)}
-	listeners := []net.Listener{httpListener}
+
+	var servers []*http.Server
+	var listeners []net.Listener
+	var httpListener net.Listener
+	var tlsListener net.Listener
+	var httpsPort string
+
 	if certificate != nil {
 		httpsListener, err := net.Listen("tcp", httpsAddress)
 		if err != nil {
-			httpListener.Close()
-			return fmt.Errorf("启动 HTTPS listener 失败；HTTP 也已取消: %w", err)
+			return fmt.Errorf("启动 HTTPS listener 失败: %w", err)
 		}
-		tlsListener := tls.NewListener(httpsListener, &tls.Config{
+		if _, portText, splitErr := net.SplitHostPort(httpsListener.Addr().String()); splitErr == nil {
+			httpsPort = portText
+		}
+		tlsListener = tls.NewListener(httpsListener, &tls.Config{
 			Certificates: []tls.Certificate{*certificate},
 			MinVersion:   tls.VersionTLS12,
 		})
+	}
+
+	if httpAddress != "" {
+		var err error
+		httpListener, err = net.Listen("tcp", httpAddress)
+		if err != nil {
+			if tlsListener != nil {
+				_ = tlsListener.Close()
+			}
+			return fmt.Errorf("启动 HTTP listener 失败: %w", err)
+		}
+		httpHandler := handler
+		if certificate != nil && redirectHTTPS {
+			httpHandler = newHTTPSRedirectHandler(httpsPort)
+		}
+		servers = append(servers, newWebHTTPServer(httpAddress, httpHandler))
+		listeners = append(listeners, httpListener)
+	}
+
+	if tlsListener != nil {
 		servers = append(servers, newWebHTTPServer(httpsAddress, handler))
 		listeners = append(listeners, tlsListener)
 	}
 
-	cliFprintln(os.Stdout, "Web 服务已启动：HTTP://"+httpListener.Addr().String())
-	if certificate != nil {
-		cliFprintln(os.Stdout, "Web 服务已启动：HTTPS://"+listeners[1].Addr().String())
+	if httpListener != nil {
+		cliFprintln(os.Stdout, "Web 服务已启动：HTTP://"+httpListener.Addr().String())
+	}
+	if tlsListener != nil {
+		cliFprintln(os.Stdout, "Web 服务已启动：HTTPS://"+tlsListener.Addr().String())
 	}
 	results := make(chan error, len(servers))
 	for index := range servers {
@@ -86,6 +127,31 @@ func serveWebListenersWithReady(ctx context.Context, handler http.Handler, httpA
 		return errors.Join(serveErr, errors.Join(shutdownErrors...))
 	}
 	return errors.Join(shutdownErrors...)
+}
+
+func newHTTPSRedirectHandler(httpsPort string) http.Handler {
+	httpsPort = strings.TrimSpace(httpsPort)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.TrimSpace(r.Host)
+		if splitHost, _, err := net.SplitHostPort(host); err == nil {
+			host = splitHost
+		}
+		host = strings.Trim(host, "[]")
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		targetHost := host
+		if httpsPort != "" && httpsPort != "443" {
+			targetHost = net.JoinHostPort(host, httpsPort)
+		} else if strings.Contains(host, ":") {
+			targetHost = "[" + host + "]"
+		}
+		requestURI := r.URL.RequestURI()
+		if !strings.HasPrefix(requestURI, "/") {
+			requestURI = "/" + requestURI
+		}
+		http.Redirect(w, r, "https://"+targetHost+requestURI, http.StatusPermanentRedirect)
+	})
 }
 
 func newWebHTTPServer(address string, handler http.Handler) *http.Server {

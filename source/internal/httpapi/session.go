@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -62,7 +63,7 @@ func (s *sessionStore) DeleteUser(username string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, session := range s.sessions {
-		if session.username == username {
+		if strings.EqualFold(session.username, username) {
 			delete(s.sessions, id)
 		}
 	}

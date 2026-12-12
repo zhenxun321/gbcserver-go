@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -52,6 +53,10 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "请勿重复注册！")
 			return
 		}
+		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
+			writePlain(writer, http.StatusOK, "发送验证邮件失败，请稍后再试。")
+			return
+		}
 		passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 		if err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
@@ -60,10 +65,6 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 		code, err := randomCode()
 		if err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
-			return
-		}
-		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
-			writePlain(writer, http.StatusOK, "发送验证邮件失败，请稍后再试。")
 			return
 		}
 		uuid := offlineUUID(name)
@@ -108,8 +109,9 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 		writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "注册成功！您的账号需要管理员激活后方可使用。"})
 	case "repasswd":
 		name, newPassword := paramString(params["name"]), paramString(params["newpasswd"])
-		var email string
-		if err := s.DB.QueryRowContext(request.Context(), "SELECT email FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&email); errors.Is(err, sql.ErrNoRows) {
+		var userID int64
+		var canonicalName, email string
+		if err := s.DB.QueryRowContext(request.Context(), "SELECT id, name, email FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&userID, &canonicalName, &email); errors.Is(err, sql.ErrNoRows) {
 			writePlain(writer, http.StatusOK, "该用户不存在！")
 			return
 		} else if err != nil {
@@ -118,6 +120,10 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 		}
 		if given := strings.TrimSpace(paramString(params["email"])); given != "" && !strings.EqualFold(given, email) {
 			writePlain(writer, http.StatusOK, "邮箱与注册邮箱不匹配")
+			return
+		}
+		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
+			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
@@ -130,12 +136,8 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
-			writePlain(writer, http.StatusOK, "服务器内部错误")
-			return
-		}
 		mailMessage := s.renderMailForScene(request.Context(), mailSceneReset, map[string]string{
-			"username":       name,
+			"username":       canonicalName,
 			"email":          email,
 			"code":           code,
 			"expiresMinutes": "5",
@@ -145,7 +147,7 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		s.storeVerification(email, verificationRecord{Code: code, Name: name, PasswordHash: string(hash), ExpiresAt: time.Now().Add(5 * time.Minute), Kind: "reset"})
+		s.storeVerification(email, verificationRecord{Code: code, Name: canonicalName, UserID: userID, PasswordHash: string(hash), ExpiresAt: time.Now().Add(5 * time.Minute), Kind: "reset"})
 		writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
 	case "verifyCode":
 		email, code := strings.TrimSpace(paramString(params["email"])), strings.TrimSpace(paramString(params["code"]))
@@ -154,11 +156,24 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "验证码无效或已过期")
 			return
 		}
-		if _, err := s.DB.ExecContext(request.Context(), "UPDATE users SET password_hash=?,updated_at=? WHERE name_key=?", record.PasswordHash, time.Now().UnixMilli(), strings.ToLower(record.Name)); err != nil {
+		var result sql.Result
+		var err error
+		if record.UserID > 0 {
+			result, err = s.DB.ExecContext(request.Context(), "UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND email_key=?", record.PasswordHash, time.Now().UnixMilli(), record.UserID, strings.ToLower(email))
+		} else {
+			result, err = s.DB.ExecContext(request.Context(), "UPDATE users SET password_hash=?,updated_at=? WHERE name_key=? AND email_key=?", record.PasswordHash, time.Now().UnixMilli(), strings.ToLower(record.Name), strings.ToLower(email))
+		}
+		if err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
+		if affected, _ := result.RowsAffected(); affected == 0 {
+			s.deleteVerification(email, "reset")
+			writePlain(writer, http.StatusOK, "验证码无效或已过期")
+			return
+		}
 		s.deleteVerification(email, "reset")
+		s.sessions.DeleteUser(record.Name)
 		writePlain(writer, http.StatusOK, "密码修改成功！")
 	}
 }
@@ -188,7 +203,20 @@ func (s *Server) readVerification(email, code, kind string) (verificationRecord,
 	defer s.verificationMu.Unlock()
 	key := strings.ToLower(email)
 	record, ok := s.verifications[key]
-	if !ok || record.Kind != kind || record.Code != code || time.Now().After(record.ExpiresAt) {
+	if !ok || record.Kind != kind {
+		return verificationRecord{}, false
+	}
+	if time.Now().After(record.ExpiresAt) {
+		delete(s.verifications, key)
+		return verificationRecord{}, false
+	}
+	if subtle.ConstantTimeCompare([]byte(record.Code), []byte(code)) != 1 {
+		record.FailedAttempts++
+		if record.FailedAttempts >= maxVerificationFailures {
+			delete(s.verifications, key)
+		} else {
+			s.verifications[key] = record
+		}
 		return verificationRecord{}, false
 	}
 	return record, true

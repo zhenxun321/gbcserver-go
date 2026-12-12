@@ -594,7 +594,7 @@ func TestEmbeddedWebsiteRoutesMatchProfile(t *testing.T) {
 		t.Fatalf("插件令牌脚本只能通过管理员入口访问，公开路径得到 %d", publicTokenScript.Code)
 	}
 	publicConfig := httptest.NewRecorder()
-	handler.ServeHTTP(publicConfig, httptest.NewRequest(http.MethodGet, "/api/publicConfig", nil))
+	handler.ServeHTTP(publicConfig, httptest.NewRequest(http.MethodPost, "/api/publicConfig", nil))
 	if publicConfig.Code != http.StatusOK || !strings.Contains(publicConfig.Body.String(), `"shopEnabled":true`) || strings.Contains(publicConfig.Body.String(), "githubRelease") {
 		t.Fatalf("公开配置应包含 shopEnabled 且不暴露 githubRelease: %d %s", publicConfig.Code, publicConfig.Body.String())
 	}

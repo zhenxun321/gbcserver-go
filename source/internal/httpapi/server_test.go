@@ -329,14 +329,14 @@ func TestWebLoginSignAndAuthorizePlayer(t *testing.T) {
 		t.Fatalf("首次签到奖励错误: %d %s", signResponse.Code, signResponse.Body.String())
 	}
 
-	duplicate := httptest.NewRequest(http.MethodGet, "/api/sign?username=Legacy_Name&session="+url.QueryEscape(loginBody.Session), nil)
+	duplicate := httptest.NewRequest(http.MethodPost, "/api/sign?username=Legacy_Name&session="+url.QueryEscape(loginBody.Session), nil)
 	duplicateResponse := httptest.NewRecorder()
 	server.ServeHTTP(duplicateResponse, duplicate)
 	if duplicateResponse.Code != http.StatusOK || !strings.Contains(duplicateResponse.Body.String(), "今天已经签到过了") {
 		t.Fatalf("重复签到未按兼容语义拒绝: %d %s", duplicateResponse.Code, duplicateResponse.Body.String())
 	}
 
-	info := httptest.NewRequest(http.MethodGet, "/api/userInfo", nil)
+	info := httptest.NewRequest(http.MethodPost, "/api/userInfo", nil)
 	info.Header.Set("X-Web-Session", loginBody.Session)
 	infoResponse := httptest.NewRecorder()
 	server.ServeHTTP(infoResponse, info)
@@ -344,7 +344,7 @@ func TestWebLoginSignAndAuthorizePlayer(t *testing.T) {
 		t.Fatalf("用户资料积分未同步: %d %s", infoResponse.Code, infoResponse.Body.String())
 	}
 
-	grant := httptest.NewRequest(http.MethodGet, "/api?method=login&name=Legacy_Name&session="+url.QueryEscape(loginBody.Session), nil)
+	grant := httptest.NewRequest(http.MethodPost, "/api?method=login&name=Legacy_Name&session="+url.QueryEscape(loginBody.Session), nil)
 	grantResponse := httptest.NewRecorder()
 	server.ServeHTTP(grantResponse, grant)
 	if grantResponse.Code != http.StatusOK || !strings.Contains(grantResponse.Body.String(), "玩家名称Legacy_Name已确认登录") {
@@ -357,7 +357,7 @@ func TestWebLoginSignAndAuthorizePlayer(t *testing.T) {
 	if time.UnixMilli(authorizedUntil).Before(time.Now()) {
 		t.Fatal("网页授权没有写入白名单服务")
 	}
-	info = httptest.NewRequest(http.MethodGet, "/api/userInfo", nil)
+	info = httptest.NewRequest(http.MethodPost, "/api/userInfo", nil)
 	info.Header.Set("X-Web-Session", loginBody.Session)
 	infoResponse = httptest.NewRecorder()
 	server.ServeHTTP(infoResponse, info)
@@ -370,7 +370,7 @@ func TestWebLoginSignAndAuthorizePlayer(t *testing.T) {
 		WHERE server_id='default' AND user_id=1`, now, now, now+90_000, now); err != nil {
 		t.Fatal(err)
 	}
-	info = httptest.NewRequest(http.MethodGet, "/api/userInfo", nil)
+	info = httptest.NewRequest(http.MethodPost, "/api/userInfo", nil)
 	info.Header.Set("X-Web-Session", loginBody.Session)
 	infoResponse = httptest.NewRecorder()
 	server.ServeHTTP(infoResponse, info)
@@ -417,7 +417,7 @@ func TestPortsPublicConfigAndHealth(t *testing.T) {
 		{"/ports", `"survival.example":25575`},
 	}
 	for _, test := range tests {
-		request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		request := httptest.NewRequest(http.MethodPost, test.path, nil)
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), test.contains) {
@@ -429,7 +429,7 @@ func TestPortsPublicConfigAndHealth(t *testing.T) {
 func TestLeaderboardAcceptsAdminSession(t *testing.T) {
 	server, _ := testServer(t)
 	server.adminSessions.Put("admin-session", "admin", time.Now().Add(time.Hour))
-	request := httptest.NewRequest(http.MethodGet, "/api/leaderboard?session=admin-session", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/leaderboard?session=admin-session", nil)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"success":true`) {
@@ -448,7 +448,7 @@ func TestAdminSetupAndConfigPersistWithoutExposingSecrets(t *testing.T) {
 		t.Fatalf("管理员初始化失败: %d %s", setupResponse.Code, setupResponse.Body.String())
 	}
 	server.adminSessions.Put("admin-session", "root-admin", time.Now().Add(time.Hour))
-	update := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"httpPort":"18080","adminPath":"secure-admin","adminUsername":"new-admin","adminPassword":"new-password","mailHost":"smtp.example.test","mailPort":"587","mailUsername":"mailer","mailPassword":"smtp-password","mailFromName":"GBC Server","mailFromAddress":"noreply@example.test","mailSecure":"true"}`))
+	update := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"httpPort":"18080","adminPath":"secure-admin","adminUsername":"new-admin","adminPassword":"new-password","mailHost":"smtp.example.test","mailPort":"587","mailUsername":"mailer","mailPassword":"smtp-password","mailFromName":"GBC Server","mailFromAddress":"noreply@example.test","mailSecure":"true"}`))
 	update.Header.Set("Content-Type", "application/json")
 	update.Header.Set("X-Admin-Session", "admin-session")
 	updateResponse := httptest.NewRecorder()
@@ -506,7 +506,7 @@ func TestAdminSetupAllowsOptionalTOTPAndPasswordOnlyLogin(t *testing.T) {
 		t.Fatalf("未启用 TOTP 时密码登录失败: %d %s", loginResponse.Code, loginResponse.Body.String())
 	}
 	status := httptest.NewRecorder()
-	server.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/api/admin/status", nil))
+	server.ServeHTTP(status, httptest.NewRequest(http.MethodPost, "/api/admin/status", nil))
 	if strings.Contains(status.Body.String(), `"totpEnabled":true`) {
 		t.Fatalf("状态响应错误地标记 TOTP 已启用: %s", status.Body.String())
 	}
@@ -697,7 +697,7 @@ func TestAdminTOTPEnrollmentRebindDisableAndSecretPrivacy(t *testing.T) {
 		t.Fatal("换绑后新 TOTP 密钥不能登录")
 	}
 	server.adminSessions.Put("other-admin-session", "root-admin", time.Now().Add(time.Hour))
-	secretUpdate := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"adminTOTPSecret":""}`))
+	secretUpdate := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"adminTOTPSecret":""}}`))
 	secretUpdate.Header.Set("Content-Type", "application/json")
 	secretUpdate.Header.Set("X-Admin-Session", "admin-session")
 	secretUpdateResponse := httptest.NewRecorder()
@@ -705,7 +705,8 @@ func TestAdminTOTPEnrollmentRebindDisableAndSecretPrivacy(t *testing.T) {
 	if secretUpdateResponse.Code != http.StatusBadRequest {
 		t.Fatalf("普通配置接口不应接受 TOTP 密钥修改: %d %s", secretUpdateResponse.Code, secretUpdateResponse.Body.String())
 	}
-	configRequest := httptest.NewRequest(http.MethodGet, "/api/admin/config", nil)
+	configRequest := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
+	configRequest.Header.Set("Content-Type", "application/json")
 	configRequest.Header.Set("X-Admin-Session", "admin-session")
 	configResponse := httptest.NewRecorder()
 	server.ServeHTTP(configResponse, configRequest)
@@ -742,7 +743,8 @@ func TestAdminTOTPEnrollmentRebindDisableAndSecretPrivacy(t *testing.T) {
 	}
 
 	server.adminSessions.Put("admin-session", "root-admin", time.Now().Add(time.Hour))
-	request := httptest.NewRequest(http.MethodGet, "/api/admin/config", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
+	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Admin-Session", "admin-session")
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -830,7 +832,8 @@ func TestAdminTOTPCustomSecretEnrollment(t *testing.T) {
 	if err := db.QueryRow("SELECT value FROM app_config WHERE key='adminTOTPSecret'").Scan(&persisted); err != nil || persisted != "JBSWY3DPEHPK3PXP" {
 		t.Fatalf("确认后自定义密钥未正确保存: got=%q err=%v", persisted, err)
 	}
-	configRequest := httptest.NewRequest(http.MethodGet, "/api/admin/config", nil)
+	configRequest := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
+	configRequest.Header.Set("Content-Type", "application/json")
 	configRequest.Header.Set("X-Admin-Session", "admin-session")
 	configResponse := httptest.NewRecorder()
 	server.ServeHTTP(configResponse, configRequest)
@@ -955,7 +958,8 @@ func TestSiteBrandingCustomizationIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	adminGet := httptest.NewRequest(http.MethodGet, "/api/admin/config", nil)
+	adminGet := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
+	adminGet.Header.Set("Content-Type", "application/json")
 	adminGet.Header.Set("X-Admin-Session", "admin-session")
 	adminGetResponse := httptest.NewRecorder()
 	server.ServeHTTP(adminGetResponse, adminGet)
@@ -971,7 +975,7 @@ func TestSiteBrandingCustomizationIsRemoved(t *testing.T) {
 		}
 	}
 
-	publicGet := httptest.NewRequest(http.MethodGet, "/api/publicConfig", nil)
+	publicGet := httptest.NewRequest(http.MethodPost, "/api/publicConfig", nil)
 	publicGetResponse := httptest.NewRecorder()
 	server.ServeHTTP(publicGetResponse, publicGet)
 	var initialPublic struct {
@@ -987,7 +991,7 @@ func TestSiteBrandingCustomizationIsRemoved(t *testing.T) {
 		t.Fatalf("公开配置应包含 shopEnabled 与限制配置且不暴露文案或 githubRelease: %#v %s", initialPublic, publicGetResponse.Body.String())
 	}
 
-	update := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"siteName":"新名称"}`))
+	update := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"siteName":"新名称"}}`))
 	update.Header.Set("Content-Type", "application/json")
 	update.Header.Set("X-Admin-Session", "admin-session")
 	updateResponse := httptest.NewRecorder()
@@ -1118,7 +1122,7 @@ func TestAdminStatusDoesNotRevealConfiguredEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
-	server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/admin/status", nil))
+	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/admin/status", nil))
 	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "/private/console") || strings.Contains(response.Body.String(), "adminPath") {
 		t.Fatalf("管理员状态接口泄露安全入口: %d %s", response.Code, response.Body.String())
 	}
@@ -1193,16 +1197,16 @@ func TestFeatureTogglesShopPortWebhookAndMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	pubRes := httptest.NewRecorder()
-	server.ServeHTTP(pubRes, httptest.NewRequest(http.MethodGet, "/api/publicConfig", nil))
+	server.ServeHTTP(pubRes, httptest.NewRequest(http.MethodPost, "/api/publicConfig", nil))
 	if pubRes.Code != http.StatusOK || !strings.Contains(pubRes.Body.String(), `"shopEnabled":false`) {
 		t.Fatalf("关闭商城后 publicConfig 应返回 shopEnabled=false: %d %s", pubRes.Code, pubRes.Body.String())
 	}
 	playerShopRes := httptest.NewRecorder()
-	server.ServeHTTP(playerShopRes, httptest.NewRequest(http.MethodGet, "/api?method=getShopItems", nil))
+	server.ServeHTTP(playerShopRes, httptest.NewRequest(http.MethodPost, "/api?method=getShopItems", nil))
 	if playerShopRes.Code != http.StatusOK || !strings.Contains(playerShopRes.Body.String(), `"disabled":true`) || !strings.Contains(playerShopRes.Body.String(), "管理员未启用商城") {
 		t.Fatalf("关闭商城后玩家查询应被拦截: %d %s", playerShopRes.Code, playerShopRes.Body.String())
 	}
-	adminShopReq := httptest.NewRequest(http.MethodGet, "/api?method=getShopItems", nil)
+	adminShopReq := httptest.NewRequest(http.MethodPost, "/api?method=getShopItems", nil)
 	adminShopReq.Header.Set("X-Admin-Session", "admin-session")
 	adminShopRes := httptest.NewRecorder()
 	server.ServeHTTP(adminShopRes, adminShopReq)
@@ -1224,7 +1228,7 @@ func TestFeatureTogglesShopPortWebhookAndMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	healthOff := httptest.NewRecorder()
-	server.ServeHTTP(healthOff, httptest.NewRequest(http.MethodGet, "/webhook/update-port/health", nil))
+	server.ServeHTTP(healthOff, httptest.NewRequest(http.MethodPost, "/webhook/update-port/health", nil))
 	if healthOff.Code != http.StatusNotFound {
 		t.Fatalf("portWebhookEnabled=false 时健康检查应返回 404，得到 %d", healthOff.Code)
 	}
@@ -1239,7 +1243,7 @@ func TestFeatureTogglesShopPortWebhookAndMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	healthOn := httptest.NewRecorder()
-	server.ServeHTTP(healthOn, httptest.NewRequest(http.MethodGet, "/webhook/update-port/health", nil))
+	server.ServeHTTP(healthOn, httptest.NewRequest(http.MethodPost, "/webhook/update-port/health", nil))
 	if healthOn.Code != http.StatusOK {
 		t.Fatalf("portWebhookEnabled=true 时健康检查应返回 200，得到 %d", healthOn.Code)
 	}

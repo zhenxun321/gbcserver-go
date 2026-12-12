@@ -106,8 +106,9 @@ func TestAdminConfigReadsAndPersistsFeatureSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	request := httptest.NewRequest(http.MethodGet, "/api/admin/config", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
 	request.Header.Set("X-Admin-Session", "test-session")
+	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	var result struct {
@@ -132,7 +133,7 @@ func TestAdminConfigReadsAndPersistsFeatureSettings(t *testing.T) {
 		t.Fatalf("自定义请求头明文不应直接回传给前端: %#v", result.Config)
 	}
 
-	request = httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"serverID":"changed","shopEnabled":"false","portWebhookEnabled":"true","webhookPath":"/hooks/port","statusAlertWebhookMethod":"PUT"}`))
+	request = httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"serverID":"changed","shopEnabled":"false","portWebhookEnabled":"true","webhookPath":"/hooks/port","statusAlertWebhookMethod":"PUT"}}`))
 	request.Header.Set("X-Admin-Session", "test-session")
 	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()

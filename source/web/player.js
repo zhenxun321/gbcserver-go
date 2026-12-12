@@ -171,7 +171,10 @@
                     }
 
                     // 获取商品信息
-                    const shopItemsResponse = await fetch(apiUrl({ method: 'getShopItems', t: Date.now() }), {
+                    const shopItemsResponse = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ method: 'getShopItems' }),
                         cache: 'no-store'
                     });
                     const shopItemsData = await shopItemsResponse.json();
@@ -197,8 +200,10 @@
 
                     showLoading(true);
 
-                    const response = await fetch(apiUrl({ method: 'purchaseItem', username: userData.username, itemId }), {
-                        headers: { 'X-Web-Session': session }
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Web-Session': session },
+                        body: JSON.stringify({ method: 'purchaseItem', username: userData.username, itemId })
                     });
 
                     const data = await response.json();
@@ -310,7 +315,10 @@
                 if (!silent) showLoading(true);
 
                 try {
-                    const itemRequest = fetch(apiUrl({ method: 'getShopItems', t: Date.now() }), {
+                    const itemRequest = fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ method: 'getShopItems' }),
                         cache: 'no-store'
                     });
                     const requests = [itemRequest];
@@ -844,7 +852,11 @@
 
                 try {
                     // 调用验证注册API
-                    const response = await fetch(apiUrl({ method: 'verifyRegist', email, code }));
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ method: 'verifyRegist', email, code })
+                    });
                     // 后端 verifyRegist 返回 JSON：{success,message}
                     const result = await response.json().catch(async () => ({
                         success: false,
@@ -928,7 +940,11 @@
 
                 try {
                     // 调用验证API
-                    const response = await fetch(apiUrl({ method: 'verifyCode', email, code }));
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ method: 'verifyCode', email, code })
+                    });
                     const result = await response.text();
 
                     if (result.includes('密码修改成功')) {
@@ -982,7 +998,11 @@
                         showNotification('会话已过期，请重新登录', 'error');
                         return;
                     }
-                    const response = await fetch(apiUrl({ method: 'login', name: userData.username, session }));
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Web-Session': session },
+                        body: JSON.stringify({ method: 'login', name: userData.username })
+                    });
                     const result = await response.text();
 
                     // 更灵活的成功判断
@@ -1015,7 +1035,11 @@
                         showNotification('会话已过期，请重新登录', 'error');
                         return;
                     }
-                    const response = await fetch(apiUrl({ method: 'logout', name: userData.username, session }));
+                    const response = await fetch(API_BASE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Web-Session': session },
+                        body: JSON.stringify({ method: 'logout', name: userData.username })
+                    });
                     const result = await response.text();
 
                     if (result.includes('退出')) {
@@ -1043,8 +1067,13 @@
                  
                 try {
                     const session = getWebSession();
-                    // 强制从服务器获取最新数据（不使用缓存）
-                    const response = await fetch(`/api/userInfo?username=${encodeURIComponent(userData.username)}&session=${encodeURIComponent(session)}&t=${new Date().getTime()}`);
+                    // 强制从服务器获取最新数据（不使用缓存），通过请求头传递会话避免泄露到 URL 日志
+                    const response = await fetch('/api/userInfo', {
+                        method: 'POST',
+                        cache: 'no-store',
+                        headers: { 'Content-Type': 'application/json', 'X-Web-Session': session },
+                        body: JSON.stringify({ username: userData.username })
+                    });
                     const data = await response.json();
                     if (!response.ok || !data.success) {
                         throw new Error(data.message || `获取用户信息失败（HTTP ${response.status}）`);
@@ -1081,7 +1110,8 @@
 
                     // 获取签到历史
                     try {
-                    const signResponse = await fetch(`/api/signHistory?t=${Date.now()}`, {
+                    const signResponse = await fetch('/api/signHistory', {
+                        method: 'POST',
                         cache: 'no-store',
                         headers: { 'X-Web-Session': session }
                     });
@@ -1212,7 +1242,11 @@
             async function refreshPoints() {
                 try {
                     // 调用排行榜API获取最新数据
-                    const response = await fetch(`/api/leaderboard?session=${encodeURIComponent(getWebSession())}&t=${new Date().getTime()}`);
+                    const response = await fetch('/api/leaderboard', {
+                        method: 'POST',
+                        cache: 'no-store',
+                        headers: { 'X-Web-Session': getWebSession() }
+                    });
                     const data = await response.json();
 
                     if (data.success) {
@@ -1233,7 +1267,7 @@
             async function getPortConfig() {
                 // 安全：浏览器端无法读取本地文件，端口信息从后端获取
                 try {
-                    const resp = await fetch('/ports', { cache: 'no-store' });
+                    const resp = await fetch('/ports', { method: 'POST', cache: 'no-store' });
                     if (!resp.ok) throw new Error('Failed to fetch ports');
                     return await resp.json();
                 } catch (error) {
@@ -1250,7 +1284,7 @@
                     serverStatusGrid.innerHTML = '';
 
                     // 调用后端API获取服务器状态
-                    const response = await fetch('/api/serverStatus');
+                    const response = await fetch('/api/serverStatus', { method: 'POST', cache: 'no-store' });
                     const data = await response.json();
 
                     if (!data.success) {
@@ -1504,7 +1538,8 @@
             async function fetchUserSignData() {
                 try {
                     const session = getWebSession();
-                    const response = await fetch(`/api/signHistory?t=${Date.now()}`, {
+                    const response = await fetch('/api/signHistory', {
+                        method: 'POST',
                         cache: 'no-store',
                         headers: { 'X-Web-Session': session }
                     });
@@ -1527,7 +1562,11 @@
             async function refreshLeaderboard() {
                 try {
                     showLoading(true);
-                    const response = await fetch(`/api/leaderboard?session=${encodeURIComponent(getWebSession())}&t=${new Date().getTime()}`);
+                    const response = await fetch('/api/leaderboard', {
+                        method: 'POST',
+                        cache: 'no-store',
+                        headers: { 'X-Web-Session': getWebSession() }
+                    });
                     const data = await response.json();
 
                     if (data.success) {
@@ -1736,7 +1775,8 @@
             }
 
             // 退出登录
-            function logout() {
+            async function logout() {
+                const activeSession = getWebSession();
                 isLoggedIn = false;
                 
                 
@@ -1745,6 +1785,17 @@
                 refreshTimer = null;
                 if (dailyResetTimer) clearTimeout(dailyResetTimer);
                 dailyResetTimer = null;
+
+                // 通知服务端主动撤销当前 Web 会话
+                if (activeSession) {
+                    try {
+                        await fetch('/api/webLogout', {
+                            method: 'POST',
+                            headers: { 'X-Web-Session': activeSession },
+                            keepalive: true
+                        });
+                    } catch (_) { /* ignore */ }
+                }
 
                 // 清理会话与记住登录信息
                 try {
@@ -1770,7 +1821,7 @@
             window.__itemImageMaxBytes = window.__itemImageMaxBytes || (5 * 1024 * 1024);
             window.__couponItemMaxAmount = window.__couponItemMaxAmount || 2304;
             (function syncPublicLimits() {
-                fetch('/api/publicConfig', { cache: 'no-store' })
+                fetch('/api/publicConfig', { method: 'POST', cache: 'no-store' })
                     .then(r => r.json())
                     .then(cfg => {
                         if (cfg && cfg.success && typeof cfg.shopEnabled === 'boolean') {
@@ -1805,11 +1856,13 @@
                     // 调用后端API上传头像
                     fetch('/api/uploadAvatar', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-Web-Session': getWebSession()
+                        },
                         body: JSON.stringify({
                             username: userData.username,
-                            avatar: base64Image,
-                            session: getWebSession()
+                            avatar: base64Image
                         })
                     })
                         .then(response => response.json())

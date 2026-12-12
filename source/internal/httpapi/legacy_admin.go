@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -50,10 +49,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"success": false, "message": "参数不完整"})
 		return
 	}
-	key := request.RemoteAddr
-	if host, _, err := net.SplitHostPort(key); err == nil {
-		key = host
-	}
+	key := s.clientIP(request)
 	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
 		writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
 		writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", int(math.Ceil(retryAfter.Seconds())))})
@@ -354,6 +350,9 @@ func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Cont
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
+	if status == "banned" {
+		s.sessions.DeleteUser(name)
+	}
 	message := map[string]string{"activateUser": "用户已激活", "banUser": "用户已封禁", "unbanUser": "用户已解封"}[method]
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": message})
 }
@@ -406,14 +405,20 @@ func (s *Server) changePassword(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	var userID int64
-	var name, hash string
-	err := s.DB.QueryRowContext(request.Context(), "SELECT id,name,password_hash FROM users WHERE name_key=?", strings.ToLower(sessionUser)).Scan(&userID, &name, &hash)
+	var name, hash, status string
+	err := s.DB.QueryRowContext(request.Context(), "SELECT id,name,password_hash,status FROM users WHERE name_key=?", strings.ToLower(sessionUser)).Scan(&userID, &name, &hash, &status)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.sessions.DeleteUser(sessionUser)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "服务器内部错误"})
+		return
+	}
+	if status != "active" {
+		s.sessions.DeleteUser(name)
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
 	if bcryptCompare(oldPassword, hash) != nil {
@@ -430,6 +435,7 @@ func (s *Server) changePassword(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
+	s.sessions.DeleteUser(name)
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "密码修改成功"})
 }
 
@@ -602,6 +608,9 @@ func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request,
 	if err := tx.QueryRowContext(request.Context(), `SELECT u.id,u.name,u.status,COALESCE(a.points,0)
 		FROM users u LEFT JOIN sign_accounts a ON a.user_id=u.id WHERE u.name_key=?`, strings.ToLower(sessionUser)).
 		Scan(&userID, &username, &status, &points); err != nil || status != "active" {
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			s.sessions.DeleteUser(sessionUser)
+		}
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}

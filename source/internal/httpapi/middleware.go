@@ -188,7 +188,7 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				log.Printf("[HTTP] panic recovered: %s %s remote=%s err=%v\n%s", r.Method, r.URL.Path, clientIPFromRequest(r), rec, debug.Stack())
+				log.Printf("[HTTP] panic recovered: %s %s remote=%s err=%v\n%s", r.Method, r.URL.Path, s.clientIP(r), rec, debug.Stack())
 				if recorder, ok := w.(*statusRecorder); ok && recorder.wroteHeader {
 					return
 				}
@@ -224,7 +224,7 @@ func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
 			Status:   recorder.status,
 			Bytes:    recorder.bytes,
 			Duration: time.Since(started),
-			RemoteIP: clientIPFromRequest(r),
+			RemoteIP: s.clientIP(r),
 		}
 		if s.Config.AccessLogFunc != nil {
 			s.Config.AccessLogFunc(entry)
@@ -276,7 +276,7 @@ func (s *Server) enforceLegacyRateLimit(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) allowRateLimit(w http.ResponseWriter, r *http.Request, category string) bool {
-	allowed, retryAfter := s.rateLimiter.Allow(category, clientIPFromRequest(r))
+	allowed, retryAfter := s.rateLimiter.Allow(category, s.clientIP(r))
 	if allowed {
 		return true
 	}

@@ -64,7 +64,7 @@ func TestServerStatusReturnsPersistedSamples(t *testing.T) {
 		'{"online":true,"source":"test","latencyMs":12}',?)`, checkedAt); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "/api/serverStatus", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	var result struct {

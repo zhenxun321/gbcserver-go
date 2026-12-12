@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,10 +20,15 @@ import (
 
 // 管理员页面可以修改的配置键。密码哈希、控制通道和数据库连接信息永不开放给页面。
 var adminEditableConfigKeys = map[string]struct{}{
-	"httpPort": {}, "httpsPort": {}, "adminPath": {}, "adminUsername": {},
-	"whitelistListen": {}, "couponListen": {}, "staticDir": {}, "avatarDir": {}, "tlsKeyFile": {}, "tlsCertFile": {},
+	"httpPort": {}, "httpsPort": {}, "httpListenHost": {}, "httpRedirectHTTPS": {},
+	"adminPath": {}, "adminUsername": {},
+	"whitelistListen": {}, "couponListen": {}, "pluginAllowedCIDRs": {},
+	"staticDir": {}, "avatarDir": {}, "tlsKeyFile": {}, "tlsCertFile": {},
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
-	"portWebhookEnabled": {}, "webhookPath": {},
+	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
+	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
+	"strictLocalAdminSetup": {}, "trustedProxies": {},
+	"updateCheckEnabled": {}, "updateCheckIntervalHours": {}, "updateCheckAPIBase": {},
 	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
 	"mailEnabled": {}, "mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
 	"mailTemplates": {},
@@ -34,11 +40,24 @@ var adminEditableConfigKeys = map[string]struct{}{
 }
 
 var statusMonitorConfigDefaults = map[string]string{
-	"shopEnabled": "true",
-	"mailEnabled": "false",
-	"portWebhookEnabled": "false",
-	"webhookPath": "/webhook/update-port",
-	"statusMonitorInterval": "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
+	"httpListenHost":           "0.0.0.0",
+	"httpRedirectHTTPS":        "false",
+	"shopEnabled":              "true",
+	"mailEnabled":              "false",
+	"portWebhookEnabled":       "false",
+	"portWebhookAuthEnabled":   "false",
+	"webhookPath":              "/webhook/update-port",
+	"allowLegacyQuerySession":  "true",
+	"allowLegacyGetApi":        "false",
+	"webLoginThrottleEnabled":  "true",
+	"hideLoginUserEnumeration": "true",
+	"strictLocalAdminSetup":    "true",
+	"trustedProxies":           "",
+	"pluginAllowedCIDRs":       "",
+	"updateCheckEnabled":       "true",
+	"updateCheckIntervalHours": "12",
+	"updateCheckAPIBase":       "",
+	"statusMonitorInterval":    "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
 	"statusAlertWebhookOutageBody": "", "statusAlertWebhookRecoveryBody": "",
@@ -81,9 +100,7 @@ func (s *Server) configuredAdminPath(ctx context.Context) string {
 }
 
 func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
 	totpSecret, err := s.adminTOTPSecret(r.Context())
@@ -91,7 +108,12 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员状态失败"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "initialized": s.adminConfigured(), "totpEnabled": strings.TrimSpace(totpSecret) != ""})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"initialized": s.adminConfigured(),
+		"totpEnabled": strings.TrimSpace(totpSecret) != "",
+		"version":     s.currentAppVersion(),
+	})
 }
 
 func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +128,7 @@ func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"success": false, "message": "管理员已初始化"})
 		return
 	}
-	if !isLocalAdminSetupRequest(r) {
+	if !isLocalAdminSetupRequest(r, s.strictLocalAdminSetup(r.Context())) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"success": false, "message": "首次管理员初始化仅允许本机访问，请使用本机浏览器或 SSH 端口转发"})
 		return
 	}
@@ -157,7 +179,7 @@ func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "管理员初始化完成"})
 }
 
-func isLocalAdminSetupRequest(r *http.Request) bool {
+func isLocalAdminSetupRequest(r *http.Request, strict bool) bool {
 	remote := strings.TrimSpace(r.RemoteAddr)
 	if host, _, err := net.SplitHostPort(remote); err == nil {
 		remote = host
@@ -167,6 +189,12 @@ func isLocalAdminSetupRequest(r *http.Request) bool {
 		return false
 	}
 	forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	if strict {
+		if forwarded != "" || strings.TrimSpace(r.Header.Get("Forwarded")) != "" || strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {
+			return false
+		}
+		return true
+	}
 	if forwarded == "" {
 		return true
 	}
@@ -214,7 +242,7 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 	result := make(map[string]any, len(values)+4)
 	for key, value := range values {
 		switch key {
-		case "adminTOTPSecret", "mailPassword":
+		case "adminTOTPSecret", "mailPassword", "portWebhookSecret":
 			result[key+"Configured"] = strings.TrimSpace(value) != ""
 		case "statusAlertWebhookURL":
 			result["statusAlertWebhookConfigured"] = strings.TrimSpace(value) != ""
@@ -256,12 +284,33 @@ func validateAdminConfigValue(key, value string) (string, error) {
 	}
 	trimmed := strings.TrimSpace(value)
 	switch key {
-	case "httpPort", "httpsPort", "mailPort":
+	case "httpPort":
+		port, err := strconv.Atoi(trimmed)
+		if err != nil || port < 0 || port > 65535 {
+			return "", fmt.Errorf("%s 必须是 0-65535 之间的整数（0 表示仅启用 HTTPS 时关闭明文 HTTP）", key)
+		}
+		return strconv.Itoa(port), nil
+	case "httpsPort", "mailPort":
 		port, err := strconv.Atoi(trimmed)
 		if err != nil || port < 1 || port > 65535 {
 			return "", fmt.Errorf("%s 必须是 1-65535 之间的整数", key)
 		}
 		return strconv.Itoa(port), nil
+	case "httpListenHost":
+		if trimmed == "" {
+			return "0.0.0.0", nil
+		}
+		ip := net.ParseIP(strings.Trim(trimmed, "[]"))
+		if ip == nil {
+			return "", errors.New("httpListenHost 必须是有效的 IP 字面值（例如 0.0.0.0 或 127.0.0.1）")
+		}
+		return ip.String(), nil
+	case "trustedProxies", "pluginAllowedCIDRs":
+		prefixes, err := ParseCIDRList(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("%s 无效: %w", key, err)
+		}
+		return formatCIDRList(prefixes), nil
 	case "adminPath":
 		adminPath := path.Clean("/" + trimmed)
 		if adminPath == "/" || strings.ContainsAny(trimmed, " ?#") {
@@ -319,12 +368,32 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("statusAlertAfter 必须在 5s 至 30d 之间")
 		}
 		return duration.String(), nil
-	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
+	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
+		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "strictLocalAdminSetup",
+		"updateCheckEnabled",
+		"statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
 		if err != nil {
 			return "", fmt.Errorf("%s 必须是 true 或 false", key)
 		}
 		return strconv.FormatBool(parsed), nil
+	case "updateCheckIntervalHours":
+		hours, err := strconv.Atoi(trimmed)
+		if err != nil || hours < 1 || hours > 168 {
+			return "", errors.New("updateCheckIntervalHours 必须是 1-168 之间的整数小时")
+		}
+		return strconv.Itoa(hours), nil
+	case "updateCheckAPIBase":
+		if trimmed == "" {
+			return "", nil
+		}
+		parsedURL, err := url.Parse(trimmed)
+		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || strings.TrimSpace(parsedURL.Host) == "" {
+			return "", errors.New("updateCheckAPIBase 必须是有效的 http:// 或 https:// 地址")
+		}
+		return strings.TrimRight(trimmed, "/"), nil
+	case "portWebhookSecret":
+		return trimmed, nil
 	case "mailPassword", "statusServers", "statusAPIs":
 		if key == "statusServers" || key == "statusAPIs" {
 			if err := validateStatusListJSON(key, trimmed); err != nil {
@@ -349,6 +418,7 @@ func validateStatusListJSON(key, value string) error {
 	if err := json.Unmarshal([]byte(value), &entries); err != nil {
 		return fmt.Errorf("%s 必须是有效的 JSON 列表: %w", key, err)
 	}
+	seenNames := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		name, _ := entry["name"].(string)
 		name = strings.TrimSpace(name)
@@ -356,6 +426,11 @@ func validateStatusListJSON(key, value string) error {
 			return fmt.Errorf("%s 中的名称不能为空且不能包含换行", key)
 		}
 		if key == "statusServers" {
+			nameKey := strings.ToLower(name)
+			if _, dup := seenNames[nameKey]; dup {
+				return fmt.Errorf("%s 中的线路名称不能重复: %s", key, name)
+			}
+			seenNames[nameKey] = struct{}{}
 			host, _ := entry["host"].(string)
 			host = strings.TrimSpace(host)
 			if host == "" || strings.ContainsAny(host, " \t\r\n/?#@\\") {
@@ -500,6 +575,23 @@ func (s *Server) validateStatusAlertChannels(ctx context.Context, updates map[st
 		if strings.TrimSpace(webhookPath) == "" || path.Clean("/"+strings.TrimSpace(webhookPath)) == "/" {
 			return errors.New("启用线路端口更新 Webhook 时必须填写有效的 Webhook 路径")
 		}
+		authEnabledValue, err := getValue("portWebhookAuthEnabled", "false")
+		if err != nil {
+			return err
+		}
+		authEnabled, err := strconv.ParseBool(strings.TrimSpace(authEnabledValue))
+		if err != nil {
+			return errors.New("portWebhookAuthEnabled 必须是 true 或 false")
+		}
+		if authEnabled {
+			secret, err := getValue("portWebhookSecret", s.Config.PortWebhookSecret)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(secret) == "" {
+				return errors.New("启用端口 Webhook 密钥认证时必须配置 portWebhookSecret")
+			}
+		}
 	}
 	mailEnabledValue, err := getValue("statusAlertEmailEnabled", "false")
 	if err != nil {
@@ -545,9 +637,7 @@ func (s *Server) validateStatusAlertChannels(ctx context.Context, updates map[st
 }
 
 func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPut {
-		w.Header().Set("Allow", "GET, PUT")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(w, r, http.MethodGet, http.MethodPut) {
 		return
 	}
 	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
@@ -555,12 +645,46 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reloadRequired := false
+	var input map[string]string
+	isUpdate := false
 	if r.Method == http.MethodPut {
-		var input map[string]string
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&input); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
 			return
 		}
+		isUpdate = true
+	} else if r.Method == http.MethodPost {
+		rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512*1024))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
+			return
+		}
+		trimmed := strings.TrimSpace(string(rawBody))
+		if trimmed != "" && trimmed != "{}" {
+			var envelope struct {
+				Action string            `json:"action"`
+				Values map[string]string `json:"values"`
+			}
+			if err := json.Unmarshal([]byte(trimmed), &envelope); err == nil && (strings.EqualFold(strings.TrimSpace(envelope.Action), "get") || strings.EqualFold(strings.TrimSpace(envelope.Action), "update")) {
+				if strings.EqualFold(strings.TrimSpace(envelope.Action), "update") {
+					input = envelope.Values
+					if input == nil {
+						input = map[string]string{}
+					}
+					isUpdate = true
+				}
+			} else {
+				if err := json.Unmarshal([]byte(trimmed), &input); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
+					return
+				}
+				if len(input) > 0 {
+					isUpdate = true
+				}
+			}
+		}
+	}
+	if isUpdate {
 		updates := make(map[string]string, len(input))
 		for key, value := range input {
 			if key == "adminPassword" {

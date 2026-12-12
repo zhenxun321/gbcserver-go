@@ -42,7 +42,7 @@ func TestMiddlewareSecurityHeadersAndSanitizedAccessLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/publicConfig?session=secret-token&passwd=plain", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/publicConfig?session=secret-token&passwd=plain", nil)
 	req.RemoteAddr = "203.0.113.10:54321"
 	rec := httptest.NewRecorder()
 	server.ServeHTTP(rec, req)
@@ -67,7 +67,7 @@ func TestMiddlewareSecurityHeadersAndSanitizedAccessLog(t *testing.T) {
 		t.Fatalf("expected 1 access log entry, got %d", len(entries))
 	}
 	entry := entries[0]
-	if entry.Method != http.MethodGet || entry.Path != "/api/publicConfig" || entry.Status != http.StatusOK || entry.RemoteIP != "203.0.113.10" || entry.Bytes <= 0 {
+	if entry.Method != http.MethodPost || entry.Path != "/api/publicConfig" || entry.Status != http.StatusOK || entry.RemoteIP != "203.0.113.10" || entry.Bytes <= 0 {
 		t.Fatalf("unexpected access log entry: %+v", entry)
 	}
 	if strings.Contains(entry.Path, "secret-token") || strings.Contains(entry.Path, "passwd") {

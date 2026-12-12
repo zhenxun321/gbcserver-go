@@ -169,7 +169,7 @@ func TestMinecraftStatusSRVLookupAndHandshake(t *testing.T) {
 		return "_minecraft._tcp.play.example.test.", []*net.SRV{{Target: "127.0.0.1.", Port: uint16(port), Priority: 0, Weight: 5}}, nil
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/api/serverStatus", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -239,7 +239,7 @@ func TestMinecraftStatusProtocolProbe(t *testing.T) {
 	server, _ := testServer(t)
 	server.Config.StatusServers = []StatusServerConfig{{Name: "测试", Host: "127.0.0.1", DefaultPort: port}}
 	server.Config.StatusTimeout = 2 * time.Second
-	request := httptest.NewRequest(http.MethodGet, "/api/serverStatus", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -283,7 +283,7 @@ func TestMinecraftStatusFallsBackToConfiguredAPI(t *testing.T) {
 	server.Config.StatusServers = []StatusServerConfig{{Name: "fallback", Host: "127.0.0.1", DefaultPort: 25565}}
 	server.Config.StatusAPIs = []StatusAPIConfig{{Name: "test-status", URLTemplate: statusServer.URL + "/{host}/{port}"}}
 	server.Config.StatusTimeout = time.Second
-	request := httptest.NewRequest(http.MethodGet, "/api/serverStatus", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {

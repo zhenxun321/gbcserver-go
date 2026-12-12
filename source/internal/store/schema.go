@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
-// Schema 是 Go 版规范化 SQLite 的初始结构。
+// Schema 是 Go 版规范化 SQLite 的最新完整结构。
 const Schema = `CREATE TABLE schema_migrations (
     version TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
@@ -149,41 +153,113 @@ CREATE TABLE status_alert_state (
 CREATE INDEX idx_sign_history_date ON sign_history(sign_date);
 `
 
-const SchemaVersion = "0004_status_monitor"
+const (
+	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
+	SchemaVersion = "0005_v105_auto_migration"
+	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
+	SchemaUserVersion = 5
+)
 
-// Migrate 创建新 schema，或把早期规范化 schema 升级到当前版本。
-func Migrate(ctx context.Context, db *sql.DB) error {
+type schemaMigrationStep struct {
+	Version     string
+	UserVersion int
+	Apply       func(ctx context.Context, tx *sql.Tx) error
+}
+
+// orderedSchemaMigrations 定义按顺序递增的规范化 schema 演进链路。
+// 后续版本新增表或字段时，只需在此追加一步并更新 Schema / SchemaVersion / SchemaUserVersion，
+// 程序启动时即可自动识别旧库、备份并按序升级。
+var orderedSchemaMigrations = []schemaMigrationStep{
+	{
+		Version:     "0001_normalized",
+		UserVersion: 1,
+	},
+	{
+		Version:     "0002_plugin_login_attempts_leases",
+		UserVersion: 2,
+		Apply:       applyMigration0002,
+	},
+	{
+		Version:     "0003_app_config",
+		UserVersion: 3,
+		Apply:       applyMigration0003,
+	},
+	{
+		Version:     "0004_status_monitor",
+		UserVersion: 4,
+		Apply:       applyMigration0004,
+	},
+	{
+		Version:     "0005_v105_auto_migration",
+		UserVersion: 5,
+		Apply:       applyMigration0005,
+	},
+}
+
+// AutoMigrateResult 描述自动检测并升级旧数据库的结果。
+type AutoMigrateResult struct {
+	PreviousVersion string
+	CurrentVersion  string
+	BackupPath      string
+	Upgraded        bool
+}
+
+func schemaVersionIndex(version string) int {
+	trimmed := strings.TrimSpace(version)
+	for i, step := range orderedSchemaMigrations {
+		if step.Version == trimmed {
+			return i
+		}
+	}
+	return -1
+}
+
+// IsKnownSchemaVersion 判断版本号是否在当前程序支持的演进链路中。
+func IsKnownSchemaVersion(version string) bool {
+	return schemaVersionIndex(version) >= 0
+}
+
+// CurrentSchemaVersion 读取当前数据库的最新 schema_migrations 版本号。
+func CurrentSchemaVersion(ctx context.Context, db *sql.DB) (string, bool, error) {
 	var migrationTable int
 	if err := db.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'").Scan(&migrationTable); err != nil {
+		return "", false, err
+	}
+	if migrationTable == 0 {
+		return "", false, nil
+	}
+	var currentVersion string
+	if err := db.QueryRowContext(ctx,
+		"SELECT version FROM schema_migrations ORDER BY applied_at DESC, rowid DESC LIMIT 1").Scan(&currentVersion); err != nil {
+		return "", true, err
+	}
+	return strings.TrimSpace(currentVersion), true, nil
+}
+
+// Migrate 创建新 schema，或把任意已知旧版规范化 schema 按序升级到当前版本。
+func Migrate(ctx context.Context, db *sql.DB) error {
+	currentVersion, hasTable, err := CurrentSchemaVersion(ctx, db)
+	if err != nil {
 		return err
 	}
-	if migrationTable != 0 {
-		var currentVersion string
-		err := db.QueryRowContext(ctx,
-			"SELECT version FROM schema_migrations ORDER BY applied_at DESC, rowid DESC LIMIT 1").Scan(&currentVersion)
-		if err != nil {
-			return err
+	if hasTable {
+		currentIdx := schemaVersionIndex(currentVersion)
+		if currentIdx < 0 {
+			return fmt.Errorf("不支持的 SQLite schema 版本（可能高于当前程序版本）: %s", currentVersion)
 		}
-		if currentVersion == SchemaVersion {
+		targetIdx := len(orderedSchemaMigrations) - 1
+		if currentIdx == targetIdx {
+			_, _ = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaUserVersion))
 			return nil
 		}
-		if currentVersion == "0003_app_config" {
-			return migrateFrom0003(ctx, db)
-		}
-		if currentVersion == "0002_plugin_login_attempts_leases" {
-			if err := migrateFrom0002(ctx, db); err != nil {
-				return err
+		for idx := currentIdx + 1; idx <= targetIdx; idx++ {
+			step := orderedSchemaMigrations[idx]
+			if err := runMigrationStep(ctx, db, step); err != nil {
+				return fmt.Errorf("升级数据库 schema 到 %s 失败: %w", step.Version, err)
 			}
-			return migrateFrom0003(ctx, db)
 		}
-		if currentVersion != "0001_normalized" {
-			return fmt.Errorf("不支持的 SQLite schema 版本: %s", currentVersion)
-		}
-		if err := migrateFrom0001(ctx, db); err != nil {
-			return err
-		}
-		return migrateFrom0003(ctx, db)
+		return nil
 	}
 	var existingTables int
 	if err := db.QueryRowContext(ctx,
@@ -194,6 +270,133 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("SQLite 文件已有业务表但缺少 schema_migrations；拒绝初始化覆盖")
 	}
 	return createInitialSchema(ctx, db)
+}
+
+// BackupAndAutoMigrate 检测已初始化数据库是否为旧版本；若是，先执行 WAL checkpoint 与自动备份，再升级到当前最新版本。
+func BackupAndAutoMigrate(ctx context.Context, dbPath string, db *sql.DB) (AutoMigrateResult, error) {
+	currentVersion, hasTable, err := CurrentSchemaVersion(ctx, db)
+	if err != nil {
+		return AutoMigrateResult{}, fmt.Errorf("读取数据库 schema 版本失败: %w", err)
+	}
+	if !hasTable {
+		return AutoMigrateResult{}, fmt.Errorf("数据库缺少规范化 schema_migrations，未初始化")
+	}
+	currentIdx := schemaVersionIndex(currentVersion)
+	if currentIdx < 0 {
+		return AutoMigrateResult{}, fmt.Errorf("数据库 schema 版本不受支持（可能来自更高版本程序）: %s", currentVersion)
+	}
+	if currentVersion == SchemaVersion {
+		_, _ = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaUserVersion))
+		return AutoMigrateResult{
+			PreviousVersion: currentVersion,
+			CurrentVersion:  SchemaVersion,
+			Upgraded:        false,
+		}, nil
+	}
+
+	var backupPath string
+	trimmedPath := strings.TrimSpace(dbPath)
+	if trimmedPath != "" && trimmedPath != ":memory:" {
+		_ = CheckpointWAL(ctx, db, "TRUNCATE")
+		backupPath, err = backupSQLiteFile(trimmedPath, currentVersion)
+		if err != nil {
+			return AutoMigrateResult{}, fmt.Errorf("升级前自动备份旧数据库失败: %w", err)
+		}
+	}
+
+	if err := Migrate(ctx, db); err != nil {
+		return AutoMigrateResult{
+			PreviousVersion: currentVersion,
+			BackupPath:      backupPath,
+		}, err
+	}
+	return AutoMigrateResult{
+		PreviousVersion: currentVersion,
+		CurrentVersion:  SchemaVersion,
+		BackupPath:      backupPath,
+		Upgraded:        true,
+	}, nil
+}
+
+func backupSQLiteFile(dbPath, oldVersion string) (string, error) {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return "", err
+	}
+	safeVer := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, oldVersion)
+	if safeVer == "" {
+		safeVer = "legacy"
+	}
+	stamp := time.Now().Format("20060102-150405")
+	backupPath := fmt.Sprintf("%s.bak-%s-%s", abs, safeVer, stamp)
+	for suffix := 1; ; suffix++ {
+		if _, statErr := os.Stat(backupPath); os.IsNotExist(statErr) {
+			break
+		}
+		backupPath = fmt.Sprintf("%s.bak-%s-%s-%d", abs, safeVer, stamp, suffix)
+	}
+
+	src, err := os.Open(abs)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+
+	tmpPath := backupPath + ".tmp"
+	dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := dst.Sync(); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Rename(tmpPath, backupPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return backupPath, nil
+}
+
+func runMigrationStep(ctx context.Context, db *sql.DB, step schemaMigrationStep) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if step.Apply != nil {
+		if err := step.Apply(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT OR REPLACE INTO schema_migrations(version, applied_at) VALUES(?, unixepoch('subsec') * 1000)",
+		step.Version); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if step.UserVersion > 0 {
+		_, _ = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", step.UserVersion))
+	}
+	return nil
 }
 
 func createInitialSchema(ctx context.Context, db *sql.DB) error {
@@ -216,20 +419,48 @@ func createInitialSchema(ctx context.Context, db *sql.DB) error {
 		SchemaVersion); err != nil {
 		return err
 	}
-	return tx.Commit()
-}
-
-func migrateFrom0001(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	_, _ = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaUserVersion))
+	return nil
+}
+
+func columnExists(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func applyMigration0002(ctx context.Context, tx *sql.Tx) error {
+	for _, col := range []string{"last_seen_at", "lease_expires_at"} {
+		exists, err := columnExists(ctx, tx, "plugin_online_sessions", col)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE plugin_online_sessions ADD COLUMN "+col+" INTEGER"); err != nil {
+				return err
+			}
+		}
+	}
 	for _, statement := range []string{
-		"ALTER TABLE plugin_online_sessions ADD COLUMN last_seen_at INTEGER",
-		"ALTER TABLE plugin_online_sessions ADD COLUMN lease_expires_at INTEGER",
 		"UPDATE plugin_online_sessions SET login_at = NULL,last_seen_at = NULL,lease_expires_at = NULL",
-		`CREATE TABLE plugin_login_attempts (
+		`CREATE TABLE IF NOT EXISTS plugin_login_attempts (
 			attempt_id TEXT PRIMARY KEY,
 			server_id TEXT NOT NULL,
 			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -237,45 +468,24 @@ func migrateFrom0001(ctx context.Context, db *sql.DB) error {
 			confirmed_at INTEGER,
 			created_at INTEGER NOT NULL
 		)`,
-		"CREATE INDEX idx_plugin_login_attempts_expiry ON plugin_login_attempts(expires_at)",
-		"CREATE INDEX idx_plugin_login_attempts_server_user ON plugin_login_attempts(server_id,user_id)",
+		"CREATE INDEX IF NOT EXISTS idx_plugin_login_attempts_expiry ON plugin_login_attempts(expires_at)",
+		"CREATE INDEX IF NOT EXISTS idx_plugin_login_attempts_server_user ON plugin_login_attempts(server_id,user_id)",
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "CREATE TABLE app_config (key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL)"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations(version, applied_at) VALUES(?, unixepoch('subsec') * 1000)", "0003_app_config"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
-func migrateFrom0002(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "CREATE TABLE app_config (key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL)"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations(version, applied_at) VALUES(?, unixepoch('subsec') * 1000)", "0003_app_config"); err != nil {
-		return err
-	}
-	return tx.Commit()
+func applyMigration0003(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL)")
+	return err
 }
 
-func migrateFrom0003(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+func applyMigration0004(ctx context.Context, tx *sql.Tx) error {
 	for _, statement := range []string{
-		`CREATE TABLE status_samples (
+		`CREATE TABLE IF NOT EXISTS status_samples (
 			id INTEGER PRIMARY KEY,
 			server_key TEXT NOT NULL,
 			server_name TEXT NOT NULL,
@@ -286,9 +496,9 @@ func migrateFrom0003(ctx context.Context, db *sql.DB) error {
 			status_json TEXT NOT NULL,
 			checked_at INTEGER NOT NULL
 		)`,
-		"CREATE INDEX idx_status_samples_server_time ON status_samples(server_key, checked_at DESC)",
-		"CREATE INDEX idx_status_samples_checked_at ON status_samples(checked_at)",
-		`CREATE TABLE status_alert_state (
+		"CREATE INDEX IF NOT EXISTS idx_status_samples_server_time ON status_samples(server_key, checked_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_status_samples_checked_at ON status_samples(checked_at)",
+		`CREATE TABLE IF NOT EXISTS status_alert_state (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			outage_started_at INTEGER,
 			alert_sent_at INTEGER,
@@ -299,8 +509,19 @@ func migrateFrom0003(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations(version, applied_at) VALUES(?, unixepoch('subsec') * 1000)", SchemaVersion); err != nil {
-		return err
+	return nil
+}
+
+func applyMigration0005(ctx context.Context, tx *sql.Tx) error {
+	// v1.0.5 引入自动识别旧库并按序升级机制：确保基础配置表与索引完整存在，不修改已有业务数据。
+	for _, statement := range []string{
+		"CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL)",
+		"CREATE INDEX IF NOT EXISTS idx_status_samples_server_time ON status_samples(server_key, checked_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_status_samples_checked_at ON status_samples(checked_at)",
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
 	}
-	return tx.Commit()
+	return nil
 }

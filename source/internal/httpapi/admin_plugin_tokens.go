@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -13,9 +14,7 @@ import (
 
 func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
 	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
@@ -24,7 +23,7 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 	}
 
 	tokens := plugin.NewTokenStore(s.DB)
-	if r.Method == http.MethodGet {
+	writeTokenList := func() {
 		items, err := tokens.List(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件令牌失败"})
@@ -59,16 +58,49 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 			"success": true, "serverID": serverID, "tokens": items,
 			"whitelistURL": whitelistURL, "couponURL": couponURL,
 		})
+	}
+	if r.Method == http.MethodGet {
+		writeTokenList()
 		return
 	}
 
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
+		return
+	}
+	trimmedBody := strings.TrimSpace(string(rawBody))
+	if trimmedBody == "" || trimmedBody == "{}" {
+		writeTokenList()
+		return
+	}
 	var input struct {
+		Action    string `json:"action"`
 		Scope     string `json:"scope"`
 		APIHost   string `json:"apiHost"`
 		ExpiresAt string `json:"expiresAt"`
+		TokenID   string `json:"tokenId"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&input); err != nil {
+	if err := json.Unmarshal([]byte(trimmedBody), &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(input.Action))
+	if action == "list" || (action == "" && strings.TrimSpace(input.Scope) == "" && strings.TrimSpace(input.TokenID) == "") {
+		writeTokenList()
+		return
+	}
+	if action == "revoke" {
+		tokenID := strings.TrimSpace(input.TokenID)
+		if tokenID == "" || strings.Contains(tokenID, "/") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "令牌 ID 无效"})
+			return
+		}
+		if err := tokens.Revoke(r.Context(), tokenID); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "撤销插件令牌失败"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "token_id": tokenID})
 		return
 	}
 	scope := plugin.Scope(strings.TrimSpace(input.Scope))
@@ -118,9 +150,7 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAdminPluginToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodDelete {
-		w.Header().Set("Allow", "DELETE")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.allowPOSTOrLegacy(w, r, http.MethodDelete) {
 		return
 	}
 	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {

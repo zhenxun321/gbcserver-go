@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -14,8 +15,19 @@ type windowsInstanceLock struct {
 	handle windows.Handle
 }
 
-func acquireInstanceLock() (instanceLock, error) {
+func acquireInstanceLock(_ string) (instanceLock, error) {
 	return acquireWindowsInstanceLock(`Global\GBCServer.Instance`)
+}
+
+func windowsInstanceLockSDDL() string {
+	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err == nil && tokenUser != nil && tokenUser.User.Sid != nil {
+		sid := strings.TrimSpace(tokenUser.User.Sid.String())
+		if sid != "" {
+			return fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)", sid)
+		}
+	}
+	return "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)"
 }
 
 func acquireWindowsInstanceLock(instanceName string) (instanceLock, error) {
@@ -23,7 +35,7 @@ func acquireWindowsInstanceLock(instanceName string) (instanceLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("构造系统单实例锁名称失败: %w", err)
 	}
-	descriptor, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;WD)")
+	descriptor, err := windows.SecurityDescriptorFromString(windowsInstanceLockSDDL())
 	if err != nil {
 		return nil, fmt.Errorf("设置系统单实例锁权限失败: %w", err)
 	}

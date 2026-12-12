@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -106,5 +109,93 @@ func TestMigrateFrom0003AddsStatusMonitorTables(t *testing.T) {
 	var value string
 	if err := db.QueryRow("SELECT value FROM app_config WHERE key='siteName'").Scan(&value); err != nil || value != "嘎嘣脆综合管理系统" {
 		t.Fatalf("迁移不应改动管理员配置: value=%q err=%v", value, err)
+	}
+}
+
+func TestBackupAndAutoMigrateUpgradesLegacySchema(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "gbcserver.db")
+
+	db, err := OpenSQLite(dbPath, OpenOptions{MaxOpenConns: 1, BusyTimeoutMS: 5000})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer db.Close()
+
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("初始化 schema 失败: %v", err)
+	}
+
+	// 写入业务数据并模拟 v1.0.4 (0004_status_monitor) 旧库状态
+	if err := (ConfigStore{DB: db}).Set(ctx, "serverID", "survival-legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE schema_migrations SET version = '0004_status_monitor' WHERE version = ?", SchemaVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := BackupAndAutoMigrate(ctx, dbPath, db)
+	if err != nil {
+		t.Fatalf("自动升级旧库失败: %v", err)
+	}
+	if !res.Upgraded {
+		t.Fatalf("期望 Upgraded=true，得到 %+v", res)
+	}
+	if res.PreviousVersion != "0004_status_monitor" || res.CurrentVersion != SchemaVersion {
+		t.Fatalf("版本转换不符合预期: %+v", res)
+	}
+	if res.BackupPath == "" || !strings.Contains(filepath.Base(res.BackupPath), ".bak-0004_status_monitor-") {
+		t.Fatalf("备份文件路径不符合预期: %q", res.BackupPath)
+	}
+	info, err := os.Stat(res.BackupPath)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("备份文件应存在且非空: err=%v info=%v", err, info)
+	}
+
+	var userVersion int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion); err != nil {
+		t.Fatal(err)
+	}
+	if userVersion != SchemaUserVersion {
+		t.Fatalf("PRAGMA user_version=%d，期望 %d", userVersion, SchemaUserVersion)
+	}
+
+	val, ok, err := (ConfigStore{DB: db}).Get(ctx, "serverID")
+	if err != nil || !ok || val != "survival-legacy" {
+		t.Fatalf("升级后业务数据丢失: val=%q ok=%v err=%v", val, ok, err)
+	}
+
+	// 再次执行应幂等，不再重复升级或备份
+	second, err := BackupAndAutoMigrate(ctx, dbPath, db)
+	if err != nil {
+		t.Fatalf("幂等检测失败: %v", err)
+	}
+	if second.Upgraded || second.BackupPath != "" || second.CurrentVersion != SchemaVersion {
+		t.Fatalf("最新版本库不应再次触发升级或备份: %+v", second)
+	}
+}
+
+func TestBackupAndAutoMigrateRejectsUnknownFutureSchema(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "future.db")
+
+	db, err := OpenSQLite(dbPath, OpenOptions{MaxOpenConns: 1, BusyTimeoutMS: 5000})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer db.Close()
+
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("初始化 schema 失败: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO schema_migrations(version, applied_at) VALUES('9999_future_schema', 9999999999999)"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := BackupAndAutoMigrate(ctx, dbPath, db); err == nil {
+		t.Fatal("未知/更高版本 schema 应被安全拒绝")
 	}
 }

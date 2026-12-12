@@ -68,6 +68,17 @@ func (s *Server) PruneExpiredState(now time.Time) int {
 	}
 	s.failureMu.Unlock()
 
+	s.webFailureMu.Lock()
+	for key, failure := range s.webLoginFailures {
+		locked := failure.lockUntil.After(now)
+		inWindow := now.Sub(failure.windowAt) <= webLoginFailureWindow
+		if !locked && !inWindow {
+			delete(s.webLoginFailures, key)
+			removed++
+		}
+	}
+	s.webFailureMu.Unlock()
+
 	s.adminTOTPEnrollMu.Lock()
 	for key, enrollment := range s.adminTOTPEnrollments {
 		if !enrollment.ExpiresAt.After(now) {

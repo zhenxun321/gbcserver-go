@@ -160,6 +160,16 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 }
 
 func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
+	hostCounts := make(map[string]int, len(s.Config.StatusServers))
+	for _, configured := range s.Config.StatusServers {
+		recordType, err := NormalizeStatusRecordType(configured.RecordType)
+		if err != nil {
+			recordType = StatusRecordTypeA
+		}
+		if recordType != StatusRecordTypeSRV {
+			hostCounts[configured.Host]++
+		}
+	}
 	targets := make([]statusTarget, 0, len(s.Config.StatusServers))
 	for _, configured := range s.Config.StatusServers {
 		recordType, err := NormalizeStatusRecordType(configured.RecordType)
@@ -182,7 +192,7 @@ func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
 			continue
 		}
 		port := configured.DefaultPort
-		if err := s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Name).Scan(&port); err != nil {
+		if err := s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Name).Scan(&port); err != nil && hostCounts[configured.Host] == 1 {
 			_ = s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Host).Scan(&port)
 		}
 		key := net.JoinHostPort(configured.Host, strconv.Itoa(port))
@@ -358,16 +368,16 @@ func (s *Server) statusHistory(ctx context.Context, key string, now time.Time) (
 }
 
 type statusAlertRuntimeConfig struct {
-	AlertAfter         time.Duration
-	EmailEnabled       bool
-	Email              string
-	WebhookEnabled     bool
-	WebhookURL         string
-	WebhookMethod      string
-	WebhookHeaders     string
-	WebhookOutageBody  string
+	AlertAfter          time.Duration
+	EmailEnabled        bool
+	Email               string
+	WebhookEnabled      bool
+	WebhookURL          string
+	WebhookMethod       string
+	WebhookHeaders      string
+	WebhookOutageBody   string
 	WebhookRecoveryBody string
-	RecoveryEnabled    bool
+	RecoveryEnabled     bool
 }
 
 func (s *Server) loadStatusAlertRuntimeConfig(ctx context.Context) statusAlertRuntimeConfig {
