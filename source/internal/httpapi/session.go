@@ -12,7 +12,7 @@ type webSession struct {
 }
 
 type sessionStore struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	sessions map[string]webSession
 }
 
@@ -30,14 +30,19 @@ func (s *sessionStore) Get(id string) (string, bool) {
 	if id == "" {
 		return "", false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	now := time.Now()
+	s.mu.RLock()
 	session, ok := s.sessions[id]
+	s.mu.RUnlock()
 	if !ok {
 		return "", false
 	}
-	if !session.expires.After(time.Now()) {
-		delete(s.sessions, id)
+	if !session.expires.After(now) {
+		s.mu.Lock()
+		if current, exists := s.sessions[id]; exists && !current.expires.After(now) {
+			delete(s.sessions, id)
+		}
+		s.mu.Unlock()
 		return "", false
 	}
 	return session.username, true
@@ -83,7 +88,7 @@ func (s *sessionStore) Prune(now time.Time) int {
 }
 
 func (s *sessionStore) Len() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return len(s.sessions)
 }

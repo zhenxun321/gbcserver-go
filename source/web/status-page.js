@@ -122,9 +122,12 @@
     board.replaceChildren(element('p', `status-message${isError ? ' is-error' : ''}`, message));
   }
 
+  let lastFetchAt = 0;
+
   async function updateStatus() {
     if (isRefreshing) return;
     isRefreshing = true;
+    lastFetchAt = Date.now();
     const refreshButton = document.querySelector('#refreshStatus');
     refreshButton?.classList.add('is-refreshing');
     try {
@@ -179,7 +182,19 @@
     if (lastCheckedAt) updatedAt.textContent = formatTime(lastCheckedAt);
     updateCountdown();
   });
-  window.setInterval(updateCountdown, 1000);
-  window.setInterval(updateStatus, 15000);
+  window.setInterval(() => {
+    if (!document.hidden) updateCountdown();
+  }, 1000);
+  window.setInterval(() => {
+    if (!document.hidden) updateStatus();
+  }, 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      updateCountdown();
+      if (Date.now() - lastFetchAt >= 5000) {
+        updateStatus();
+      }
+    }
+  });
   updateStatus();
 })();

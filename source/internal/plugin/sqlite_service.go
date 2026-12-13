@@ -17,6 +17,7 @@ import (
 // SQLiteService 将白名单在线状态和兑换码事务落在规范化 SQLite 中。
 type SQLiteService struct {
 	DB                       *sql.DB
+	ReadDB                   *sql.DB
 	Now                      func() time.Time
 	LoginTimezoneOffsetHours int
 }
@@ -29,6 +30,13 @@ const (
 // NewSQLiteService 创建 SQLite 插件领域服务。
 func NewSQLiteService(db *sql.DB) *SQLiteService {
 	return &SQLiteService{DB: db, Now: time.Now, LoginTimezoneOffsetHours: 8}
+}
+
+func (s *SQLiteService) readDB() *sql.DB {
+	if s.ReadDB != nil {
+		return s.ReadDB
+	}
+	return s.DB
 }
 
 // AuthorizePlayer 由经过网页会话验证的 Web API 调用，创建或延长入服授权。
@@ -299,61 +307,147 @@ func (s *SQLiteService) Heartbeat(ctx context.Context, serverID string, username
 	if serverID == "" {
 		return HeartbeatResult{}, errors.New("server_id 不能为空")
 	}
+	result := HeartbeatResult{RejectedPlayers: []string{}}
+	type playerEntry struct {
+		name string
+		key  string
+	}
+	ordered := make([]playerEntry, 0, len(usernames))
+	seen := make(map[string]struct{}, len(usernames))
+	for _, raw := range usernames {
+		name := strings.TrimSpace(raw)
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		ordered = append(ordered, playerEntry{name: name, key: key})
+	}
+	if len(ordered) == 0 {
+		return result, nil
+	}
+
 	nowTime := s.now()
 	now := nowTime.UnixMilli()
+	nextLease := nowTime.Add(SessionLeaseTTL).UnixMilli()
+
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return HeartbeatResult{}, err
 	}
 	defer tx.Rollback()
-	result := HeartbeatResult{RejectedPlayers: []string{}}
-	seen := make(map[string]struct{}, len(usernames))
-	for _, username := range usernames {
-		username = strings.TrimSpace(username)
-		key := strings.ToLower(username)
-		if _, ok := seen[key]; ok {
-			continue
+
+	type sessionRow struct {
+		userID         int64
+		status         string
+		loginAt        sql.NullInt64
+		lastSeenAt     sql.NullInt64
+		leaseExpiresAt sql.NullInt64
+	}
+	rowsByKey := make(map[string]sessionRow, len(ordered))
+	const batchSize = 200
+	for start := 0; start < len(ordered); start += batchSize {
+		end := start + batchSize
+		if end > len(ordered) {
+			end = len(ordered)
 		}
-		seen[key] = struct{}{}
-		var userID int64
-		var status string
-		var loginAt, lastSeenAt, leaseExpiresAt sql.NullInt64
-		err := tx.QueryRowContext(ctx, `
-			SELECT u.id,u.status,s.login_at,s.last_seen_at,s.lease_expires_at
+		chunk := ordered[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, serverID)
+		for _, item := range chunk {
+			args = append(args, item.key)
+		}
+		rows, queryErr := tx.QueryContext(ctx, `
+			SELECT u.name_key, u.id, u.status, s.login_at, s.last_seen_at, s.lease_expires_at
 			FROM users u JOIN plugin_online_sessions s ON s.user_id = u.id
-			WHERE u.name_key = ? AND s.server_id = ? LIMIT 1`, key, serverID).
-			Scan(&userID, &status, &loginAt, &lastSeenAt, &leaseExpiresAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			result.RejectedPlayers = append(result.RejectedPlayers, username)
-			continue
+			WHERE s.server_id = ? AND u.name_key IN (`+placeholders+`)`, args...)
+		if queryErr != nil {
+			return HeartbeatResult{}, queryErr
 		}
-		if err != nil {
-			return HeartbeatResult{}, err
+		for rows.Next() {
+			var key string
+			var rec sessionRow
+			if scanErr := rows.Scan(&key, &rec.userID, &rec.status, &rec.loginAt, &rec.lastSeenAt, &rec.leaseExpiresAt); scanErr != nil {
+				rows.Close()
+				return HeartbeatResult{}, scanErr
+			}
+			rowsByKey[key] = rec
 		}
-		if status != "active" {
-			result.RejectedPlayers = append(result.RejectedPlayers, username)
+		if rowsErr := rows.Err(); rowsErr != nil {
+			rows.Close()
+			return HeartbeatResult{}, rowsErr
+		}
+		rows.Close()
+	}
+
+	renewKeepLoginIDs := make([]int64, 0, len(ordered))
+	renewResetLoginIDs := make([]int64, 0)
+	for _, item := range ordered {
+		rec, exists := rowsByKey[item.key]
+		if !exists || rec.status != "active" {
+			result.RejectedPlayers = append(result.RejectedPlayers, item.name)
 			continue
 		}
 		// 没有历史入服确认的授权记录不能只靠心跳开启计时。
-		if !lastSeenAt.Valid || !leaseExpiresAt.Valid {
+		if !rec.lastSeenAt.Valid || !rec.leaseExpiresAt.Valid {
 			continue
 		}
-		newLoginAt := now
-		if loginAt.Valid && (!leaseExpiresAt.Valid || leaseExpiresAt.Int64 > now) {
-			newLoginAt = loginAt.Int64
-		} else if loginAt.Valid && leaseExpiresAt.Valid && leaseExpiresAt.Int64 > loginAt.Int64 {
-			if err := s.accrueOnlineTime(ctx, tx, userID, loginAt.Int64, leaseExpiresAt.Int64); err != nil {
+		if rec.loginAt.Valid && rec.leaseExpiresAt.Int64 > now {
+			renewKeepLoginIDs = append(renewKeepLoginIDs, rec.userID)
+			continue
+		}
+		if rec.loginAt.Valid && rec.leaseExpiresAt.Int64 > rec.loginAt.Int64 {
+			if err := s.accrueOnlineTime(ctx, tx, rec.userID, rec.loginAt.Int64, rec.leaseExpiresAt.Int64); err != nil {
 				return HeartbeatResult{}, err
 			}
 		}
+		renewResetLoginIDs = append(renewResetLoginIDs, rec.userID)
+	}
+
+	for start := 0; start < len(renewKeepLoginIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(renewKeepLoginIDs) {
+			end = len(renewKeepLoginIDs)
+		}
+		chunk := renewKeepLoginIDs[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+4)
+		args = append(args, now, nextLease, now, serverID)
+		for _, uid := range chunk {
+			args = append(args, uid)
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE plugin_online_sessions
-			SET login_at = ?,last_seen_at = ?,lease_expires_at = ?,updated_at = ?
-			WHERE server_id = ? AND user_id = ?`,
-			newLoginAt, now, nowTime.Add(SessionLeaseTTL).UnixMilli(), now, serverID, userID); err != nil {
+			SET last_seen_at = ?, lease_expires_at = ?, updated_at = ?
+			WHERE server_id = ? AND user_id IN (`+placeholders+`)`, args...); err != nil {
 			return HeartbeatResult{}, err
 		}
 	}
+
+	for start := 0; start < len(renewResetLoginIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(renewResetLoginIDs) {
+			end = len(renewResetLoginIDs)
+		}
+		chunk := renewResetLoginIDs[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+5)
+		args = append(args, now, now, nextLease, now, serverID)
+		for _, uid := range chunk {
+			args = append(args, uid)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE plugin_online_sessions
+			SET login_at = ?, last_seen_at = ?, lease_expires_at = ?, updated_at = ?
+			WHERE server_id = ? AND user_id IN (`+placeholders+`)`, args...); err != nil {
+			return HeartbeatResult{}, err
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return HeartbeatResult{}, err
 	}

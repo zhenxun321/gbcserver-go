@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: GBC Server API
-  version: 1.0.0
+  version: 1.0.7
   description: >-
-    GBC Server 当前 HTTP 契约。版本号表示本文档的契约修订号，不表示 URL
-    中存在 /v1 前缀。Web、内网白名单和内网兑换使用独立 listener；插件 listener
-    使用 HTTP，仅供受信私网连接。管理员页面入口可由管理员配置，不属于 API 路径。
+    GBC Server v1.0.7 HTTP 契约。除 GET /healthz 与静态资源外，所有 Web/Admin API
+    默认采用 POST-only 模式（allowLegacyGetAPI=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
+    Web（支持 HTTP/2）、内网白名单和内网兑换使用独立 listener；插件 listener
+    使用内网 HTTP 并采用非阻塞后台重试，仅供受信私网连接。管理员页面入口可由管理员配置，不属于 API 路径。
 servers:
   - url: http://localhost:80
     description: Web/API listener（默认为 0.0.0.0:80）
@@ -368,6 +369,87 @@ paths:
         '401': { description: 管理员会话无效 }
         '500': { description: 当前用户开机自启操作失败 }
         '503': { description: 当前运行模式不支持或无法提交操作 }
+  /api/webLogout:
+    post:
+      tags: [Player]
+      summary: 玩家网页注销登录 / Player web logout
+      security: [{ WebSession: [] }]
+      responses:
+        '200': { description: 会话已注销 }
+  /api/admin/update:
+    post:
+      tags: [Admin]
+      summary: 查询或触发 GitHub Releases 新版本检测 / Check GitHub release updates
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action: { type: string, enum: [status, check] }
+      responses:
+        '200': { description: 返回当前版本、最新版本与检测时间 }
+        '401': { description: 管理员会话无效 }
+  /api/admin/backups/list:
+    post:
+      tags: [Admin]
+      summary: 列出数据库在线热备 ZIP / List database backup archives
+      security: [{ AdminSession: [] }]
+      responses:
+        '200': { description: 返回备份目录、最近错误与备份文件列表 }
+        '401': { description: 管理员会话无效 }
+  /api/admin/backups/create:
+    post:
+      tags: [Admin]
+      summary: 立即执行 SQLite VACUUM INTO 在线热备 / Create online SQLite backup ZIP
+      security: [{ AdminSession: [] }]
+      responses:
+        '200': { description: 热备创建完成并返回最新备份列表 }
+        '401': { description: 管理员会话无效 }
+  /api/admin/backups/download:
+    post:
+      tags: [Admin]
+      summary: 下载指定数据库备份 ZIP / Download a database backup ZIP
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename]
+              properties:
+                filename: { type: string }
+      responses:
+        '200':
+          description: ZIP 备份文件流
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '400': { description: 文件名无效 }
+        '401': { description: 管理员会话无效 }
+        '404': { description: 备份文件不存在 }
+  /api/admin/backups/delete:
+    post:
+      tags: [Admin]
+      summary: 删除指定数据库备份 ZIP / Delete a database backup ZIP
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename]
+              properties:
+                filename: { type: string }
+      responses:
+        '200': { description: 删除成功并返回最新备份列表 }
+        '400': { description: 文件名无效 }
+        '401': { description: 管理员会话无效 }
+        '404': { description: 备份文件不存在 }
   /api/userInfo:
     get:
       tags: [Player]

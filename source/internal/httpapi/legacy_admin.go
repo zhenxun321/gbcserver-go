@@ -125,6 +125,9 @@ func (s *Server) adminRetryAfter(key string, now time.Time) time.Duration {
 func (s *Server) recordAdminFailure(key string, now time.Time) time.Duration {
 	s.failureMu.Lock()
 	defer s.failureMu.Unlock()
+	if _, exists := s.adminFailures[key]; !exists {
+		pruneFailureMapLocked(s.adminFailures, now, 10*time.Minute, maxFailureTrackEntries)
+	}
 	failure := s.adminFailures[key]
 	if now.Sub(failure.windowAt) > 10*time.Minute {
 		failure = adminFailure{windowAt: now}
@@ -222,7 +225,7 @@ func (s *Server) handleAdminLegacyMethod(writer http.ResponseWriter, request *ht
 	ctx := request.Context()
 	switch method {
 	case "getAllUsers":
-		s.adminGetUsers(writer, ctx)
+		s.adminGetUsers(writer, ctx, params)
 	case "createUser":
 		s.adminCreateUser(writer, request, paramString(params["name"]), paramString(params["passwd"]), paramString(params["email"]))
 	case "activateUser", "banUser", "unbanUser":
@@ -244,7 +247,7 @@ func (s *Server) handleAdminLegacyMethod(writer http.ResponseWriter, request *ht
 	case "generateCoupon":
 		s.adminGenerateCoupon(writer, request)
 	case "getCoupons":
-		s.adminGetCoupons(writer, ctx)
+		s.adminGetCoupons(writer, ctx, params)
 	case "deleteCoupon":
 		s.adminDeleteCoupon(writer, ctx, paramString(params["code"]))
 	}
@@ -309,12 +312,43 @@ func (s *Server) adminCreateUser(writer http.ResponseWriter, request *http.Reque
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户失败"})
 		return
 	}
+	s.invalidateLeaderboardCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "用户已创建并激活"})
 }
 
-func (s *Server) adminGetUsers(writer http.ResponseWriter, ctx context.Context) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT name,email,status,join_date,online_time_ms,last_login,avatar_filename
-		FROM users ORDER BY id`)
+func parseOptionalPagination(params map[string]any) (limit int64, offset int64, paginated bool) {
+	if params == nil {
+		return 0, 0, false
+	}
+	rawLimit := strings.TrimSpace(paramString(params["limit"]))
+	if rawLimit == "" {
+		return 0, 0, false
+	}
+	parsedLimit, err := strconv.ParseInt(rawLimit, 10, 64)
+	if err != nil || parsedLimit <= 0 {
+		return 0, 0, false
+	}
+	if parsedLimit > 1000 {
+		parsedLimit = 1000
+	}
+	parsedOffset := int64(0)
+	if rawOffset := strings.TrimSpace(paramString(params["offset"])); rawOffset != "" {
+		if v, offErr := strconv.ParseInt(rawOffset, 10, 64); offErr == nil && v >= 0 {
+			parsedOffset = v
+		}
+	}
+	return parsedLimit, parsedOffset, true
+}
+
+func (s *Server) adminGetUsers(writer http.ResponseWriter, ctx context.Context, params map[string]any) {
+	limit, offset, paginated := parseOptionalPagination(params)
+	query := `SELECT name,email,status,join_date,online_time_ms,last_login,avatar_filename FROM users ORDER BY id`
+	var args []any
+	if paginated {
+		query += ` LIMIT ? OFFSET ?`
+		args = []any{limit, offset}
+	}
+	rows, err := s.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "读取用户数据失败"})
 		return
@@ -335,7 +369,16 @@ func (s *Server) adminGetUsers(writer http.ResponseWriter, ctx context.Context) 
 		}
 		users = append(users, map[string]any{"name": name, "email": email, "status": status, "joinDate": joinDate, "onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "avatarPath": avatarURL})
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "users": users})
+	resp := map[string]any{"success": true, "users": users}
+	if paginated {
+		var total int64
+		if err := s.readDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&total); err == nil {
+			resp["total"] = total
+			resp["limit"] = limit
+			resp["offset"] = offset
+		}
+	}
+	writeJSON(writer, http.StatusOK, resp)
 }
 
 func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Context, method, name string) {
@@ -353,6 +396,7 @@ func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Cont
 	if status == "banned" {
 		s.sessions.DeleteUser(name)
 	}
+	s.invalidateLeaderboardCache()
 	message := map[string]string{"activateUser": "用户已激活", "banUser": "用户已封禁", "unbanUser": "用户已解封"}[method]
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": message})
 }
@@ -498,6 +542,7 @@ func (s *Server) adminAddShopItem(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "添加商品失败"})
 		return
 	}
+	s.invalidateShopItemsCache()
 	result := map[string]any{"id": id, "name": item.Name, "itemId": item.ItemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "createdAt": createdAt}
 	var total int
 	_ = s.DB.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM shop_items").Scan(&total)
@@ -569,6 +614,7 @@ func (s *Server) adminUpdateShopItem(writer http.ResponseWriter, request *http.R
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新商品失败"})
 		return
 	}
+	s.invalidateShopItemsCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品更新成功", "item": map[string]any{"id": item.ID, "name": item.Name, "itemId": item.ItemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": item.Description, "createdAt": createdAt, "updatedAt": updatedAt}})
 }
 
@@ -583,6 +629,7 @@ func (s *Server) adminDeleteShopItem(writer http.ResponseWriter, ctx context.Con
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
 		return
 	}
+	s.invalidateShopItemsCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品删除成功"})
 }
 
@@ -677,6 +724,7 @@ func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request,
 	}
 	if stock.Valid {
 		stock.Int64--
+		s.invalidateShopItemsCache()
 	}
 	item := map[string]any{"id": itemID, "name": name, "itemId": gameItem, "amount": amount, "points": cost, "stock": nil, "image": image, "description": description, "createdAt": createdAt}
 	if stock.Valid {
@@ -766,8 +814,15 @@ func (s *Server) adminGenerateCoupon(writer http.ResponseWriter, request *http.R
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "couponCode": code, "message": "兑换码生成成功"})
 }
 
-func (s *Server) adminGetCoupons(writer http.ResponseWriter, ctx context.Context) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT code,type,designated_player,expires_at,one_time_use,used,created_at FROM coupons ORDER BY rowid`)
+func (s *Server) adminGetCoupons(writer http.ResponseWriter, ctx context.Context, params map[string]any) {
+	limit, offset, paginated := parseOptionalPagination(params)
+	query := `SELECT code,type,designated_player,expires_at,one_time_use,used,created_at FROM coupons ORDER BY rowid`
+	var args []any
+	if paginated {
+		query += ` LIMIT ? OFFSET ?`
+		args = []any{limit, offset}
+	}
+	rows, err := s.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 		return
@@ -791,54 +846,87 @@ func (s *Server) adminGetCoupons(writer http.ResponseWriter, ctx context.Context
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 		return
 	}
-	// 先释放外层查询占用的连接，避免单连接 SQLite 的嵌套查询永久等待。
 	if err := rows.Close(); err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 		return
 	}
-	coupons := make([]map[string]any, 0, len(storedCoupons))
-	for _, coupon := range storedCoupons {
-		code, kind, expires, created := coupon.code, coupon.kind, coupon.expires, coupon.created
-		designated, oneTime, used := coupon.designated, coupon.oneTime, coupon.used
-		itemRows, err := s.DB.QueryContext(ctx, "SELECT item_id,amount FROM coupon_items WHERE coupon_code=? ORDER BY position", code)
-		if err != nil {
+
+	itemsByCode := make(map[string][]map[string]any, len(storedCoupons))
+	usagesByCode := make(map[string][]string, len(storedCoupons))
+	if len(storedCoupons) > 0 {
+		// 批量读取全部关联明细与核销记录，消除 2N+1 查询瓶颈。
+		itemRows, itemErr := s.readDB().QueryContext(ctx, "SELECT coupon_code,item_id,amount FROM coupon_items ORDER BY coupon_code,position")
+		if itemErr != nil {
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 			return
 		}
-		items := make([]map[string]any, 0)
 		for itemRows.Next() {
-			var itemID string
+			var couponCode, itemID string
 			var amount int64
-			if err := itemRows.Scan(&itemID, &amount); err != nil {
+			if scanErr := itemRows.Scan(&couponCode, &itemID, &amount); scanErr != nil {
 				itemRows.Close()
 				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 				return
 			}
-			items = append(items, map[string]any{"itemId": itemID, "amount": amount})
+			key := strings.ToUpper(couponCode)
+			itemsByCode[key] = append(itemsByCode[key], map[string]any{"itemId": itemID, "amount": amount})
 		}
-		itemRows.Close()
-		usageRows, err := s.DB.QueryContext(ctx, "SELECT username FROM coupon_usages WHERE coupon_code=? ORDER BY used_at", code)
-		if err != nil {
+		if rowsErr := itemRows.Err(); rowsErr != nil {
+			itemRows.Close()
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 			return
 		}
-		usedBy := make([]string, 0)
+		itemRows.Close()
+
+		usageRows, usageErr := s.readDB().QueryContext(ctx, "SELECT coupon_code,username FROM coupon_usages ORDER BY coupon_code,used_at")
+		if usageErr != nil {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
+			return
+		}
 		for usageRows.Next() {
-			var username string
-			if err := usageRows.Scan(&username); err != nil {
+			var couponCode, username string
+			if scanErr := usageRows.Scan(&couponCode, &username); scanErr != nil {
 				usageRows.Close()
 				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 				return
 			}
-			usedBy = append(usedBy, username)
+			key := strings.ToUpper(couponCode)
+			usagesByCode[key] = append(usagesByCode[key], username)
+		}
+		if rowsErr := usageRows.Err(); rowsErr != nil {
+			usageRows.Close()
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
+			return
 		}
 		usageRows.Close()
-		coupons = append(coupons, map[string]any{"code": code, "type": kind, "items": items, "designatedPlayer": nullStringValue(designated), "expiresAt": expires, "oneTimeUse": oneTime == 1, "createdAt": created, "used": used == 1, "usedBy": usedBy})
+	}
+
+	coupons := make([]map[string]any, 0, len(storedCoupons))
+	for _, coupon := range storedCoupons {
+		key := strings.ToUpper(coupon.code)
+		items := itemsByCode[key]
+		if items == nil {
+			items = make([]map[string]any, 0)
+		}
+		usedBy := usagesByCode[key]
+		if usedBy == nil {
+			usedBy = make([]string, 0)
+		}
+		coupons = append(coupons, map[string]any{"code": coupon.code, "type": coupon.kind, "items": items, "designatedPlayer": nullStringValue(coupon.designated), "expiresAt": coupon.expires, "oneTimeUse": coupon.oneTime == 1, "createdAt": coupon.created, "used": coupon.used == 1, "usedBy": usedBy})
 	}
 	writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
 	writer.Header().Set("Pragma", "no-cache")
 	writer.Header().Set("Expires", "0")
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "coupons": coupons})
+	resp := map[string]any{"success": true, "coupons": coupons}
+	if paginated {
+		var total int64
+		if err := s.readDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM coupons").Scan(&total); err == nil {
+			resp["total"] = total
+			resp["limit"] = limit
+			resp["offset"] = offset
+		}
+	}
+	writeJSON(writer, http.StatusOK, resp)
 }
 
 func (s *Server) adminDeleteCoupon(writer http.ResponseWriter, ctx context.Context, code string) {

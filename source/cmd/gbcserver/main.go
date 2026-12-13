@@ -383,10 +383,10 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 }
 
 func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error, sharedDB *sql.DB) int {
-	return runWebServeWithOptions(args, ctx, ready, adminControl, sharedDB, nil)
+	return runWebServeWithOptions(args, ctx, ready, adminControl, sharedDB, nil, nil)
 }
 
-func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error, sharedDB *sql.DB, pluginBridge *pluginRuntimeBridge) int {
+func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error, sharedDB, sharedReadDB *sql.DB, pluginBridge *pluginRuntimeBridge) int {
 	flags := newCommandFlags("web-serve", "[--data-dir <目录>] [--db <规范化SQLite>] [选项]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "默认存储根目录；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
@@ -457,6 +457,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		*tlsCertFile = filepath.Join(*dataDir, "server.pem")
 	}
 	db := sharedDB
+	readDB := sharedReadDB
 	if db == nil {
 		var err error
 		db, err = openNormalizedDB(*dbPath)
@@ -466,7 +467,13 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		}
 		defer db.Close()
 	}
-	configStore := store.ConfigStore{DB: db}
+	if readDB == nil && strings.TrimSpace(*dbPath) != "" && strings.TrimSpace(*dbPath) != ":memory:" {
+		if pool, poolErr := store.OpenReadPool(*dbPath, 0); poolErr == nil {
+			readDB = pool
+			defer readDB.Close()
+		}
+	}
+	configStore := store.NewConfigStore(db, readDB)
 	loadConfigValue := func(key, fallback string) string {
 		value, ok, loadErr := configStore.Get(ctx, key)
 		if loadErr == nil && ok && strings.TrimSpace(value) != "" {
@@ -766,6 +773,8 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		StatusAlertRecoveryEnabled: statusAlertRecoveryEnabled, StatusAlertRecoveryExplicit: true,
 		MojangLookup:         mojangLookup,
 		DataDir:              *dataDir,
+		ReadDB:               readDB,
+		DBPath:               *dbPath,
 		PluginStatusProvider: pluginStatusProvider,
 	})
 	if err != nil {
@@ -1467,7 +1476,7 @@ func runPluginServeWithDB(args []string, ctx context.Context, ready chan<- strin
 	return 0
 }
 
-func runPluginServeManaged(args []string, ctx context.Context, sharedDB *sql.DB, opts plugin.ManagedOptions) {
+func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedReadDB *sql.DB, opts plugin.ManagedOptions) {
 	flags := newCommandFlags("plugin-serve", "[--data-dir <data目录>] [--db <SQLite>] [--whitelist-listen <IP:端口>] [--coupon-listen <IP:端口>]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "data 文件夹本身；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
@@ -1493,6 +1502,7 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB *sql.DB,
 	})
 
 	db := sharedDB
+	readDB := sharedReadDB
 	if db == nil {
 		var err error
 		db, err = openNormalizedDB(*dbPath)
@@ -1501,6 +1511,12 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB *sql.DB,
 			return
 		}
 		defer db.Close()
+	}
+	if readDB == nil && strings.TrimSpace(*dbPath) != "" && strings.TrimSpace(*dbPath) != ":memory:" {
+		if pool, poolErr := store.OpenReadPool(*dbPath, 0); poolErr == nil {
+			readDB = pool
+			defer readDB.Close()
+		}
 	}
 
 	retryInterval := opts.RetryInterval
@@ -1549,6 +1565,7 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB *sql.DB,
 			AllowedCIDRs:            pluginAllowedCIDRs,
 			SignTimezoneOffsetHours: signTimezoneOffset,
 			SignTimezoneExplicit:    signTimezoneExplicit,
+			ReadDB:                  readDB,
 		}, nil
 	}
 

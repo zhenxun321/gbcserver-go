@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -265,3 +266,74 @@ func TestCustomAlertWebhookDeliveryAndTestEndpoint(t *testing.T) {
 		t.Fatalf("目标返回 502 时测试接口应报错: %d %s", failRes.Code, failRes.Body.String())
 	}
 }
+
+func TestServerStatusIgnoresPreRestartPersistedSample(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := readStatusPacket(conn); err != nil {
+			return
+		}
+		if _, err := readStatusPacket(conn); err != nil {
+			return
+		}
+		jsonBody := `{"version":{"name":"Reloaded 1.21"},"players":{"online":1,"max":10},"description":{"text":"重载后在线"}}`
+		payload := append(encodeVarInt(0), encodeString(jsonBody)...)
+		_ = writeStatusPacket(conn, payload)
+	}()
+
+	server, db := testServer(t)
+	server.Config.StatusServers = []StatusServerConfig{{Name: "SRV线路", Host: "play.example.test", RecordType: StatusRecordTypeSRV}}
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	server.Config.StatusTimeout = 2 * time.Second
+	server.Config.SRVLookup = func(_ context.Context, _, _, _ string) (string, []*net.SRV, error) {
+		return "_minecraft._tcp.play.example.test.", []*net.SRV{{Target: "127.0.0.1.", Port: uint16(port)}}, nil
+	}
+
+	staleAt := time.Now().Add(-30 * time.Second).UnixMilli()
+	if _, err := db.Exec(`
+		INSERT INTO status_samples(server_key,server_name,host,port,online,status_json,checked_at)
+		VALUES('srv:play.example.test','SRV线路','play.example.test',25565,0,
+		'{"online":false,"source":"stale","error":"old error"}',?)`, staleAt); err != nil {
+		t.Fatal(err)
+	}
+
+	server.statusMonitorStarted = true
+	server.statusMonitorStartedAt = time.Now().UnixMilli()
+
+	request := httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("状态接口失败: %d %s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Success bool `json:"success"`
+		Servers []struct {
+			Online    bool   `json:"online"`
+			Source    string `json:"source"`
+			Version   string `json:"version"`
+			CheckedAt int64  `json:"checkedAt"`
+		} `json:"servers"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Success || len(result.Servers) != 1 {
+		t.Fatalf("返回结果异常: %+v", result)
+	}
+	line := result.Servers[0]
+	if !line.Online || line.Source != "direct" || line.Version != "Reloaded 1.21" || line.CheckedAt < server.statusMonitorStartedAt {
+		t.Fatalf("重载后测速页应忽略旧样本并实时刷新，实际=%+v", line)
+	}
+}
+

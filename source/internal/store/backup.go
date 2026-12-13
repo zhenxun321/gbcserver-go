@@ -54,6 +54,19 @@ func IsValidBackupFilename(name string) bool {
 	return true
 }
 
+// CreateHotBackupZipFromPath 在文件型 SQLite 场景下使用独立临时连接执行 VACUUM INTO，
+// 避免占用主写连接池（MaxOpenConns=1）导致在线请求与插件鉴权阻塞；内存库或未传路径时回退到 fallbackDB。
+func CreateHotBackupZipFromPath(ctx context.Context, dbPath string, fallbackDB *sql.DB, backupDir string, now time.Time) (BackupInfo, error) {
+	trimmedPath := strings.TrimSpace(dbPath)
+	if trimmedPath != "" && trimmedPath != ":memory:" {
+		if tempDB, err := OpenSQLite(trimmedPath, OpenOptions{MaxOpenConns: 1}); err == nil {
+			defer tempDB.Close()
+			return CreateHotBackupZip(ctx, tempDB, backupDir, now)
+		}
+	}
+	return CreateHotBackupZip(ctx, fallbackDB, backupDir, now)
+}
+
 // CreateHotBackupZip 使用 SQLite 在线热备（VACUUM INTO）生成独立一致的 .db 快照，再压缩为 .zip 归档。
 func CreateHotBackupZip(ctx context.Context, db *sql.DB, backupDir string, now time.Time) (BackupInfo, error) {
 	if db == nil {

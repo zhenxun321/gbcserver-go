@@ -11,8 +11,26 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	defaultTokenCacheTTL = 30 * time.Second
+	maxTokenCacheEntries = 512
+)
+
+// tokenCacheRev 在进程内任意 TokenStore 撤销令牌时递增，确保跨实例（Web 管理台与插件服务）立即失效缓存。
+var tokenCacheRev atomic.Uint64
+
+type cachedTokenEntry struct {
+	principal Principal
+	expiresAt *int64
+	revoked   bool
+	cachedAt  time.Time
+	rev       uint64
+}
 
 // Scope 是插件 token 的最小权限范围。
 type Scope string
@@ -58,13 +76,36 @@ type TokenRecord struct {
 
 // TokenStore 负责插件 token 的签发、校验和撤销。
 type TokenStore struct {
-	DB  *sql.DB
-	Now func() time.Time
+	DB       *sql.DB
+	ReadDB   *sql.DB
+	Now      func() time.Time
+	CacheTTL time.Duration
+	cacheMu  sync.RWMutex
+	cache    map[string]cachedTokenEntry
 }
 
 // NewTokenStore 创建 token 存储；Now 主要用于确定性的测试和迁移演练。
 func NewTokenStore(db *sql.DB) *TokenStore {
-	return &TokenStore{DB: db, Now: time.Now}
+	return &TokenStore{
+		DB:       db,
+		Now:      time.Now,
+		CacheTTL: defaultTokenCacheTTL,
+		cache:    make(map[string]cachedTokenEntry),
+	}
+}
+
+func (s *TokenStore) readDB() *sql.DB {
+	if s.ReadDB != nil {
+		return s.ReadDB
+	}
+	return s.DB
+}
+
+func (s *TokenStore) cacheTTL() time.Duration {
+	if s.CacheTTL > 0 {
+		return s.CacheTTL
+	}
+	return defaultTokenCacheTTL
 }
 
 // Issue 为指定游戏服签发一枚最小权限 token。
@@ -117,14 +158,33 @@ func (s *TokenStore) Authenticate(ctx context.Context, rawToken string, required
 		return Principal{}, ErrMissingToken
 	}
 
+	now := s.now()
+	nowMilli := now.UnixMilli()
+	tokenHash := hashToken(secret)
+	cacheKey := tokenHash + "\x00" + string(required)
+	currentRev := tokenCacheRev.Load()
+
+	s.cacheMu.RLock()
+	cached, ok := s.cache[cacheKey]
+	s.cacheMu.RUnlock()
+	if ok && cached.rev == currentRev && now.Sub(cached.cachedAt) < s.cacheTTL() {
+		if cached.revoked {
+			return Principal{}, ErrRevokedToken
+		}
+		if cached.expiresAt != nil && *cached.expiresAt <= nowMilli {
+			return Principal{}, ErrExpiredToken
+		}
+		return cached.principal, nil
+	}
+
 	var principal Principal
 	var scope string
 	var expiresAt, revokedAt sql.NullInt64
-	err := s.DB.QueryRowContext(ctx, `
+	err := s.readDB().QueryRowContext(ctx, `
 		SELECT token_id, server_id, scope, expires_at, revoked_at
 		FROM plugin_tokens
 		WHERE token_hash = ? AND scope = ?
-		LIMIT 1`, hashToken(secret), string(required)).
+		LIMIT 1`, tokenHash, string(required)).
 		Scan(&principal.TokenID, &principal.ServerID, &scope, &expiresAt, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrInvalidToken
@@ -132,13 +192,34 @@ func (s *TokenStore) Authenticate(ctx context.Context, rawToken string, required
 	if err != nil {
 		return Principal{}, fmt.Errorf("查询插件 token 失败: %w", err)
 	}
+	principal.Scope = Scope(scope)
+
+	entry := cachedTokenEntry{
+		principal: principal,
+		revoked:   revokedAt.Valid,
+		cachedAt:  now,
+		rev:       currentRev,
+	}
+	if expiresAt.Valid {
+		exp := expiresAt.Int64
+		entry.expiresAt = &exp
+	}
+	s.cacheMu.Lock()
+	if s.cache == nil {
+		s.cache = make(map[string]cachedTokenEntry)
+	}
+	if len(s.cache) >= maxTokenCacheEntries {
+		clear(s.cache)
+	}
+	s.cache[cacheKey] = entry
+	s.cacheMu.Unlock()
+
 	if revokedAt.Valid {
 		return Principal{}, ErrRevokedToken
 	}
-	if expiresAt.Valid && expiresAt.Int64 <= s.now().UnixMilli() {
+	if expiresAt.Valid && expiresAt.Int64 <= nowMilli {
 		return Principal{}, ErrExpiredToken
 	}
-	principal.Scope = Scope(scope)
 	return principal, nil
 }
 
@@ -169,6 +250,12 @@ func (s *TokenStore) Revoke(ctx context.Context, tokenID string) error {
 		s.now().UnixMilli(), tokenID); err != nil {
 		return fmt.Errorf("撤销插件 token 失败: %w", err)
 	}
+	tokenCacheRev.Add(1)
+	s.cacheMu.Lock()
+	if s.cache != nil {
+		clear(s.cache)
+	}
+	s.cacheMu.Unlock()
 	return nil
 }
 
@@ -177,7 +264,7 @@ func (s *TokenStore) List(ctx context.Context) ([]TokenRecord, error) {
 	if s == nil || s.DB == nil {
 		return nil, errors.New("token store 未初始化")
 	}
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT token_id, server_id, scope, created_at, expires_at, revoked_at
 		FROM plugin_tokens
 		ORDER BY created_at DESC, token_id`)

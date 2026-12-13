@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"compress/gzip"
+	"io"
 	"log"
 	"math"
 	"net"
@@ -16,6 +18,7 @@ const (
 	defaultAuthRateLimitBurst = 30
 	defaultMailRateLimitBurst = 10
 	defaultRateLimitWindow    = time.Minute
+	maxRateLimitBuckets       = 20000
 )
 
 // AccessLogEntry 表示脱敏后的单次 HTTP 请求访问日志，不含 query 参数、Cookie 或会话头。
@@ -81,6 +84,25 @@ func (l *ipRateLimiter) Allow(category, remoteIP string) (bool, time.Duration) {
 
 	bucket, ok := l.buckets[key]
 	if !ok {
+		if len(l.buckets) >= maxRateLimitBuckets {
+			staleAfter := l.window * 2
+			if staleAfter < 2*time.Minute {
+				staleAfter = 2 * time.Minute
+			}
+			for k, b := range l.buckets {
+				if now.Sub(b.lastSeen) >= staleAfter {
+					delete(l.buckets, k)
+				}
+			}
+			if len(l.buckets) >= maxRateLimitBuckets {
+				for k := range l.buckets {
+					delete(l.buckets, k)
+					if len(l.buckets) < maxRateLimitBuckets {
+						break
+					}
+				}
+			}
+		}
 		l.buckets[key] = &rateLimitBucket{
 			tokens:     float64(maxTokens - 1),
 			lastRefill: now,
@@ -176,9 +198,133 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	decided     bool
+	compressing bool
+}
+
+func shouldCompressContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	if ct == "" {
+		return true
+	}
+	switch {
+	case strings.HasPrefix(ct, "image/") && ct != "image/svg+xml":
+		return false
+	case strings.HasPrefix(ct, "video/"), strings.HasPrefix(ct, "audio/"):
+		return false
+	case ct == "application/zip", ct == "application/gzip", ct == "application/x-gzip", ct == "application/octet-stream", ct == "font/woff", ct == "font/woff2":
+		return false
+	default:
+		return true
+	}
+}
+
+func (g *gzipResponseWriter) decide(statusCode int, sniff []byte) {
+	if g.decided {
+		return
+	}
+	g.decided = true
+	if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified || (statusCode >= 100 && statusCode < 200) {
+		return
+	}
+	headers := g.ResponseWriter.Header()
+	if headers.Get("Content-Encoding") != "" {
+		return
+	}
+	ct := headers.Get("Content-Type")
+	if ct == "" && len(sniff) > 0 {
+		ct = http.DetectContentType(sniff)
+		headers.Set("Content-Type", ct)
+	}
+	if !shouldCompressContentType(ct) {
+		return
+	}
+	headers.Del("Content-Length")
+	headers.Set("Content-Encoding", "gzip")
+	headers.Add("Vary", "Accept-Encoding")
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(g.ResponseWriter)
+	g.gz = gz
+	g.compressing = true
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if !g.decided {
+		g.decide(code, nil)
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.decided {
+		g.decide(http.StatusOK, p)
+		g.ResponseWriter.WriteHeader(http.StatusOK)
+	}
+	if g.compressing && g.gz != nil {
+		return g.gz.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if g.compressing && g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.ResponseWriter
+}
+
+func acceptsGzipEncoding(r *http.Request) bool {
+	if r.Method == http.MethodHead {
+		return false
+	}
+	ae := strings.ToLower(r.Header.Get("Accept-Encoding"))
+	return strings.Contains(ae, "gzip")
+}
+
+func (s *Server) gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !acceptsGzipEncoding(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.Close()
+		next.ServeHTTP(gw, r)
+	})
+}
+
 func (s *Server) buildHandler(base http.Handler) http.Handler {
 	wrapped := s.rateLimitMiddleware(base)
 	wrapped = s.securityHeadersMiddleware(wrapped)
+	wrapped = s.gzipMiddleware(wrapped)
 	wrapped = s.recoverMiddleware(wrapped)
 	wrapped = s.accessLogMiddleware(wrapped)
 	return wrapped
@@ -230,12 +376,25 @@ func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
 			s.Config.AccessLogFunc(entry)
 			return
 		}
-		if entry.Path == "/healthz" && entry.Status < http.StatusBadRequest {
+		if (entry.Path == "/healthz" || isQuietStaticAccessLogPath(entry.Path)) && entry.Status < http.StatusBadRequest {
 			return
 		}
 		log.Printf("[HTTP] %s %s status=%d bytes=%d duration=%s remote=%s",
 			entry.Method, entry.Path, entry.Status, entry.Bytes, entry.Duration.Round(time.Millisecond), entry.RemoteIP)
 	})
+}
+
+func isQuietStaticAccessLogPath(path string) bool {
+	if strings.HasPrefix(path, "/avatars/") {
+		return true
+	}
+	lower := strings.ToLower(path)
+	for _, ext := range []string{".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {

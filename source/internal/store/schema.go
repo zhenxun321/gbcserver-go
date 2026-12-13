@@ -151,13 +151,16 @@ CREATE TABLE status_alert_state (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX idx_sign_history_date ON sign_history(sign_date);
+CREATE INDEX idx_users_status_online ON users(status, online_time_ms DESC);
+CREATE INDEX idx_sign_accounts_points ON sign_accounts(points DESC);
+CREATE INDEX idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_expires_at) WHERE login_at IS NOT NULL;
 `
 
 const (
 	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
-	SchemaVersion = "0005_v105_auto_migration"
+	SchemaVersion = "0006_v107_perf_indexes"
 	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
-	SchemaUserVersion = 5
+	SchemaUserVersion = 6
 )
 
 type schemaMigrationStep struct {
@@ -193,6 +196,11 @@ var orderedSchemaMigrations = []schemaMigrationStep{
 		Version:     "0005_v105_auto_migration",
 		UserVersion: 5,
 		Apply:       applyMigration0005,
+	},
+	{
+		Version:     "0006_v107_perf_indexes",
+		UserVersion: 6,
+		Apply:       applyMigration0006,
 	},
 }
 
@@ -521,6 +529,60 @@ func applyMigration0005(ctx context.Context, tx *sql.Tx) error {
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func tableExists(ctx context.Context, tx *sql.Tx, table string) (bool, error) {
+	var count int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func applyMigration0006(ctx context.Context, tx *sql.Tx) error {
+	// v1.0.7 高负载索引优化：加速排行榜排序与插件在线租约扫描，兼容精简旧库测试。
+	if ok, err := tableExists(ctx, tx, "users"); err != nil {
+		return err
+	} else if ok {
+		hasStatus, err := columnExists(ctx, tx, "users", "status")
+		if err != nil {
+			return err
+		}
+		hasOnline, err := columnExists(ctx, tx, "users", "online_time_ms")
+		if err != nil {
+			return err
+		}
+		if hasStatus && hasOnline {
+			if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_users_status_online ON users(status, online_time_ms DESC)"); err != nil {
+				return err
+			}
+		}
+	}
+	if ok, err := tableExists(ctx, tx, "sign_accounts"); err != nil {
+		return err
+	} else if ok {
+		if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_sign_accounts_points ON sign_accounts(points DESC)"); err != nil {
+			return err
+		}
+	}
+	if ok, err := tableExists(ctx, tx, "plugin_online_sessions"); err != nil {
+		return err
+	} else if ok {
+		hasLease, err := columnExists(ctx, tx, "plugin_online_sessions", "lease_expires_at")
+		if err != nil {
+			return err
+		}
+		hasLogin, err := columnExists(ctx, tx, "plugin_online_sessions", "login_at")
+		if err != nil {
+			return err
+		}
+		if hasLease && hasLogin {
+			if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_expires_at) WHERE login_at IS NOT NULL"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

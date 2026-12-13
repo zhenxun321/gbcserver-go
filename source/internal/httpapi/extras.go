@@ -108,6 +108,7 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
 	}
+	s.invalidateLeaderboardCache()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "avatarUrl": "/avatars/" + name})
 }
 
@@ -319,11 +320,45 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writePlain(w, 500, "Internal Server Error")
 		return
 	}
+	s.invalidateServerStatusResponse()
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) invalidateServerStatusResponse() {
+	s.statusRespMu.Lock()
+	s.statusRespJSON = nil
+	s.statusRespExpiresAt = time.Time{}
+	s.statusRespMu.Unlock()
+}
+
+func (s *Server) cachedServerStatusResponse() ([]byte, bool) {
+	s.statusRespMu.RLock()
+	defer s.statusRespMu.RUnlock()
+	if len(s.statusRespJSON) > 0 && time.Now().Before(s.statusRespExpiresAt) {
+		return s.statusRespJSON, true
+	}
+	return nil, false
+}
+
+func (s *Server) storeServerStatusResponse(payload []byte) {
+	ttl := s.Config.StatusCacheTTL
+	if ttl <= 0 || ttl > 15*time.Second {
+		ttl = 15 * time.Second
+	}
+	s.statusRespMu.Lock()
+	s.statusRespJSON = payload
+	s.statusRespExpiresAt = time.Now().Add(ttl)
+	s.statusRespMu.Unlock()
 }
 
 func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
+		return
+	}
+	if cached, ok := s.cachedServerStatusResponse(); ok {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached)
 		return
 	}
 	targets, err := s.statusTargets(r.Context())
@@ -342,6 +377,10 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取状态历史失败"})
 				return
+			}
+			if startedAt := s.statusMonitorStartTime(); startedAt > 0 && checkedAt < startedAt {
+				data = nil
+				checkedAt = 0
 			}
 		}
 		if data == nil {
@@ -391,11 +430,19 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		item["address"] = displayAddress
 		result = append(result, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	encoded, err := json.Marshal(map[string]any{
 		"success": true, "servers": result,
 		"samplingIntervalMs": s.Config.StatusMonitorInterval.Milliseconds(),
 		"nextSampleAt":       latestCheckedAt + s.Config.StatusMonitorInterval.Milliseconds(),
 	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "编码状态响应失败"})
+		return
+	}
+	s.storeServerStatusResponse(encoded)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(encoded)
 }
 func (s *Server) cachedStatus(key string) map[string]any {
 	s.statusMu.Lock()
@@ -472,8 +519,17 @@ func (s *Server) probeStatus(ctx context.Context, host string, port int) map[str
 func (s *Server) probeStatusTarget(ctx context.Context, target statusTarget) map[string]any {
 	started := time.Now()
 	dialHost, dialPort, resolvedViaSRV, srvErr := s.resolveStatusTarget(ctx, target)
-	omitPortForSRV := target.RecordType == StatusRecordTypeSRV && !resolvedViaSRV && target.Port == 0
-	data := s.probeStatusResult(ctx, dialHost, dialPort, target.Host, omitPortForSRV)
+	var data map[string]any
+	if target.RecordType == StatusRecordTypeSRV {
+		// SRV 线路仅走 DNS SRV 解析 + Minecraft TCP 直连探测，不调用第三方状态 API（部分 API 无法解析 SRV）。
+		handshakeHost := strings.TrimSuffix(strings.TrimSpace(target.Host), ".")
+		if strings.HasPrefix(strings.ToLower(handshakeHost), "_minecraft._tcp.") {
+			handshakeHost = handshakeHost[len("_minecraft._tcp."):]
+		}
+		data = s.probeDirectStatus(ctx, dialHost, dialPort, handshakeHost)
+	} else {
+		data = s.probeStatusResult(ctx, dialHost, dialPort, target.Host, false)
+	}
 	if data != nil {
 		if _, exists := data["latencyMs"]; !exists {
 			data["latencyMs"] = time.Since(started).Milliseconds()
@@ -498,30 +554,17 @@ func (s *Server) probeStatusTarget(ctx context.Context, target statusTarget) map
 }
 
 func (s *Server) probeStatusResult(ctx context.Context, dialHost string, dialPort int, handshakeHost string, omitPortForSRV bool) map[string]any {
-	probeCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	directResults := make(chan map[string]any, 1)
-	fallbackResults := make(chan map[string]any, 1)
-	go func() { directResults <- s.probeDirectStatus(probeCtx, dialHost, dialPort, handshakeHost) }()
-	go func() { fallbackResults <- s.probeStatusFallback(probeCtx, dialHost, dialPort, omitPortForSRV) }()
-
-	var direct map[string]any
-	for completed := 0; completed < 2; completed++ {
-		select {
-		case result := <-directResults:
-			direct = result
-			if online, ok := result["online"].(bool); ok && online {
-				return result
-			}
-		case result := <-fallbackResults:
-			if result != nil {
-				return result
-			}
-		case <-ctx.Done():
-			if direct != nil {
-				return direct
-			}
-			return statusProbeFailure(ctx.Err())
+	// 直连优先：Minecraft TCP 直连成功时直接返回，不再无意义并发请求全部第三方状态 API；
+	// 仅在直连失败或超时时才触发第三方 API 降级探测。
+	direct := s.probeDirectStatus(ctx, dialHost, dialPort, handshakeHost)
+	if direct != nil {
+		if online, ok := direct["online"].(bool); ok && online {
+			return direct
+		}
+	}
+	if ctx.Err() == nil {
+		if fallback := s.probeStatusFallback(ctx, dialHost, dialPort, omitPortForSRV); fallback != nil {
+			return fallback
 		}
 	}
 	if direct != nil {
@@ -641,10 +684,15 @@ func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host s
 		return nil, err
 	}
 	started := time.Now()
-	client := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+	client := s.statusHTTPClient
+	if client == nil {
+		client = &http.Client{}
+	}
+	clientCopy := *client
+	clientCopy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
-	}}
-	response, err := client.Do(request)
+	}
+	response, err := clientCopy.Do(request)
 	if err != nil {
 		return nil, err
 	}

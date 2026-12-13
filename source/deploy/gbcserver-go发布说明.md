@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.0.6
+# Gbcserver-Go v1.0.7
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,21 +6,17 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [新增] 数据库在线自动备份：基于 SQLite `VACUUM INTO` 在线热备并压缩为 ZIP（默认每 24 小时备份一次、保留最近 7 份、存放在数据目录 `backups/` 下，支持自定义目录与策略）；管理端支持立即备份、刷新列表、下载与删除。
-- [新增] 后台插件非阻塞启动、双端口独立重试与告警联动：白名单（`whitelistListen`）与兑换（`couponListen`）接口拆分为独立监听协程，插件未就绪或端口暂被占用不再阻塞 Web 服务启动与重载；后台每 15 秒自动重试，持续未就绪满 2 分钟自动复用现有邮件/Webhook 告警渠道发送异常通知并在就绪后发送恢复通知；管理后台同步展示各插件监听的实时就绪、重试与告警状态及顶部告警提示条。
-- [新增] 全系列跨平台/跨架构原生构建矩阵扩展至 23 个目标：覆盖 Windows（`386`/`amd64`/`arm64`）、Linux（`386`/`amd64`/`arm64`/`armv5`/`armv6`/`armv7`/`loong64` 龙芯/`ppc64le`/`riscv64`/`s390x`）、macOS（`amd64`/`arm64`）、FreeBSD（`386`/`amd64`/`arm`/`arm64`）、OpenBSD（`amd64`/`arm64`）、NetBSD（`amd64`）与 illumos（`amd64`）。
-- [修复] 服务器测速与前端界面显示修复：SRV 记录线路在测速与状态展示中不再拼接易误导的端口号；修复服务器测速卡片未铺满居中、管理端检查更新后“查看 Release”按钮文字未垂直居中以及“备用状态 API”折叠项缺少下拉倒三角提示的问题。
-- [修复] 全面加固 Windows 10/11 与 Windows Server 2016–2025 兼容性：托盘消息循环线程绑定、`windows/386` 32 位 `GetMessageW` 判定修复、鼠标悬停误弹菜单修复、`explorer.exe` 重启自动恢复托盘、Server Core/无桌面会话自动降级运行、切换 `NewLazySystemDLL` 防 DLL 劫持、非管理员 `Global\`/`Local\` 单实例锁自动回退以及控制台 UTF-8 编码初始化。
-- [更新] 升级纯 Go SQLite 驱动 `modernc.org/sqlite` 至 `v1.64.0`（`modernc.org/libc v1.80.1`），改善跨平台支持与底层性能。
+- [优化] SQLite 读写连接池分离与底层参数调优：主库写连接保持单连接串行化防 `SQLITE_BUSY`，新增独立只读连接池（`query_only=1`、按核数并发读），结合 `temp_store=MEMORY`、页缓存与 64 位 `mmap_size` 调优；Web 高频读接口与插件鉴权全面分流至只读池，并支持后台每 30 分钟自动执行非阻塞 `PASSIVE` WAL Checkpoint 与 `PRAGMA optimize`。
+- [优化] 内存配置快照与高频响应缓存：`app_config` 引入原子快照缓存与信任代理 CIDR 版本缓存，消除每请求重复查库；`/api/serverStatus`、`/api/leaderboard` 与商城商品列表接入预序列化 JSON 短缓存及单飞合并（singleflight），并在数据变更时自动失效。
+- [优化] 数据库索引、插件批量心跳与管理端分页：新增 schema v6 性能索引覆盖排行榜与在线会话清理；插件 `Heartbeat` 批量分块提交（200 条/批），插件令牌校验增加 30 秒 TTL 内存缓存与跨实例即时撤销机制；管理端优惠券查询消除 N+1 子查询，用户与优惠券列表支持可选 `limit`/`offset` 分页。
+- [优化] 传输层、并发锁与前端节流：新增池化 Gzip 压缩中间件与分级静态资源 `Cache-Control`；HTTPS Listener 启用 HTTP/2（ALPN `h2`）多路复用；会话存储升级 `sync.RWMutex`，限流桶与登录失败表加入容量上限防内存膨胀；状态探测改为直连 TCP 优先、失败再走备用 API；访问日志默认跳过 2xx/3xx 静态资源降噪；状态页前端接入 `Page Visibility` 后台标签页轮询节流。
 
 ## Changelog
 
-- [Added] Online SQLite database auto-backup using `VACUUM INTO` + ZIP archiving (enabled by default every 24h, keeping 7 recent backups under `<dataDir>/backups`, customizable in Admin settings) with POST management endpoints and Admin UI for immediate backup, listing, download, and deletion.
-- [Added] Non-blocking plugin startup with independent dual-port retry and alerting: whitelist (`whitelistListen`) and coupon (`couponListen`) listeners now start and retry independently in the background every 15 seconds without blocking Web startup or reload; sustained failures reaching 2 minutes trigger outage alerts (and recovery notifications once ready) via existing Email/Webhook alert channels, with live listener status cards and a global alert banner in the Admin UI.
-- [Added] Expanded native pure-Go release matrix to 23 targets: Windows (`386`/`amd64`/`arm64`), Linux (`386`/`amd64`/`arm64`/`armv5`/`armv6`/`armv7`/`loong64`/`ppc64le`/`riscv64`/`s390x`), macOS (`amd64`/`arm64`), FreeBSD (`386`/`amd64`/`arm`/`arm64`), OpenBSD (`amd64`/`arm64`), NetBSD (`amd64`), and illumos (`amd64`).
-- [Fixed] Server ping & Admin/Status UI polish: hid misleading port numbers on SRV-record targets during server ping/status display; fixed ping card full-width alignment, vertical alignment of the "View Release" button after update checks, and the missing dropdown triangle indicator on the fallback Status APIs accordion.
-- [Fixed] Hardened Windows 10/11 & Server 2016–2025 compatibility: OS-thread affinity for tray message loop, `windows/386` `GetMessageW` error check, `lParam` mouse event dispatch, `TaskbarCreated` tray recovery, graceful Server Core/headless fallback, `NewLazySystemDLL` loading, `Global\` to `Local\` mutex fallback for non-admin users, and UTF-8 console code page initialization.
-- [Updated] Upgraded pure-Go SQLite driver `modernc.org/sqlite` to `v1.64.0` (`modernc.org/libc v1.80.1`).
+- [Performance] SQLite read/write pool separation & tuning: keep the primary write connection serialized to prevent `SQLITE_BUSY`, add a dedicated concurrent read-only pool (`query_only=1`) with `temp_store=MEMORY`, page cache, and 64-bit `mmap_size` tuning; route hot HTTP/plugin read paths to the read pool and run periodic non-blocking `PASSIVE` WAL checkpoint + `PRAGMA optimize` every 30 minutes in background cleanup.
+- [Performance] In-memory config snapshot & hot-endpoint caching: added an atomic snapshot cache for `app_config` and versioned trusted-proxy CIDR cache to eliminate per-request config DB queries; added pre-encoded JSON caches with singleflight coalescing and write-through invalidation for `/api/serverStatus`, `/api/leaderboard`, and shop item listings.
+- [Performance] Schema v6 indexes, batched plugin heartbeats & admin pagination: added composite indexes for leaderboard sorting and online-session cleanup; batched plugin `Heartbeat` writes in chunks of 200 and cached plugin token auth (30s TTL with instant cross-instance revocation); eliminated N+1 queries in admin coupon listing and added optional `limit`/`offset` pagination for admin user/coupon endpoints.
+- [Performance] Transport, concurrency & frontend throttling: added pooled Gzip compression middleware and tiered static `Cache-Control` headers; enabled HTTP/2 (`h2` ALPN) on HTTPS listeners; upgraded session storage to `sync.RWMutex` and bounded rate-limit/failure maps against memory growth; prioritized direct TCP ping before fallback status APIs; reduced stdout contention by suppressing quiet 2xx/3xx static asset access logs by default; added Page Visibility polling throttling on the status page.
 
 ## 安装与启动
 

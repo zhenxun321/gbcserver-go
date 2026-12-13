@@ -80,6 +80,7 @@ type managedRuntime struct {
 	pluginDone chan struct{}
 	ready      chan string
 	db         *sql.DB
+	readDB     *sql.DB
 }
 
 func (r *managedRuntime) stop(webAlreadyExited bool) {
@@ -91,10 +92,9 @@ func (r *managedRuntime) stop(webAlreadyExited bool) {
 		<-r.webResults
 	}
 	<-r.pluginDone
-	if r.db != nil {
-		_ = r.db.Close()
-		r.db = nil
-	}
+	store.CloseReadWritePool(r.db, r.readDB)
+	r.db = nil
+	r.readDB = nil
 }
 
 type trayUpdate struct {
@@ -277,9 +277,14 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 }
 
 func startManagedRuntime(processContext context.Context, dataDir string, webArgs, pluginArgs []string, adminControl func(string) error) (*managedRuntime, error) {
-	sharedDB, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+	dbFilePath := filepath.Join(dataDir, "gbcserver.db")
+	sharedDB, err := openNormalizedDB(dbFilePath)
 	if err != nil {
 		return nil, err
+	}
+	sharedReadDB, readErr := store.OpenReadPool(dbFilePath, 0)
+	if readErr != nil {
+		sharedReadDB = sharedDB
 	}
 	serviceContext, cancel := context.WithCancel(processContext)
 	bridge := &pluginRuntimeBridge{}
@@ -289,13 +294,14 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 		pluginDone: make(chan struct{}),
 		ready:      make(chan string, 1),
 		db:         sharedDB,
+		readDB:     sharedReadDB,
 	}
 	go func() {
-		runtime.webResults <- serviceExit{name: "Web", code: runWebServeWithOptions(webArgs, serviceContext, runtime.ready, adminControl, sharedDB, bridge)}
+		runtime.webResults <- serviceExit{name: "Web", code: runWebServeWithOptions(webArgs, serviceContext, runtime.ready, adminControl, sharedDB, sharedReadDB, bridge)}
 	}()
 	go func() {
 		defer close(runtime.pluginDone)
-		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, plugin.ManagedOptions{
+		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, sharedReadDB, plugin.ManagedOptions{
 			OnStatusChange: bridge.SetStatuses,
 			OnAlert:        bridge.DispatchAlert,
 		})

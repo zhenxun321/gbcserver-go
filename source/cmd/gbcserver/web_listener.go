@@ -67,6 +67,7 @@ func serveWebListenersWithOptions(ctx context.Context, handler http.Handler, htt
 		tlsListener = tls.NewListener(httpsListener, &tls.Config{
 			Certificates: []tls.Certificate{*certificate},
 			MinVersion:   tls.VersionTLS12,
+			NextProtos:   []string{"h2", "http/1.1"},
 		})
 	}
 

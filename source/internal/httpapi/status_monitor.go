@@ -55,6 +55,7 @@ func (s *Server) StartStatusMonitor(ctx context.Context) {
 		return
 	}
 	s.statusMonitorStarted = true
+	s.statusMonitorStartedAt = time.Now().UnixMilli()
 	s.statusMu.Unlock()
 	go s.runStatusMonitor(ctx)
 }
@@ -63,6 +64,12 @@ func (s *Server) statusMonitorRunning() bool {
 	s.statusMu.Lock()
 	defer s.statusMu.Unlock()
 	return s.statusMonitorStarted
+}
+
+func (s *Server) statusMonitorStartTime() int64 {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	return s.statusMonitorStartedAt
 }
 
 func (s *Server) runStatusMonitor(ctx context.Context) {
@@ -104,7 +111,7 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 			go func() {
 				probeStarted := time.Now()
 				probeCtx, cancel := context.WithTimeout(ctx, s.Config.StatusTimeout+time.Second)
-				data := s.probeStatusTarget(probeCtx, targets[index])
+				data := s.probeStatusTargetSingleflight(probeCtx, targets[index])
 				cancel()
 				if _, ok := data["latencyMs"]; !ok {
 					data["latencyMs"] = time.Since(probeStarted).Milliseconds()
@@ -225,7 +232,11 @@ func (s *Server) resolveStatusTarget(ctx context.Context, target statusTarget) (
 		lookupCtx, cancel = context.WithTimeout(ctx, s.Config.StatusTimeout)
 		defer cancel()
 	}
-	_, records, err := lookup(lookupCtx, "minecraft", "tcp", strings.TrimSpace(target.Host))
+	queryHost := strings.TrimSuffix(strings.TrimSpace(target.Host), ".")
+	if strings.HasPrefix(strings.ToLower(queryHost), "_minecraft._tcp.") {
+		queryHost = queryHost[len("_minecraft._tcp."):]
+	}
+	_, records, err := lookup(lookupCtx, "minecraft", "tcp", queryHost)
 	if err == nil {
 		for _, record := range records {
 			if record == nil {
@@ -296,6 +307,9 @@ func (s *Server) persistStatusSample(ctx context.Context, target statusTarget, d
 		INSERT INTO status_samples(server_key,server_name,host,port,online,latency_ms,status_json,checked_at)
 		VALUES(?,?,?,?,?,?,?,?)`,
 		target.Key, target.Name, target.Host, samplePort, online, latencyValue, string(payload), checkedAt.UnixMilli())
+	if err == nil {
+		s.invalidateServerStatusResponse()
+	}
 	return err
 }
 
@@ -315,7 +329,7 @@ func statusLatency(value any) (int64, bool) {
 func (s *Server) latestStatusSample(ctx context.Context, key string) (map[string]any, int64, error) {
 	var payload string
 	var checkedAt int64
-	err := s.DB.QueryRowContext(ctx, `
+	err := s.readDB().QueryRowContext(ctx, `
 		SELECT status_json,checked_at FROM status_samples
 		WHERE server_key=? ORDER BY checked_at DESC,id DESC LIMIT 1`, key).Scan(&payload, &checkedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -333,7 +347,7 @@ func (s *Server) latestStatusSample(ctx context.Context, key string) (map[string
 
 func (s *Server) statusHistory(ctx context.Context, key string, now time.Time) (statusHistorySummary, error) {
 	var total, online int
-	if err := s.DB.QueryRowContext(ctx, `
+	if err := s.readDB().QueryRowContext(ctx, `
 		SELECT COUNT(*),COALESCE(SUM(online),0) FROM status_samples
 		WHERE server_key=? AND checked_at>=?`, key, now.Add(-statusHistoryWindow).UnixMilli()).Scan(&total, &online); err != nil {
 		return statusHistorySummary{}, err
@@ -342,7 +356,7 @@ func (s *Server) statusHistory(ctx context.Context, key string, now time.Time) (
 	if total > 0 {
 		summary.AvailabilityPercent = float64(online) * 100 / float64(total)
 	}
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT online,checked_at FROM status_samples
 		WHERE server_key=? ORDER BY checked_at DESC,id DESC LIMIT ?`, key, statusHistoryLimit)
 	if err != nil {

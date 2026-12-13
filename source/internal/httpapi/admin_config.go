@@ -213,26 +213,18 @@ func isLocalAdminSetupRequest(r *http.Request, strict bool) bool {
 }
 
 func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT key,value FROM app_config")
+	allCfg, err := s.configStore.GetAll(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	values := make(map[string]string)
-	for rows.Next() {
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			return nil, err
-		}
+	values := make(map[string]string, len(allCfg))
+	for key, value := range allCfg {
 		if key == "adminTOTPSecret" {
 			continue
 		}
 		if _, ok := adminEditableConfigKeys[key]; ok {
 			values[key] = value
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	if _, exists := values["mailEnabled"]; !exists {
 		if strings.TrimSpace(values["mailHost"]) != "" {
@@ -257,8 +249,7 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 			result[key] = value
 		}
 	}
-	var configured string
-	if err := s.DB.QueryRowContext(ctx, "SELECT value FROM app_config WHERE key='adminPasswordHash'").Scan(&configured); err == nil {
+	if configured, ok := allCfg["adminPasswordHash"]; ok {
 		result["adminPasswordConfigured"] = strings.TrimSpace(configured) != ""
 	} else {
 		result["adminPasswordConfigured"] = strings.TrimSpace(s.Config.AdminPasswordHash) != ""

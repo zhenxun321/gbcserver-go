@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"gbcserver/source/internal/store"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func reserveTCPPorts(t *testing.T, count int) []int {
@@ -161,3 +164,112 @@ func TestManagedStartPublishesControlWhenPluginPortIsOccupied(t *testing.T) {
 		t.Fatal("managed service did not stop after receiving control request")
 	}
 }
+
+func TestManagedAdminControlReloadRefreshesServerStatus(t *testing.T) {
+	ports := reserveTCPPorts(t, 3)
+	dataDir := prepareManagedTestData(t, ports[0], ports[1], ports[2])
+	db, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("reload-test-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.ConfigStore{DB: db}
+	for k, v := range map[string]string{
+		"adminUsername": "admin",
+		"adminPasswordHash": string(passwordHash),
+		"statusAPIs": "none",
+		"statusTimeout": "1s",
+		"statusServers": `[{"name":"旧线路","recordType":"a","host":"127.0.0.1","port":1}]`,
+	} {
+		if err := cfg.Set(context.Background(), k, v); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan int, 1)
+	go func() { result <- runManagedStart(dataDir, "", false) }()
+	defer func() {
+		_ = sendControlCommand(dataDir, "stop")
+		select {
+		case <-result:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+
+	controlPath := filepath.Join(dataDir, controlFileName)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(controlPath); err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(ports[0])
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. 管理员登录
+	loginResp, err := client.Post(baseURL+"/api/adminLogin", "application/json", strings.NewReader(`{"name":"admin","passwd":"reload-test-pass"}`))
+	if err != nil {
+		t.Fatalf("管理员登录失败: %v", err)
+	}
+	var loginBody struct {
+		Success bool   `json:"success"`
+		Session string `json:"session"`
+	}
+	if err := json.NewDecoder(loginResp.Body).Decode(&loginBody); err != nil || !loginBody.Success || loginBody.Session == "" {
+		loginResp.Body.Close()
+		t.Fatalf("管理员登录返回异常: %+v err=%v", loginBody, err)
+	}
+	loginResp.Body.Close()
+
+	// 2. 通过管理员配置接口更新状态目标
+	updateReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/admin/config", strings.NewReader(`{"action":"update","values":{"statusServers":"[{\"name\":\"新SRV线路\",\"recordType\":\"srv\",\"host\":\"play.reload.invalid\"}]"}}`))
+	updateReq.Header.Set("Content-Type", "application/json")
+	updateReq.Header.Set("X-Admin-Session", loginBody.Session)
+	updateResp, err := client.Do(updateReq)
+	if err != nil || updateResp.StatusCode != http.StatusOK {
+		t.Fatalf("更新状态目标失败: resp=%v err=%v", updateResp, err)
+	}
+	updateResp.Body.Close()
+
+	// 3. 通过管理员控制接口触发重新加载服务（应等效于 reload）
+	reloadReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/admin/control", strings.NewReader(`{"action":"reload"}`))
+	reloadReq.Header.Set("Content-Type", "application/json")
+	reloadReq.Header.Set("X-Admin-Session", loginBody.Session)
+	reloadResp, err := client.Do(reloadReq)
+	if err != nil || reloadResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("管理员触发重新加载失败: resp=%v err=%v", reloadResp, err)
+	}
+	reloadResp.Body.Close()
+
+	// 4. 轮询 /api/serverStatus 确认测速页数据已刷新为新线路
+	reloadDeadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(reloadDeadline) {
+		statusResp, err := client.Post(baseURL+"/api/serverStatus", "application/json", nil)
+		if err == nil {
+			var statusBody struct {
+				Success bool `json:"success"`
+				Servers []struct {
+					Name       string `json:"name"`
+					RecordType string `json:"recordType"`
+				} `json:"servers"`
+			}
+			if decodeErr := json.NewDecoder(statusResp.Body).Decode(&statusBody); decodeErr == nil && statusBody.Success && len(statusBody.Servers) == 1 && statusBody.Servers[0].Name == "新SRV线路" && statusBody.Servers[0].RecordType == "srv" {
+				statusResp.Body.Close()
+				return
+			}
+			statusResp.Body.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("管理员重新加载服务后，/api/serverStatus 未刷新为新配置的线路")
+}
+

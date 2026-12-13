@@ -92,7 +92,7 @@ func (s *Server) RunDatabaseBackup(ctx context.Context) (store.BackupInfo, int, 
 		s.recordBackupOutcome("", err)
 		return store.BackupInfo{}, 0, err
 	}
-	info, err := store.CreateHotBackupZip(ctx, s.DB, backupDir, time.Now())
+	info, err := store.CreateHotBackupZipFromPath(ctx, s.Config.DBPath, s.DB, backupDir, time.Now())
 	if err != nil {
 		s.recordBackupOutcome("", err)
 		return store.BackupInfo{}, 0, err

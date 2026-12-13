@@ -49,8 +49,8 @@ func (s *Server) handleAdminControl(w http.ResponseWriter, r *http.Request) {
 		message = "停止请求已发送"
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "message": message})
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-	_ = s.Config.AdminControl(input.Action)
+	_ = http.NewResponseController(w).Flush()
+	go func(action string) {
+		_ = s.Config.AdminControl(action)
+	}(input.Action)
 }

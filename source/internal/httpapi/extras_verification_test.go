@@ -3,12 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,3 +368,69 @@ func TestLegacyStatusAPIResponseShapes(t *testing.T) {
 		t.Fatal("minetools error 字段应视为失败")
 	}
 }
+
+func TestMinecraftStatusSRVSkipsFallbackAPIs(t *testing.T) {
+	var apiHits atomic.Int32
+	fallbackAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		apiHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"online":false,"error":"cannot resolve srv"}`))
+	}))
+	defer fallbackAPI.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := readStatusPacket(conn); err != nil {
+			return
+		}
+		if _, err := readStatusPacket(conn); err != nil {
+			return
+		}
+		jsonBody := `{"version":{"name":"Paper Direct SRV"},"players":{"online":2,"max":20},"description":{"text":"直连SRV"}}`
+		payload := append(encodeVarInt(0), encodeString(jsonBody)...)
+		_ = writeStatusPacket(conn, payload)
+	}()
+
+	server, _ := testServer(t)
+	server.Config.StatusServers = []StatusServerConfig{{Name: "SRV直连", Host: "play.example.test", RecordType: StatusRecordTypeSRV}}
+	server.Config.StatusAPIs = []StatusAPIConfig{{Name: "mock-fallback", URLTemplate: fallbackAPI.URL + "/{hostport}"}}
+	server.Config.StatusTimeout = 2 * time.Second
+	server.Config.SRVLookup = func(_ context.Context, _, _, _ string) (string, []*net.SRV, error) {
+		return "_minecraft._tcp.play.example.test.", []*net.SRV{{Target: "127.0.0.1.", Port: uint16(port)}}, nil
+	}
+
+	data := server.probeStatusTarget(context.Background(), statusTarget{
+		Name: "SRV直连", Host: "play.example.test", RecordType: StatusRecordTypeSRV, Key: "srv:play.example.test",
+	})
+	if online, _ := data["online"].(bool); !online || data["source"] != "direct" {
+		t.Fatalf("SRV 直连探测应在线且 source=direct，实际=%#v", data)
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("SRV 直连不应请求第三方状态 API，实际请求次数=%d", apiHits.Load())
+	}
+
+	// SRV 解析失败且直连失败时也不应请求第三方状态 API。
+	server.Config.SRVLookup = func(_ context.Context, _, _, _ string) (string, []*net.SRV, error) {
+		return "", nil, errors.New("no srv record")
+	}
+	failData := server.probeStatusTarget(context.Background(), statusTarget{
+		Name: "SRV失败", Host: "127.0.0.1", Port: 1, RecordType: StatusRecordTypeSRV, Key: "srv:fail.example.test",
+	})
+	if online, _ := failData["online"].(bool); online {
+		t.Fatalf("SRV 失败场景不应返回在线: %#v", failData)
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("SRV 失败时也不应请求第三方状态 API，实际请求次数=%d", apiHits.Load())
+	}
+}
+

@@ -12,12 +12,13 @@ Gbcserver-Go provides player login, check-ins, a points shop, server status, and
 ## Features
 
 - Player login, account details, daily check-ins, and a toggleable points shop
-- Minecraft server status and seven-day history, including SRV records and an optional port update webhook
+- Minecraft server status and seven-day history, including SRV records and an optional secret-authenticated port update webhook
 - Optional SMTP mail service with visual/HTML templates, live previews, and test emails
 - Status alerts via email and customizable webhooks (custom method, headers, outage/recovery templates, and one-click testing)
-- Runtime settings, administrator accounts (with optional TOTP 2FA), and plugin access token management
-- Whitelist and coupon features through separate Paper/Leaves plugins
-- SQLite storage for service settings and player data
+- Runtime settings, administrator accounts (with optional TOTP 2FA), plugin access token management, and GitHub release update checks
+- Online SQLite auto-backup (`VACUUM INTO` + ZIP archiving) with scheduled retention and Admin UI download/delete controls
+- Whitelist and coupon features through separate Paper/Leaves plugins, with non-blocking plugin listener startup, background retry, and outage/recovery alerting
+- High-load pure-Go architecture (zero CGO, 23 native cross-platform targets) with SQLite read/write pool separation, in-memory config snapshots, pre-encoded JSON caches, pooled Gzip, and HTTPS HTTP/2
 
 ## Install
 

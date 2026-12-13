@@ -11,7 +11,11 @@
 | 白名单 listener | `127.0.0.1:18094` | Minecraft 插件内网登录校验、入服确认、在线心跳与登出。 |
 | 兑换 listener | `127.0.0.1:18095` | 游戏服通过内网 HTTP 直接调用 CouponPlugin 的 `/api` 兑换接口。 |
 
-实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 接受 `0.0.0.0` 绑定全部 IPv4 网卡；白名单与兑换 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网，不信任 `X-Forwarded-For`。插件配置只需填写监听地址，不需要配置来源网段。跨机器部署时将插件 listener 绑定到 Go 服务端私网 IP，并用主机防火墙限制游戏服访问。插件 listener 使用内网 HTTP，不经公网反向代理。
+实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 默认绑定 `0.0.0.0`（可在管理端改为 `webListenHost`，如反代后改为 `127.0.0.1`），支持 `httpPort=0` 关闭明文 HTTP、`redirectHTTPS` 308 跳转与 HTTPS HTTP/2 多路复用；白名单与兑换 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网（可选配置 `pluginAllowedCIDRs` 进一步限定来源网段），不信任 `X-Forwarded-For`。插件 listener 采用非阻塞后台启动与每 15 秒独立重试，不经公网反向代理。
+
+> **请求方法说明（默认全面 POST）**：除 `GET /healthz`、静态资源与页面外，其余所有 Web/API 与管理端接口默认仅接受 `POST`（`allowLegacyGetAPI=false`），同时支持旧版 `GET`/`PUT`/`DELETE` 仅在管理端显式开启 `allowLegacyGetAPI=true` 时生效。Session 默认仅通过 `X-Web-Session` / `X-Admin-Session` 请求头传递（`allowLegacyQuerySession=false`）。
+>
+> **English:** Except for `GET /healthz` and static pages/assets, all Web and Admin API endpoints default to `POST`-only (`allowLegacyGetAPI=false`); legacy `GET`/`PUT`/`DELETE` methods require explicitly enabling `allowLegacyGetAPI=true`. Sessions are sent via `X-Web-Session` / `X-Admin-Session` headers by default (`allowLegacyQuerySession=false`).
 
 默认 TLS 证书链位于 `<data-dir>/server.pem`，私钥位于 `<data-dir>/server.key`。证书和私钥均有效时，HTTP 与 HTTPS 同时启动；缺少或无法识别证书时只启动 HTTP。替换证书后，可在管理员页面重新加载服务，或在 Windows PowerShell 运行 `.\gbcserver.exe reload`、在 Linux 运行 `./gbcserver reload`；自定义 `--data-dir` 时需传入同一目录。Linux 直接绑定 80/443 需要 root 或 `CAP_NET_BIND_SERVICE`；无该权限时可使用 `httpsport` 设置高位端口。
 
@@ -28,33 +32,37 @@ English: `{base}` refers to the Web/API base address.
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
 | `GET /healthz` | 无 | SQLite 可用时返回 `200 {"status":"ok"}`；数据库不可用时返回 `503`。 |
-| `GET /api/publicConfig` | 无 | 返回 `shopEnabled`（积分商城开关状态）及网页上传大小、商品数量和请求体限制，不包含密钥。 |
+| `POST /api/publicConfig` | 无 | 返回 `shopEnabled`（积分商城开关状态）及网页上传大小、商品数量和请求体限制，不包含密钥。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
 | `POST /api/webLogin` | 无 | 玩家网页登录。JSON `{ "username":"玩家名", "password":"口令" }`；成功返回 `success/session/username/message`。 |
-| `GET /api/userInfo` | Web session | 读取当前用户资料、积分、在线状态。Session 放在 `X-Web-Session`，也可用 query `session`；可附 `username`，但必须和 session 用户相同。 |
-| `GET` 或 `POST /api/sign` | Web session | 执行每日签到；用 `X-Web-Session` 传 session，可选 `username`。重复签到以 JSON `success:false` 返回。 |
-| `GET /api/signHistory` | Web session | 查询签到状态和历史。 |
-| `GET /api/leaderboard` | Web 或管理员 session | 查询积分/在线榜单。Session 可放 `X-Web-Session`、`X-Admin-Session` 或 query `session`。 |
+| `POST /api/webLogout` | Web session | 注销当前玩家 Web 会话。 |
+| `POST /api/userInfo` | Web session | 读取当前用户资料、积分、在线状态。Session 放在 `X-Web-Session`；可附 `username`，但必须和 session 用户相同。 |
+| `POST /api/sign` | Web session | 执行每日签到；用 `X-Web-Session` 传 session，可选 `username`。重复签到以 JSON `success:false` 返回。 |
+| `POST /api/signHistory` | Web session | 查询签到状态和历史。 |
+| `POST /api/leaderboard` | Web 或管理员 session | 查询积分/在线榜单（内置 20 秒预序列化缓存与 singleflight 合并）。Session 放 `X-Web-Session` 或 `X-Admin-Session`。 |
 | `POST /api/adminLogin` | 无 | 管理员登录，输入字段见下方示例。 |
-| `GET /api/admin/status` | 无 | 查询是否已完成管理员初始化；不会返回自定义管理员安全入口。 |
+| `POST /api/admin/status` | 无 | 查询是否已完成管理员初始化；不会返回自定义管理员安全入口。 |
 | `POST /api/admin/setup` | 未初始化且请求来自本机 | 仅接受 loopback TCP 连接；首次设置管理员账户和密码，`totpSecret` 可选。远程管理员请使用 SSH 端口转发。密码服务端生成 bcrypt 哈希后写入数据库。 |
 | `POST /api/admin/totp/begin` | 管理员 session | JSON 可选 `secret` 自定义 Base32 密钥，空值时随机生成；换绑已有密钥时还需 `currentCode`。密钥暂存于当前 session，确认验证码前不会写入配置。 |
 | `POST /api/admin/totp/confirm` | 管理员 session | 使用新验证码确认启用或换绑；换绑时当前验证码已在 begin 阶段验证。 |
 | `POST /api/admin/totp/disable` | 管理员 session | 使用管理员密码和当前验证码关闭双重验证。 |
-| `GET /api/admin/config` | 管理员 session | 读取数据库中的可编辑运行配置；密码哈希、TOTP secret、SMTP 密码、告警 Webhook 地址与自定义请求头只返回是否已配置（如 `statusAlertWebhookConfigured`、`statusAlertWebhookHeadersConfigured`）。 |
-| `PUT /api/admin/config` | 管理员 session | 写入可编辑运行配置；`adminPassword` 会立即转换为 bcrypt 哈希，不能直接写哈希。支持 `shopEnabled`、`portWebhookEnabled`、`webhookPath`、`mailEnabled`、`statusServers` 的 `recordType`（`a` / `srv`）、`mailTemplates`（可视化/HTML 双模式）及告警 Webhook 参数（`statusAlertWebhookMethod`、`statusAlertWebhookHeaders`、`statusAlertWebhookOutageBody`、`statusAlertWebhookRecoveryBody`）。修改端口、入口、Webhook 路径或 listener 后需重新加载服务。<br>**English:** Writes editable runtime settings, hashes `adminPassword` with bcrypt, and supports `shopEnabled`, `portWebhookEnabled`, `webhookPath`, `mailEnabled`, `statusServers.recordType` (`a` / `srv`), visual/HTML `mailTemplates`, and alert webhook parameters (`statusAlertWebhookMethod`, `statusAlertWebhookHeaders`, `statusAlertWebhookOutageBody`, `statusAlertWebhookRecoveryBody`). Reload the service after changing ports, entry points, webhook path, or listeners. |
-| `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。<br>**English:** Accepts `{ "scene":"register", "template":{...} }`; omit `template` to preview the saved version. Returns the subject, HTML, and plain text. |
-| `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP，向测试邮箱发送 HTML + 纯文本邮件。<br>**English:** Accepts `{ "to":"ops@example.com", "scene":"register", "template":{...} }`; omit `template` to send the saved version. Requires `mailEnabled` and valid SMTP settings. |
-| `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存的告警 Webhook 配置。使用示例线路数据发送一次测试告警并返回目标 HTTP 状态码。<br>**English:** Sends a test outage or recovery alert webhook using the provided fields (falling back to saved alert webhook settings) with sample server routes and returns the target HTTP status code. |
-| `GET /api/admin/plugin-tokens` | 管理员 session | 列出插件令牌元数据和当前服务 ID；不返回 secret 或摘要。 |
-| `POST /api/admin/plugin-tokens` | 管理员 session | 请求提供 `scope`、游戏服可访问的私网 IP `apiHost` 和可选 `expiresAt`；按当前 `serverID` 签发令牌，响应返回生成的 `apiURL` 和一次性 secret。 |
-| `DELETE /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌。 |
+| `POST /api/admin/config` | 管理员 session | 读取或写入可编辑运行配置（JSON `{"action":"get"}` 或 `{"action":"save","values":{...}}`；兼容 `GET`/`PUT` 需开启 `allowLegacyGetAPI`）。读取时同步返回 `pluginListeners` 实时就绪/重试/告警状态；密码哈希、TOTP secret、SMTP 密码、Webhook 密钥/地址/请求头仅返回 `*Configured` 布尔状态。写入支持全量开关、安全边界、自动备份与告警参数；修改端口、入口、Webhook 路径或 listener 后需重新加载服务。 |
+| `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。 |
+| `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP。 |
+| `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存配置，发送测试告警并返回目标 HTTP 状态码。 |
+| `POST /api/admin/update` | 管理员 session | JSON `{ "action":"status|check" }`；查询或立即触发 GitHub Releases 新版本检测（仅提示，不自动升级）。 |
+| `POST /api/admin/backups/list` | 管理员 session | 列出当前数据库自动/手动热备 ZIP 文件、目录与最近错误。 |
+| `POST /api/admin/backups/create` | 管理员 session | 立即执行 SQLite `VACUUM INTO` 在线热备并打包 ZIP。 |
+| `POST /api/admin/backups/download` | 管理员 session | JSON `{ "filename":"..." }`；下载指定备份 ZIP 文件。 |
+| `POST /api/admin/backups/delete` | 管理员 session | JSON `{ "filename":"..." }`；永久删除指定备份 ZIP 文件。 |
+| `POST /api/admin/plugin-tokens` | 管理员 session | JSON `{"action":"list"}` 列出令牌元数据与当前 `serverID`；`{"action":"issue","scope":"...","apiHost":"...","expiresAt":"..."}` 签发令牌并返回 `apiURL` 与一次性 secret。 |
+| `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetAPI`）。 |
 | `POST /api/admin/control` | 管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理。 |
 | `POST /api/uploadAvatar` | Web session | JSON `{ "username":"玩家名", "avatar":"data:image/png;base64,..." }`；Session 通过 `X-Web-Session` 或 JSON `session` 传入。仅接受有效 PNG，服务端会把头像缩放到最长边 256 像素并重新编码。 |
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
-| `GET /api/serverStatus` | 无 | 返回配置线路状态；支持 TCP、可选 `_minecraft._tcp` SRV 解析和配置的第三方 API。每条线路还包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。<br>**English:** Returns configured server status through TCP, optional `_minecraft._tcp` SRV resolution, and configured third-party APIs. Each server also includes `checkedAt`, seven-day `availabilityPercent`, `sampleCount7d`, and up to 60 recent `samples`; the top level includes `samplingIntervalMs` and `nextSampleAt`. SRV results include `recordType`, `address`, `resolvedHost`, `resolvedPort`, and `resolvedViaSRV`. |
-| `GET /ports` | 无 | 返回端口映射对象。 |
-| `GET <webhookPath>/health` | 无 | 线路端口更新 Webhook 健康探测。仅在 `portWebhookEnabled=true` 时可用，关闭时返回 404；`webhookPath` 默认 `/webhook/update-port`。 |
-| `POST <webhookPath>` | 无 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。更新已有 A/AAAA 线路对应的端口；body 或 query 提供 `name`、`host`、`port`。name 与 host 必须和服务配置匹配；SRV 线路直接走 DNS SRV 解析，不接受端口更新。与告警 Webhook 相互独立，建议在反向代理/防火墙限制来源。<br>**English:** Available only when `portWebhookEnabled=true` (returns 404 otherwise). Updates the port of an existing A/AAAA target using `name`, `host`, and `port` from the body or query. SRV targets resolve through DNS and reject port updates. Independent from alert webhooks; restrict access with a reverse proxy or firewall. |
+| `POST /api/serverStatus` | 无 | 返回配置线路状态（直连 TCP 优先，失败再走备用 API，并带预序列化缓存与 singleflight）；每条线路包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。 |
+| `POST /ports` | 无 | 返回端口映射对象。 |
+| `POST <webhookPath>/health` | 无 | 线路端口更新 Webhook 健康探测。仅在 `portWebhookEnabled=true` 时可用，关闭时返回 404；`webhookPath` 默认 `/webhook/update-port`。 |
+| `POST <webhookPath>` | 可选密钥 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。开启 `portWebhookAuthEnabled` 时需在 `X-Webhook-Secret` 或 `Authorization: Bearer` 中携带 `portWebhookSecret`。更新已有 A/AAAA 线路对应的端口；SRV 线路不接受端口更新。 |
 
 English: The administrator setup endpoint accepts requests only over loopback TCP and supports an optional `totpSecret`. Use SSH port forwarding for remote setup. The TOTP begin endpoint accepts an optional custom Base32 `secret`; when omitted or empty, it generates a random secret. Rebinding requires `currentCode`. Pending secrets stay in the current admin session and are persisted only after the confirm code succeeds. Each TOTP time step can be used once. Disabling TOTP requires the administrator password and current code. Administrator login accepts `totp` only when two-factor authentication is enabled.
 
@@ -77,7 +85,7 @@ curl -sS -X POST 'https://gbc.example.com/api/webLogin' \
 返回的 `session` 应由调用方安全保存，然后以 `X-Web-Session` 请求用户资料：
 
 ```sh
-curl -sS 'https://gbc.example.com/api/userInfo' \
+curl -sS -X POST 'https://gbc.example.com/api/userInfo' \
   -H 'X-Web-Session: <web-session>'
 ```
 
@@ -113,14 +121,14 @@ curl -sS -X POST 'https://gbc.example.com/api/uploadItemImage' \
 | `verifyRegist` | 无 | `email`、`code`；验证注册邮件验证码。 |
 | `repasswd` | 无 | `name`、`newpasswd`；申请密码重置邮件。 |
 | `verifyCode` | 无 | `email`、`code`；验证重置验证码。 |
-| `getAllUsers` | 管理员 session | 查询用户列表。 |
+| `getAllUsers` | 管理员 session | 查询用户列表；v1.0.7 起支持可选分页参数 `limit`（1–1000）与 `offset`（>=0），传入 `limit` 时返回 `total`、`limit`、`offset`（不传保持全量返回）。 |
 | `activateUser` / `banUser` / `unbanUser` / `deleteUser` | 管理员 session | `name`；启用、封禁、解封或删除用户。 |
 | `updateEmail` | 管理员 session | `name`、`newEmail`；更新邮箱。 |
 | `addShopItem` | 管理员 session | JSON body 中提供 `name`、`itemId`、`amount`、`points`、`stock`、`image`、`description` 等商品字段；`image` 必须是上传接口返回的本地路径，省略时使用默认图。 |
 | `updateShopItem` | 管理员 session | JSON body 中提供商品 `id` 和要更新的字段；图片只能使用上传接口返回的本地路径。 |
 | `deleteShopItem` | 管理员 session | `itemId`；删除商品。 |
 | `generateCoupon` | 管理员 session | JSON body `{ "type":"item|bundle", "items":[{"itemId":"...","amount":1}], "expiresAt":"RFC3339时间" }`；可选 `designatedPlayer`、`oneTimeUse`。 |
-| `getCoupons` / `deleteCoupon` | 管理员 session | 查询兑换码；删除时提供 `code`。 |
+| `getCoupons` / `deleteCoupon` | 管理员 session | 查询兑换码（v1.0.7 起支持可选 `limit`/`offset` 分页与 `total` 字段，内部批量装配无 N+1）；删除时提供 `code`。 |
 | `useCoupon` | 不可通过 Web listener 使用 | Web `/api` 返回 401。必须通过下方独立兑换 listener 和 `coupon.redeem` token。 |
 
 管理员 session 兼容参数可以放在 `session` 字段或 `X-Admin-Session` header。`addShopItem`、`updateShopItem` 和 `generateCoupon` 的业务字段必须放在 JSON body。`uuid`、`loginTime`、`onlineTime` 不允许由客户端指定；关键参数不能包含空格。

@@ -52,6 +52,7 @@ type ListenerConfig struct {
 	AllowedCIDRs            string
 	SignTimezoneOffsetHours int
 	SignTimezoneExplicit    bool
+	ReadDB                  *sql.DB
 }
 
 // ParseAllowedCIDRs 解析插件源 IP 白名单（逗号分隔 IP 或 CIDR；留空表示允许全部私网）。
@@ -139,6 +140,7 @@ func ServeWithReady(ctx context.Context, db *sql.DB, config ListenerConfig, read
 	}
 
 	service := NewSQLiteService(db)
+	service.ReadDB = config.ReadDB
 	if config.SignTimezoneExplicit {
 		service.LoginTimezoneOffsetHours = config.SignTimezoneOffsetHours
 	}
@@ -163,8 +165,10 @@ func ServeWithReady(ctx context.Context, db *sql.DB, config ListenerConfig, read
 			}
 		}
 	}()
+	tokens := NewTokenStore(db)
+	tokens.ReadDB = config.ReadDB
 	handler := &Handler{
-		Tokens:           NewTokenStore(db),
+		Tokens:           tokens,
 		Whitelist:        service,
 		Coupons:          service,
 		ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
@@ -230,6 +234,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 	}
 
 	service := NewSQLiteService(db)
+	service.ReadDB = config.ReadDB
 	if config.SignTimezoneExplicit {
 		service.LoginTimezoneOffsetHours = config.SignTimezoneOffsetHours
 	}
@@ -254,8 +259,10 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 	}()
 
 	allowedPrefixes, cidrErr := ParseAllowedCIDRs(config.AllowedCIDRs)
+	tokens := NewTokenStore(db)
+	tokens.ReadDB = config.ReadDB
 	handler := &Handler{
-		Tokens:           NewTokenStore(db),
+		Tokens:           tokens,
 		Whitelist:        service,
 		Coupons:          service,
 		ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),

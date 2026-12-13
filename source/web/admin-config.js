@@ -52,7 +52,7 @@
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.6';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.7';
     if (linkEl) {
       if (update.releaseUrl) {
         linkEl.href = update.releaseUrl;
@@ -739,7 +739,8 @@
   function formatPluginTimestamp(ms) {
     if (!ms || Number.isNaN(Number(ms))) return '';
     try {
-      return new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false });
+      const locale = window.GBCI18N?.locale?.() || 'zh-CN';
+      return new Date(Number(ms)).toLocaleString(locale, { hour12: false });
     } catch (_) {
       return '';
     }
@@ -927,7 +928,8 @@
   function formatBackupTime(ms) {
     if (!ms) return '-';
     try {
-      return new Date(ms).toLocaleString();
+      const locale = window.GBCI18N?.locale?.() || 'zh-CN';
+      return new Date(ms).toLocaleString(locale, { hour12: false });
     } catch (_) {
       return String(ms);
     }

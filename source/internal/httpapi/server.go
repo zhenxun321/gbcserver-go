@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -101,6 +102,8 @@ type Config struct {
 	UpdateCheckEndpoint              string
 	UpdateHTTPClient                 *http.Client
 	DataDir                          string
+	ReadDB                           *sql.DB
+	DBPath                           string
 	DBBackupEnabled                  bool
 	DBBackupEnabledExplicit          bool
 	DBBackupInterval                 time.Duration
@@ -179,6 +182,7 @@ type RichMailSender interface {
 // Server 提供 Go Web 服务的 HTTP 路由和旧 /api 参数解析基础。
 type Server struct {
 	DB                   *sql.DB
+	ReadDB               *sql.DB
 	Config               Config
 	staticDir            string
 	avatarDir            string
@@ -197,13 +201,28 @@ type Server struct {
 	adminTOTPEnrollMu    sync.Mutex
 	adminTOTPEnrollments map[string]adminTOTPEnrollment
 	configStore          store.ConfigStore
+	trustedProxyMu       sync.RWMutex
+	trustedProxyVer      uint64
+	trustedProxyInit     bool
+	trustedProxyCache    []netip.Prefix
 	verificationMu       sync.Mutex
 	verifications        map[string]verificationRecord
+	statusHTTPClient     *http.Client
 	statusMu             sync.Mutex
 	statusCache          map[string]statusCacheEntry
-	statusMonitorStarted bool
+	statusRespMu         sync.RWMutex
+	statusRespJSON       []byte
+	statusRespExpiresAt  time.Time
+	statusMonitorStarted   bool
+	statusMonitorStartedAt int64
 	statusFlightMu       sync.Mutex
 	statusFlights        map[string]*statusFlightCall
+	leaderboardMu        sync.Mutex
+	leaderboardCache     map[string]leaderboardCacheEntry
+	leaderboardFlights   map[string]*leaderboardFlightCall
+	shopCacheMu          sync.RWMutex
+	shopCacheItemsJSON   []byte
+	shopCacheExpiresAt   time.Time
 	cleanupMu            sync.Mutex
 	cleanupStarted       bool
 	updateMu             sync.Mutex
@@ -215,6 +234,17 @@ type Server struct {
 	backupLastRunAt      int64
 	backupLastFile       string
 	backupLastError      string
+}
+
+type leaderboardCacheEntry struct {
+	Payload   []byte
+	ExpiresAt time.Time
+}
+
+type leaderboardFlightCall struct {
+	done    chan struct{}
+	payload []byte
+	err     error
 }
 
 type statusFlightCall struct {
@@ -325,9 +355,17 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		avatarDir = abs
 	}
 	plugins := plugin.NewSQLiteService(db)
+	plugins.ReadDB = config.ReadDB
 	plugins.LoginTimezoneOffsetHours = config.SignTimezoneOffset
+	statusTransport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+	}
 	server := &Server{
 		DB:                   db,
+		ReadDB:               config.ReadDB,
 		Config:               config,
 		staticDir:            staticDir,
 		avatarDir:            avatarDir,
@@ -341,9 +379,12 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		webLoginFailures:     make(map[string]adminFailure),
 		adminTOTPEnrollments: make(map[string]adminTOTPEnrollment),
 		verifications:        make(map[string]verificationRecord),
+		statusHTTPClient:     &http.Client{Transport: statusTransport},
 		statusCache:          make(map[string]statusCacheEntry),
 		statusFlights:        make(map[string]*statusFlightCall),
-		configStore:          store.ConfigStore{DB: db},
+		leaderboardCache:     make(map[string]leaderboardCacheEntry),
+		leaderboardFlights:   make(map[string]*leaderboardFlightCall),
+		configStore:          store.NewConfigStore(db, config.ReadDB),
 	}
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
@@ -351,6 +392,14 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	server.routes()
 	server.handler = server.buildHandler(server.mux)
 	return server, nil
+}
+
+// readDB 返回并发只读连接池；测试或内存库未单独配置时自动回退到主连接 s.DB。
+func (s *Server) readDB() *sql.DB {
+	if s.ReadDB != nil {
+		return s.ReadDB
+	}
+	return s.DB
 }
 
 // ServeHTTP 使 Server 可直接交给 net/http。
@@ -397,7 +446,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api", s.handleLegacyAPI)
 	s.mux.HandleFunc("/ports", s.handlePorts)
 	if s.avatarDir != "" {
-		s.mux.Handle("/avatars/", http.StripPrefix("/avatars/", http.FileServer(http.Dir(s.avatarDir))))
+		avatarHandler := http.StripPrefix("/avatars/", http.FileServer(http.Dir(s.avatarDir)))
+		s.mux.Handle("/avatars/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			avatarHandler.ServeHTTP(w, r)
+		}))
 	}
 	var fileServer http.Handler
 	if s.staticDir != "" || s.staticFS != nil {
@@ -425,6 +478,7 @@ func (s *Server) routes() {
 				http.NotFound(w, r)
 				return
 			}
+			applyStaticCacheControl(w, r.URL.Path)
 			fileServer.ServeHTTP(w, r)
 		}))
 	}
@@ -455,6 +509,16 @@ func (s *Server) routes() {
 		}
 		http.NotFound(w, r)
 	})))
+}
+
+func applyStaticCacheControl(w http.ResponseWriter, requestPath string) {
+	ext := strings.ToLower(path.Ext(path.Clean(requestPath)))
+	switch ext {
+	case ".css", ".js", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".woff", ".woff2":
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	case ".html", "":
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 }
 
 func isProtectedAdminAsset(requestPath string) bool {
@@ -576,7 +640,7 @@ func (s *Server) handlePorts(writer http.ResponseWriter, request *http.Request) 
 	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
-	rows, err := s.DB.QueryContext(request.Context(), "SELECT key, port FROM ports ORDER BY key")
+	rows, err := s.readDB().QueryContext(request.Context(), "SELECT key, port FROM ports ORDER BY key")
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "Internal Server Error"})
 		return
@@ -929,7 +993,97 @@ func (s *Server) handleSignHistory(writer http.ResponseWriter, request *http.Req
 		return
 	}
 	state["success"], state["username"] = true, username
+	s.invalidateLeaderboardCache()
 	writeJSON(writer, http.StatusOK, state)
+}
+
+const leaderboardCacheTTL = 20 * time.Second
+
+func (s *Server) invalidateLeaderboardCache() {
+	s.leaderboardMu.Lock()
+	if s.leaderboardCache != nil {
+		clear(s.leaderboardCache)
+	}
+	s.leaderboardMu.Unlock()
+}
+
+func (s *Server) cachedLeaderboardPayload(ctx context.Context) ([]byte, error) {
+	const cacheKey = "default"
+	now := time.Now()
+
+	s.leaderboardMu.Lock()
+	if entry, ok := s.leaderboardCache[cacheKey]; ok && now.Before(entry.ExpiresAt) {
+		payload := entry.Payload
+		s.leaderboardMu.Unlock()
+		return payload, nil
+	}
+	if flight, ok := s.leaderboardFlights[cacheKey]; ok {
+		s.leaderboardMu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.payload, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	flight := &leaderboardFlightCall{done: make(chan struct{})}
+	if s.leaderboardFlights == nil {
+		s.leaderboardFlights = make(map[string]*leaderboardFlightCall)
+	}
+	s.leaderboardFlights[cacheKey] = flight
+	s.leaderboardMu.Unlock()
+
+	payload, err := s.queryLeaderboardPayload(ctx)
+	flight.payload = payload
+	flight.err = err
+
+	s.leaderboardMu.Lock()
+	if err == nil {
+		if s.leaderboardCache == nil {
+			s.leaderboardCache = make(map[string]leaderboardCacheEntry)
+		}
+		s.leaderboardCache[cacheKey] = leaderboardCacheEntry{
+			Payload:   payload,
+			ExpiresAt: time.Now().Add(leaderboardCacheTTL),
+		}
+	}
+	delete(s.leaderboardFlights, cacheKey)
+	close(flight.done)
+	s.leaderboardMu.Unlock()
+
+	return payload, err
+}
+
+func (s *Server) queryLeaderboardPayload(ctx context.Context) ([]byte, error) {
+	rows, err := s.readDB().QueryContext(ctx, `
+		SELECT u.name,u.avatar_filename,u.online_time_ms,u.last_login,
+		COALESCE(a.consecutive_days,0),COALESCE(a.points,0)
+		FROM users u LEFT JOIN sign_accounts a ON a.user_id=u.id
+		WHERE u.status='active'
+		ORDER BY COALESCE(a.points,0) DESC,u.online_time_ms DESC,u.name COLLATE NOCASE ASC
+		LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	players := make([]map[string]any, 0)
+	for rows.Next() {
+		var name string
+		var avatar, lastLogin sql.NullString
+		var onlineTime, consecutiveDays, points int64
+		if err := rows.Scan(&name, &avatar, &onlineTime, &lastLogin, &consecutiveDays, &points); err != nil {
+			return nil, err
+		}
+		var avatarURL any
+		if avatar.Valid {
+			avatarURL = "/avatars/" + filepath.Base(avatar.String)
+		}
+		players = append(players, map[string]any{"name": name, "avatar": avatarURL, "onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "consecutiveDays": consecutiveDays, "points": points})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"success": true, "players": players})
 }
 
 func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Request) {
@@ -957,38 +1111,14 @@ func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Req
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	rows, err := s.DB.QueryContext(request.Context(), `
-		SELECT u.name,u.avatar_filename,u.online_time_ms,u.last_login,
-		COALESCE(a.consecutive_days,0),COALESCE(a.points,0)
-		FROM users u LEFT JOIN sign_accounts a ON a.user_id=u.id
-		WHERE u.status='active'
-		ORDER BY COALESCE(a.points,0) DESC,u.online_time_ms DESC,u.name COLLATE NOCASE ASC
-		LIMIT 100`)
+	payload, err := s.cachedLeaderboardPayload(request.Context())
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
-	defer rows.Close()
-	players := make([]map[string]any, 0)
-	for rows.Next() {
-		var name string
-		var avatar, lastLogin sql.NullString
-		var onlineTime, consecutiveDays, points int64
-		if err := rows.Scan(&name, &avatar, &onlineTime, &lastLogin, &consecutiveDays, &points); err != nil {
-			writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-			return
-		}
-		var avatarURL any
-		if avatar.Valid {
-			avatarURL = "/avatars/" + filepath.Base(avatar.String)
-		}
-		players = append(players, map[string]any{"name": name, "avatar": avatarURL, "onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "consecutiveDays": consecutiveDays, "points": points})
-	}
-	if err := rows.Err(); err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "players": players})
+	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(payload)
 }
 
 func (s *Server) webSessionFromRequest(request *http.Request) (string, bool) {
@@ -1002,12 +1132,12 @@ func (s *Server) webSessionFromRequest(request *http.Request) (string, bool) {
 func (s *Server) signState(ctx context.Context, userID int64, today string) (map[string]any, error) {
 	var totalDays, consecutiveDays, points int64
 	var lastSign sql.NullString
-	err := s.DB.QueryRowContext(ctx, "SELECT total_days,consecutive_days,last_sign,points FROM sign_accounts WHERE user_id = ?", userID).Scan(&totalDays, &consecutiveDays, &lastSign, &points)
+	err := s.readDB().QueryRowContext(ctx, "SELECT total_days,consecutive_days,last_sign,points FROM sign_accounts WHERE user_id = ?", userID).Scan(&totalDays, &consecutiveDays, &lastSign, &points)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	history := make(map[string]bool)
-	rows, err := s.DB.QueryContext(ctx, "SELECT sign_date FROM sign_history WHERE user_id = ? ORDER BY sign_date", userID)
+	rows, err := s.readDB().QueryContext(ctx, "SELECT sign_date FROM sign_history WHERE user_id = ? ORDER BY sign_date", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1145,7 +1275,7 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 	var userID int64
 	var canonicalName, passwordHash, status string
 	var email string
-	err = s.DB.QueryRowContext(request.Context(), `
+	err = s.readDB().QueryRowContext(request.Context(), `
 		SELECT id,name,password_hash,status,email
 		FROM users WHERE name_key = ? LIMIT 1`, strings.ToLower(strings.TrimSpace(username))).
 		Scan(&userID, &canonicalName, &passwordHash, &status, &email)
@@ -1241,7 +1371,7 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	var onlineTime int64
 	var lastLogin sql.NullString
 	var avatar sql.NullString
-	err := s.DB.QueryRowContext(request.Context(), `
+	err := s.readDB().QueryRowContext(request.Context(), `
 		SELECT id,status,join_date,online_time_ms,last_login,avatar_filename
 		FROM users WHERE name_key = ? LIMIT 1`, strings.ToLower(username)).
 		Scan(&userID, &userStatus, &joinDate, &onlineTime, &lastLogin, &avatar)
@@ -1260,13 +1390,13 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	var points int64
-	if err := s.DB.QueryRowContext(request.Context(), "SELECT points FROM sign_accounts WHERE user_id = ?", userID).Scan(&points); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := s.readDB().QueryRowContext(request.Context(), "SELECT points FROM sign_accounts WHERE user_id = ?", userID).Scan(&points); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
 	var online, authorized int
 	now := time.Now().UnixMilli()
-	if err := s.DB.QueryRowContext(request.Context(), `
+	if err := s.readDB().QueryRowContext(request.Context(), `
 		SELECT
 			COALESCE(SUM(CASE WHEN lease_expires_at > ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN authorized_until > ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?) THEN 1 ELSE 0 END), 0)
@@ -1292,6 +1422,68 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	})
 }
 
+const shopItemsCacheTTL = 15 * time.Second
+
+func (s *Server) invalidateShopItemsCache() {
+	if s == nil {
+		return
+	}
+	s.shopCacheMu.Lock()
+	s.shopCacheItemsJSON = nil
+	s.shopCacheExpiresAt = time.Time{}
+	s.shopCacheMu.Unlock()
+}
+
+func (s *Server) getShopItemsJSON(ctx context.Context) (json.RawMessage, error) {
+	now := time.Now()
+	s.shopCacheMu.RLock()
+	if len(s.shopCacheItemsJSON) > 0 && now.Before(s.shopCacheExpiresAt) {
+		cached := s.shopCacheItemsJSON
+		s.shopCacheMu.RUnlock()
+		return json.RawMessage(cached), nil
+	}
+	s.shopCacheMu.RUnlock()
+
+	rows, err := s.readDB().QueryContext(ctx, `
+		SELECT id,name,item_id,amount,points,stock,image,description,created_at,updated_at
+		FROM shop_items ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, name, itemID, image, description, createdAt string
+		var amount, points int64
+		var stock sql.NullInt64
+		var updatedAt sql.NullString
+		if err := rows.Scan(&id, &name, &itemID, &amount, &points, &stock, &image, &description, &createdAt, &updatedAt); err != nil {
+			return nil, err
+		}
+		var stockValue any
+		if stock.Valid {
+			stockValue = stock.Int64
+		}
+		item := map[string]any{"id": id, "name": name, "itemId": itemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "createdAt": createdAt}
+		if updatedAt.Valid {
+			item["updatedAt"] = updatedAt.String
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	s.shopCacheMu.Lock()
+	s.shopCacheItemsJSON = encoded
+	s.shopCacheExpiresAt = time.Now().Add(shopItemsCacheTTL)
+	s.shopCacheMu.Unlock()
+	return json.RawMessage(encoded), nil
+}
+
 func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Request) {
 	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
@@ -1307,42 +1499,15 @@ func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Reque
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "disabled": true, "shopEnabled": false, "message": "管理员未启用商城"})
 		return
 	}
-	rows, err := s.DB.QueryContext(request.Context(), `
-		SELECT id,name,item_id,amount,points,stock,image,description,created_at,updated_at
-		FROM shop_items ORDER BY rowid`)
+	itemsJSON, err := s.getShopItemsJSON(request.Context())
 	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取商品列表失败"})
-		return
-	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, name, itemID, image, description, createdAt string
-		var amount, points int64
-		var stock sql.NullInt64
-		var updatedAt sql.NullString
-		if err := rows.Scan(&id, &name, &itemID, &amount, &points, &stock, &image, &description, &createdAt, &updatedAt); err != nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取商品列表失败"})
-			return
-		}
-		var stockValue any
-		if stock.Valid {
-			stockValue = stock.Int64
-		}
-		item := map[string]any{"id": id, "name": name, "itemId": itemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "createdAt": createdAt}
-		if updatedAt.Valid {
-			item["updatedAt"] = updatedAt.String
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取商品列表失败"})
 		return
 	}
 	writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
 	writer.Header().Set("Pragma", "no-cache")
 	writer.Header().Set("Expires", "0")
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "shopEnabled": shopEnabled, "items": items})
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "shopEnabled": shopEnabled, "items": itemsJSON})
 }
 
 func nullStringValue(value sql.NullString) any {

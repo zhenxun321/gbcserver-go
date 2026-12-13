@@ -18,6 +18,7 @@ const (
 	webLoginLockDuration    = 15 * time.Minute
 	webLoginMaxFailures     = 8
 	maxVerificationFailures = 5
+	maxFailureTrackEntries  = 10000
 )
 
 func (s *Server) isBoolConfigEnabled(ctx context.Context, key string, configVal, configExplicit, defaultVal bool) bool {
@@ -171,6 +172,15 @@ func ipMatchesPrefixes(addr netip.Addr, prefixes []netip.Prefix) bool {
 }
 
 func (s *Server) trustedProxyPrefixes(ctx context.Context) []netip.Prefix {
+	ver := s.configStore.Version()
+	s.trustedProxyMu.RLock()
+	if s.trustedProxyInit && s.trustedProxyVer == ver {
+		cached := s.trustedProxyCache
+		s.trustedProxyMu.RUnlock()
+		return cached
+	}
+	s.trustedProxyMu.RUnlock()
+
 	raw := s.Config.TrustedProxies
 	if s.DB != nil {
 		if configured, exists, err := s.configStore.Get(ctx, "trustedProxies"); err == nil && exists {
@@ -179,8 +189,14 @@ func (s *Server) trustedProxyPrefixes(ctx context.Context) []netip.Prefix {
 	}
 	prefixes, err := ParseCIDRList(raw)
 	if err != nil {
-		return nil
+		prefixes = nil
 	}
+
+	s.trustedProxyMu.Lock()
+	s.trustedProxyVer = ver
+	s.trustedProxyCache = prefixes
+	s.trustedProxyInit = true
+	s.trustedProxyMu.Unlock()
 	return prefixes
 }
 
@@ -221,7 +237,7 @@ func (s *Server) clientIP(r *http.Request) string {
 func (s *Server) ensureActiveWebUser(ctx context.Context, username string) (int64, bool, error) {
 	var userID int64
 	var status string
-	err := s.DB.QueryRowContext(ctx, "SELECT id, status FROM users WHERE name_key = ? LIMIT 1", strings.ToLower(strings.TrimSpace(username))).Scan(&userID, &status)
+	err := s.readDB().QueryRowContext(ctx, "SELECT id, status FROM users WHERE name_key = ? LIMIT 1", strings.ToLower(strings.TrimSpace(username))).Scan(&userID, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.sessions.DeleteUser(username)
 		return 0, false, nil
@@ -246,9 +262,41 @@ func (s *Server) webLoginRetryAfter(key string, now time.Time) time.Duration {
 	return 0
 }
 
+func pruneFailureMapLocked(entries map[string]adminFailure, now time.Time, window time.Duration, maxEntries int) {
+	if len(entries) < maxEntries {
+		return
+	}
+	for k, v := range entries {
+		if !v.lockUntil.After(now) && now.Sub(v.windowAt) > window {
+			delete(entries, k)
+		}
+	}
+	if len(entries) < maxEntries {
+		return
+	}
+	// 仍超过上限时驱逐未锁定条目，防止分布式爆破导致内存无限增长。
+	for k, v := range entries {
+		if !v.lockUntil.After(now) {
+			delete(entries, k)
+			if len(entries) < maxEntries {
+				return
+			}
+		}
+	}
+	for k := range entries {
+		delete(entries, k)
+		if len(entries) < maxEntries {
+			return
+		}
+	}
+}
+
 func (s *Server) recordWebLoginFailure(key string, now time.Time) time.Duration {
 	s.webFailureMu.Lock()
 	defer s.webFailureMu.Unlock()
+	if _, exists := s.webLoginFailures[key]; !exists {
+		pruneFailureMapLocked(s.webLoginFailures, now, webLoginFailureWindow, maxFailureTrackEntries)
+	}
 	failure := s.webLoginFailures[key]
 	if now.Sub(failure.windowAt) > webLoginFailureWindow {
 		failure = adminFailure{windowAt: now}
