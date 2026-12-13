@@ -237,7 +237,7 @@ html .system-page .user-center-header { background: transparent; }
 .status-page h1 { font-size: 28px; }
 .status-page .page-heading span { margin-top: 12px; font-size: 13px; }
 .status-page .status-board { border: 1px solid var(--line); border-top: 3px solid var(--primary); border-radius: 8px; box-shadow: var(--shadow-raised); }
-.status-page .server-item { min-height: 88px; padding: 24px; grid-template-columns: minmax(140px, 1.1fr) minmax(220px, 1.8fr) 90px minmax(130px, .8fr); }
+.status-page .server-item { min-height: 88px; padding: 24px; }
 .status-page .server-item::before { display: block; top: 30px; bottom: 30px; left: 0; width: 3px; }
 .status-page .server-item:nth-child(even) { background: var(--surface); }
 .status-page .server-item:hover { background: var(--surface-soft); }
@@ -276,7 +276,7 @@ html .system-page .user-center-header { background: transparent; }
     .status-login { font-size: 12px; padding: 8px 10px; }
     .status-page .container { padding: 36px 20px; }
     .status-page h1 { font-size: 25px; }
-    .status-page .server-item { grid-template-columns: minmax(0, 1fr) auto; padding: 20px; gap: 10px; }
+    .status-page .server-item { padding: 20px; gap: 10px; }
     .status-page .server-address, .status-page .latency { grid-column: 1 / -1; text-align: left; }
 }
 @media (max-width: 700px) {

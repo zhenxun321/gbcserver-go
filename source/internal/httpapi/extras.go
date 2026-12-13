@@ -387,6 +387,8 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		for k, v := range data {
 			item[k] = v
 		}
+		item["recordType"] = target.RecordType
+		item["address"] = displayAddress
 		result = append(result, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -275,17 +275,17 @@
     gap: 12px;
 }
 
-.server-item {
+.status-page .server-item {
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-        "heading heading"
-        "uptime uptime"
-        "caption caption"
-        "history history"
-        "details details";
-    align-items: center;
+        "heading"
+        "uptime"
+        "caption"
+        "history"
+        "details";
+    align-items: stretch;
     gap: 12px 20px;
     padding: 19px 21px;
     border: 1px solid var(--status-line);
@@ -543,7 +543,8 @@
         overflow-wrap: anywhere;
     }
 
-    .server-item {
+    .status-page .server-item {
+        grid-template-columns: minmax(0, 1fr);
         gap: 12px;
         padding: 15px 14px;
     }

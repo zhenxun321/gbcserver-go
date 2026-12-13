@@ -28,8 +28,8 @@
   }
 
   function formatDisplayAddress(server) {
-    if (server.recordType === 'srv') {
-      return String(server.address || server.host || '');
+    if (String(server.recordType || '').toLowerCase() === 'srv') {
+      return String(server.host || server.address || '').replace(/:\d+$/, '');
     }
     return formatAddress(server.host, server.port);
   }
@@ -70,9 +70,9 @@
       ['玩家', `${Number(players.online) || 0} / ${Number(players.max) || 0}`],
       ['描述', server.motd || '--']
     ];
-    if (server.recordType === 'srv') {
-      const resolvedTarget = server.resolvedHost && server.resolvedPort
-        ? formatAddress(server.resolvedHost, server.resolvedPort)
+    if (String(server.recordType || '').toLowerCase() === 'srv') {
+      const resolvedTarget = server.resolvedHost
+        ? String(server.resolvedHost)
         : '--';
       values.splice(
         1,
