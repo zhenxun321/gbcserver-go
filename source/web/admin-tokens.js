@@ -110,6 +110,7 @@
     try {
       tokenData = await request('/api/admin/plugin-tokens', 'POST', { action: 'list' });
       document.querySelector('#plugin-server-id').textContent = tokenData.serverID;
+      window.renderPluginListenerStatuses?.(document.querySelector('#plugin-listener-status'), tokenData.pluginListeners);
       if (!apiHostChanged) apiHost.value = defaultHost();
       renderTokens(tokenData.tokens || []);
       setStatus('');

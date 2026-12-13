@@ -57,6 +57,7 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": true, "serverID": serverID, "tokens": items,
 			"whitelistURL": whitelistURL, "couponURL": couponURL,
+			"pluginListeners": s.pluginStatuses(),
 		})
 	}
 	if r.Method == http.MethodGet {

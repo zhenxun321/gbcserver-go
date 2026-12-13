@@ -134,6 +134,7 @@
             </nav>
             <!-- 主内容区域 -->
             <main class="main-content">
+                <div id="plugin-global-alert-banner" class="plugin-global-alert-banner" role="alert" hidden></div>
                 <!-- 头部区域 -->
                 <header class="header">
                     <h1 class="page-title" id="page-title">用户中心</h1>
@@ -790,6 +791,7 @@
           <div class="admin-field"><label for="whitelistListen">白名单监听地址</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
           <div class="admin-field"><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
           <div class="admin-field wide"><label for="pluginAllowedCIDRs">插件源 IP 白名单（CIDR）</label><input id="pluginAllowedCIDRs" data-key="pluginAllowedCIDRs" type="text" placeholder="留空允许全部私网；多个用逗号分隔，例如 127.0.0.1,10.20.0.0/24"></div>
+          <div id="config-plugin-listener-status" class="plugin-listener-status-list wide" aria-live="polite"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">
@@ -862,6 +864,7 @@
                             <p class="admin-muted">服务 ID：<strong id="plugin-server-id">读取中</strong></p>
                         </div>
                     </div>
+                    <div id="plugin-listener-status" class="plugin-listener-status-list" aria-live="polite"></div>
                     <div class="plugin-token-form">
                         <div class="admin-field">
                             <label for="plugin-token-scope">插件权限</label>

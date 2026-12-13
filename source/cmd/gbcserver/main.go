@@ -383,6 +383,10 @@ func runWebServeWithAdminControl(args []string, ctx context.Context, ready chan<
 }
 
 func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error, sharedDB *sql.DB) int {
+	return runWebServeWithOptions(args, ctx, ready, adminControl, sharedDB, nil)
+}
+
+func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- string, adminControl func(string) error, sharedDB *sql.DB, pluginBridge *pluginRuntimeBridge) int {
 	flags := newCommandFlags("web-serve", "[--data-dir <目录>] [--db <规范化SQLite>] [选项]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "默认存储根目录；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
@@ -738,6 +742,10 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 	if *onlineMode {
 		mojangLookup = httpapi.NewHTTPMojangLookup(*mojangEndpoint, *mojangTimeout)
 	}
+	var pluginStatusProvider func() []plugin.EndpointStatus
+	if pluginBridge != nil {
+		pluginStatusProvider = pluginBridge.Statuses
+	}
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
 		StaticFS:       embeddedStaticFS(),
 		BodyLimitBytes: *bodyLimit, ServerID: *serverID,
@@ -756,12 +764,16 @@ func runWebServeWithDB(args []string, ctx context.Context, ready chan<- string, 
 		StatusAlertWebhookMethod: statusAlertWebhookMethod, StatusAlertWebhookHeaders: statusAlertWebhookHeaders,
 		StatusAlertWebhookOutageBody: statusAlertWebhookOutageBody, StatusAlertWebhookRecoveryBody: statusAlertWebhookRecoveryBody,
 		StatusAlertRecoveryEnabled: statusAlertRecoveryEnabled, StatusAlertRecoveryExplicit: true,
-		MojangLookup: mojangLookup,
-		DataDir:      *dataDir,
+		MojangLookup:         mojangLookup,
+		DataDir:              *dataDir,
+		PluginStatusProvider: pluginStatusProvider,
 	})
 	if err != nil {
 		cliFprintln(os.Stderr, "创建 Web handler 失败:", err)
 		return 1
+	}
+	if pluginBridge != nil {
+		pluginBridge.SetAlertHandler(handler.DispatchPluginAlert)
 	}
 	handler.StartStatusMonitor(ctx)
 	handler.StartBackgroundCleanup(ctx)
@@ -1453,6 +1465,114 @@ func runPluginServeWithDB(args []string, ctx context.Context, ready chan<- strin
 		return 1
 	}
 	return 0
+}
+
+func runPluginServeManaged(args []string, ctx context.Context, sharedDB *sql.DB, opts plugin.ManagedOptions) {
+	flags := newCommandFlags("plugin-serve", "[--data-dir <data目录>] [--db <SQLite>] [--whitelist-listen <IP:端口>] [--coupon-listen <IP:端口>]")
+	dataDir := flags.String("data-dir", defaultDataDir(), "data 文件夹本身；未指定时按平台选择")
+	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
+	whitelistAddress := flags.String("whitelist-listen", "127.0.0.1:18094", "白名单插件内网监听地址；跨机器时填写本机私网 IP:端口")
+	couponAddress := flags.String("coupon-listen", "127.0.0.1:18095", "兑换插件内网监听地址；跨机器时填写本机私网 IP:端口")
+	if _, stop := parseCommandFlags(flags, args); stop {
+		return
+	}
+	if strings.TrimSpace(*dataDir) == "" {
+		*dataDir = defaultDataDir()
+	}
+	if strings.TrimSpace(*dbPath) == "" {
+		*dbPath = filepath.Join(*dataDir, "gbcserver.db")
+	}
+	whitelistExplicit, couponExplicit := false, false
+	flags.Visit(func(option *flag.Flag) {
+		if option.Name == "whitelist-listen" {
+			whitelistExplicit = true
+		}
+		if option.Name == "coupon-listen" {
+			couponExplicit = true
+		}
+	})
+
+	db := sharedDB
+	if db == nil {
+		var err error
+		db, err = openNormalizedDB(*dbPath)
+		if err != nil {
+			cliFprintln(os.Stderr, "插件服务打开数据库失败（不影响 Web 启动）:", err)
+			return
+		}
+		defer db.Close()
+	}
+
+	retryInterval := opts.RetryInterval
+	if retryInterval <= 0 {
+		retryInterval = 15 * time.Second
+	}
+
+	loadConfig := func() (plugin.ListenerConfig, error) {
+		pluginConfigStore := store.ConfigStore{DB: db}
+		expectedServerID := "default"
+		if configured, ok, readErr := pluginConfigStore.Get(ctx, "serverID"); readErr != nil {
+			return plugin.ListenerConfig{}, fmt.Errorf("读取数据库 serverID 配置失败: %w", readErr)
+		} else if ok && strings.TrimSpace(configured) != "" {
+			expectedServerID = strings.TrimSpace(configured)
+		}
+		signTimezoneOffset := 8
+		signTimezoneExplicit := false
+		if configured, ok, readErr := pluginConfigStore.Get(ctx, "signTimezoneOffset"); readErr != nil {
+			return plugin.ListenerConfig{}, fmt.Errorf("读取数据库 signTimezoneOffset 配置失败: %w", readErr)
+		} else if ok && strings.TrimSpace(configured) != "" {
+			parsed, parseErr := strconv.Atoi(strings.TrimSpace(configured))
+			if parseErr != nil || parsed < -12 || parsed > 14 {
+				return plugin.ListenerConfig{}, errors.New("数据库配置 signTimezoneOffset 必须是 -12 至 14 之间的整数")
+			}
+			signTimezoneOffset = parsed
+			signTimezoneExplicit = true
+		}
+		wl := strings.TrimSpace(*whitelistAddress)
+		cp := strings.TrimSpace(*couponAddress)
+		if configured, ok, readErr := pluginConfigStore.Get(ctx, "whitelistListen"); readErr == nil && ok && !whitelistExplicit && strings.TrimSpace(configured) != "" {
+			wl = strings.TrimSpace(configured)
+		}
+		if configured, ok, readErr := pluginConfigStore.Get(ctx, "couponListen"); readErr == nil && ok && !couponExplicit && strings.TrimSpace(configured) != "" {
+			cp = strings.TrimSpace(configured)
+		}
+		pluginAllowedCIDRs := ""
+		if configured, ok, readErr := pluginConfigStore.Get(ctx, "pluginAllowedCIDRs"); readErr != nil {
+			return plugin.ListenerConfig{}, fmt.Errorf("读取数据库 pluginAllowedCIDRs 配置失败: %w", readErr)
+		} else if ok {
+			pluginAllowedCIDRs = strings.TrimSpace(configured)
+		}
+		return plugin.ListenerConfig{
+			WhitelistAddress:        wl,
+			CouponAddress:           cp,
+			ExpectedServerID:        expectedServerID,
+			AllowedCIDRs:            pluginAllowedCIDRs,
+			SignTimezoneOffsetHours: signTimezoneOffset,
+			SignTimezoneExplicit:    signTimezoneExplicit,
+		}, nil
+	}
+
+	for {
+		cfg, err := loadConfig()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			cliFprintf(os.Stderr, "插件配置暂未就绪（不影响 Web 启动，将在 %s 后重试）: %v\n", retryInterval, err)
+			timer := time.NewTimer(retryInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
+		if err := plugin.ServeManaged(ctx, db, cfg, opts); err != nil && ctx.Err() == nil {
+			cliFprintln(os.Stderr, "插件后台托管服务退出:", err)
+		}
+		return
+	}
 }
 
 func issuePluginToken(args []string) int {

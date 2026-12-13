@@ -106,6 +106,7 @@ type Config struct {
 	DBBackupInterval                 time.Duration
 	DBBackupKeepCount                int
 	DBBackupDir                      string
+	PluginStatusProvider             func() []plugin.EndpointStatus
 }
 
 const (

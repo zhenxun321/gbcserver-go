@@ -762,5 +762,11 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取配置失败"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": config, "reloadRequired": reloadRequired, "updatedAt": time.Now().UnixMilli()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":         true,
+		"config":          config,
+		"reloadRequired":  reloadRequired,
+		"updatedAt":       time.Now().UnixMilli(),
+		"pluginListeners": s.pluginStatuses(),
+	})
 }

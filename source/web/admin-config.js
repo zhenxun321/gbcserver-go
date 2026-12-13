@@ -736,9 +736,93 @@
     });
   }
 
+  function formatPluginTimestamp(ms) {
+    if (!ms || Number.isNaN(Number(ms))) return '';
+    try {
+      return new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function updatePluginGlobalAlertBanner(items) {
+    const banner = document.querySelector('#plugin-global-alert-banner');
+    if (!banner) return;
+    const list = Array.isArray(items) ? items : [];
+    const failed = list.filter(item => item && !item.ready);
+    if (!failed.length) {
+      banner.hidden = true;
+      banner.textContent = '';
+      banner.classList.remove('is-danger');
+      return;
+    }
+    const hasAlert = failed.some(item => item.alertSent);
+    banner.hidden = false;
+    banner.classList.toggle('is-danger', hasAlert);
+    banner.textContent = '';
+    const title = document.createElement('strong');
+    title.textContent = hasAlert ? '内网插件监听告警：' : '内网插件监听后台重试中：';
+    const detail = document.createElement('span');
+    detail.textContent = failed
+      .map(item => {
+        const label = `${item.name || item.key || '插件端口'}${item.address ? ` (${item.address})` : ''}`;
+        return item.lastError ? `${label} — ${item.lastError}` : label;
+      })
+      .join('；') + '（Web 服务正常，后台每 15 秒自动重试）';
+    banner.append(title, detail);
+  }
+
+  window.renderPluginListenerStatuses = function renderPluginListenerStatuses(container, items) {
+    const list = Array.isArray(items) ? items : [];
+    updatePluginGlobalAlertBanner(list);
+    if (!container) return;
+    container.textContent = '';
+    if (!list.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    for (const item of list) {
+      if (!item) continue;
+      const card = document.createElement('div');
+      const stateClass = item.ready ? 'is-ready' : (item.alertSent ? 'is-alert' : 'is-retrying');
+      card.className = `plugin-listener-card ${stateClass}`;
+
+      const head = document.createElement('div');
+      head.className = 'plugin-listener-head';
+      const title = document.createElement('strong');
+      title.textContent = item.name || item.key || '插件监听';
+      const badge = document.createElement('span');
+      badge.className = `plugin-listener-badge ${stateClass}`;
+      badge.textContent = item.ready
+        ? '已就绪'
+        : (item.alertSent ? '未就绪 · 已触发告警' : '未就绪 · 每 15 秒重试');
+      head.append(title, badge);
+      card.append(head);
+
+      const meta = document.createElement('div');
+      meta.className = 'plugin-listener-meta';
+      const addrText = item.address ? `监听地址：${item.address}` : '监听地址未配置';
+      const timeText = item.ready
+        ? (item.readyAt ? ` · 就绪于 ${formatPluginTimestamp(item.readyAt)}` : '')
+        : (item.failedSince ? ` · 异常始于 ${formatPluginTimestamp(item.failedSince)}` : '');
+      meta.textContent = `${addrText}${timeText}`;
+      card.append(meta);
+
+      if (!item.ready && item.lastError) {
+        const errLine = document.createElement('div');
+        errLine.className = 'plugin-listener-error';
+        errLine.textContent = `最近错误：${item.lastError}`;
+        card.append(errLine);
+      }
+      container.append(card);
+    }
+  };
+
   async function loadConfig() {
     const result = await requestConfig('GET');
     fillConfig(result.config || {});
+    window.renderPluginListenerStatuses?.(document.querySelector('#config-plugin-listener-status'), result.pluginListeners);
     await refreshTOTPState();
     try {
       const updateResult = await requestUpdate('status');

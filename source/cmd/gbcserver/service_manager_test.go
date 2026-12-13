@@ -119,3 +119,45 @@ func TestManagedStartDoesNotPublishControlWhenWebListenerFails(t *testing.T) {
 		t.Fatalf("failed startup published a control state: %v", err)
 	}
 }
+
+func TestManagedStartPublishesControlWhenPluginPortIsOccupied(t *testing.T) {
+	occupiedPlugin, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupiedPlugin.Close()
+	occupiedPort := occupiedPlugin.Addr().(*net.TCPAddr).Port
+
+	ports := reserveTCPPorts(t, 2)
+	dataDir := prepareManagedTestData(t, ports[0], occupiedPort, ports[1])
+	result := make(chan int, 1)
+	go func() { result <- runManagedStart(dataDir, "", false) }()
+
+	controlPath := filepath.Join(dataDir, controlFileName)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(controlPath); err == nil {
+			break
+		}
+		select {
+		case code := <-result:
+			t.Fatalf("插件端口被占用不应导致 managed service 退出: %d", code)
+		default:
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, err := os.Stat(controlPath); err != nil {
+		t.Fatalf("插件端口未就绪时 Web 应仍正常发布控制文件: %v", err)
+	}
+	if err := sendControlCommand(dataDir, "stop"); err != nil {
+		t.Fatalf("stop 控制命令发送失败: %v", err)
+	}
+	select {
+	case code := <-result:
+		if code != 0 {
+			t.Fatalf("managed service stop returned %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("managed service did not stop after receiving control request")
+	}
+}
