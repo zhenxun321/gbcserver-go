@@ -65,15 +65,19 @@ type CouponResult struct {
 
 // Handler 是白名单内网端口和兑换码 /api 端点的协议适配层。
 type Handler struct {
-	Tokens           *TokenStore
-	Whitelist        WhitelistService
-	Coupons          CouponService
-	ExpectedServerID string
-	AllowedPrefixes  []netip.Prefix
-	MaxBodyBytes     int64
-	CouponRateLimit  int
-	rateMu           sync.Mutex
-	rateWindows      map[string]couponRateWindow
+	Tokens                *TokenStore
+	Whitelist             WhitelistService
+	Coupons               CouponService
+	ExpectedServerID      string
+	AllowedPrefixes       []netip.Prefix
+	MaxBodyBytes          int64
+	CouponRateLimit       int
+	CurrentProtocol       int
+	MinCompatibleProtocol int
+	rateMu                sync.Mutex
+	rateWindows           map[string]couponRateWindow
+	versionWarnMu         sync.Mutex
+	versionWarnedAt       map[string]time.Time
 }
 
 // ServeHTTP 根据路径分发新插件协议；未识别路径统一返回 404。
@@ -94,20 +98,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// NewWhitelistHTTPHandler 为内网白名单 listener 暴露认证、入服确认、心跳和登出路由。
+// NewWhitelistHTTPHandler 为内网插件主端口暴露白名单路由，并同时挂载 /api 供统一插件 GBCPlugin 单端口访问。
 func NewWhitelistHTTPHandler(handler *Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/heartbeat", handler.handleHeartbeat)
 	mux.HandleFunc("/join/", handler.handleJoin)
 	mux.HandleFunc("/check/", handler.handleCheck)
 	mux.HandleFunc("/logout/", handler.handleLogout)
+	mux.HandleFunc("/api", handler.handleCoupon)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"allowed": false, "reason": "not_found"})
 	})
 	return mux
 }
 
-// NewCouponHTTPHandler 为内网兑换 listener 仅暴露 useCoupon。
+// NewCouponHTTPHandler 为内网兑换 listener 仅暴露 useCoupon（保留用于兼容旧版独立 CouponPlugin）。
 func NewCouponHTTPHandler(handler *Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api", handler.handleCoupon)
@@ -118,6 +123,7 @@ func NewCouponHTTPHandler(handler *Handler) http.Handler {
 }
 
 func (h *Handler) handleCheck(w http.ResponseWriter, r *http.Request) {
+	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"allowed": false, "reason": "method_not_allowed"})
 		return
@@ -155,6 +161,7 @@ func (h *Handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleJoin(w http.ResponseWriter, r *http.Request) {
+	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
 		return
@@ -190,6 +197,7 @@ func (h *Handler) handleJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
 		return
@@ -254,6 +262,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
+	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
 		return
@@ -284,6 +293,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCoupon(w http.ResponseWriter, r *http.Request) {
+	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "message": "method_not_allowed"})
 		return

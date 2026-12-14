@@ -8,33 +8,41 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -42,6 +50,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 
 public class CouponPlugin extends JavaPlugin implements Listener {
@@ -54,8 +63,19 @@ public class CouponPlugin extends JavaPlugin implements Listener {
     private File deliveryLedgerFile;
     private FileConfiguration deliveryLedger;
 
+    // Folia 兼容反射缓存（普通 Bukkit/Spigot/Paper 下为 false）
+    private volatile boolean foliaChecked = false;
+    private volatile boolean foliaServer = false;
+    private Method getAsyncSchedulerMethod;
+    private Method asyncRunNowMethod;
+    private Method getGlobalRegionSchedulerMethod;
+    private Method globalExecuteMethod;
+    private Method getEntitySchedulerMethod;
+    private Method entityRunMethod;
+
     @Override
     public void onEnable() {
+        initSchedulerCompat();
         saveDefaultConfig();
         reloadConfig();
 
@@ -70,7 +90,7 @@ public class CouponPlugin extends JavaPlugin implements Listener {
         serverToken = config.getString("coupon-token", "").trim();
         maxItemAmount = Math.max(1, config.getInt("max-item-amount", 2304));
 
-        if (serverToken.isBlank() || isPlaceholderToken(serverToken)) {
+        if (isBlank(serverToken) || isPlaceholderToken(serverToken)) {
             getLogger().warning("coupon-token is not configured; coupon redemption will be rejected.");
         }
         try {
@@ -94,8 +114,9 @@ public class CouponPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        UUID playerId = event.getPlayer().getUniqueId();
-        Bukkit.getScheduler().runTask(this, () -> {
+        final Player joinedPlayer = event.getPlayer();
+        final UUID playerId = joinedPlayer.getUniqueId();
+        runPlayerTask(joinedPlayer, () -> {
             Player player = Bukkit.getPlayer(playerId);
             if (player != null) {
                 deliverPendingForPlayer(player);
@@ -105,20 +126,21 @@ public class CouponPlugin extends JavaPlugin implements Listener {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!(sender instanceof Player player)) {
+        if (!(sender instanceof Player)) {
             sender.sendMessage("Only players can use this command.");
             return true;
         }
-        if (args.length != 1 || args[0].isBlank()) {
+        final Player player = (Player) sender;
+        if (args.length != 1 || isBlank(args[0])) {
             player.sendMessage("Usage: /coupon <code>");
             return true;
         }
-        if (serverToken.isBlank() || isPlaceholderToken(serverToken)) {
+        if (isBlank(serverToken) || isPlaceholderToken(serverToken)) {
             player.sendMessage("Coupon service is not configured.");
             return true;
         }
 
-        UUID playerId = player.getUniqueId();
+        final UUID playerId = player.getUniqueId();
         if (hasPendingDeliveries(playerId)) {
             player.sendMessage("A saved coupon reward is waiting. Retrying delivery now.");
             deliverPendingForPlayer(player);
@@ -129,50 +151,70 @@ public class CouponPlugin extends JavaPlugin implements Listener {
             return true;
         }
 
-        String currentPlayerName = player.getName();
-        String couponCode = args[0];
-        PendingRequest pendingRequest = getOrCreatePendingRequest(playerId, currentPlayerName, couponCode);
-        if (pendingRequest.requestId().isBlank()) {
+        final String currentPlayerName = player.getName();
+        final String couponCode = args[0];
+        final PendingRequest pendingRequest = getOrCreatePendingRequest(playerId, currentPlayerName, couponCode);
+        if (isBlank(pendingRequest.requestId())) {
             pendingRequests.remove(playerId);
             player.sendMessage("Coupon request could not be saved safely. Please try again later.");
             return true;
         }
-        String playerName = pendingRequest.playerName();
-        String requestId = pendingRequest.requestId();
-        String redemptionPath = pendingRequestPath(playerId, couponCode);
+        final String playerName = pendingRequest.playerName();
+        final String requestId = pendingRequest.requestId();
+        final String redemptionPath = pendingRequestPath(playerId, couponCode);
         player.sendMessage("Validating coupon...");
 
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+        runAsync(() -> {
             try {
-                CouponResponse response = requestCouponWithRetries(playerName, couponCode, requestId);
-                Bukkit.getScheduler().runTask(this, () -> {
+                final CouponResponse response = requestCouponWithRetries(playerName, couponCode, requestId);
+                runSync(() -> {
                     pendingRequests.remove(playerId);
                     if (response.success()) {
                         // 先持久化完整奖励，再触碰背包，重启后才能自动恢复。
                         if (!savePendingDelivery(playerId, playerName, requestId, redemptionPath, response.rewards())) {
-                            if (player.isOnline()) {
-                                player.sendMessage("Coupon was accepted, but its reward receipt could not be saved. Please retry after fixing server storage.");
+                            Player target = Bukkit.getPlayer(playerId);
+                            if (target != null && target.isOnline()) {
+                                runPlayerTask(target, () -> {
+                                    if (target.isOnline()) {
+                                        target.sendMessage("Coupon was accepted, but its reward receipt could not be saved. Please retry after fixing server storage.");
+                                    }
+                                });
                             }
                             return;
                         }
-                        if (player.isOnline()) {
-                            deliverPendingForPlayer(player);
+                        Player target = Bukkit.getPlayer(playerId);
+                        if (target != null && target.isOnline()) {
+                            runPlayerTask(target, () -> {
+                                if (target.isOnline()) {
+                                    deliverPendingForPlayer(target);
+                                }
+                            });
                         }
                     } else {
-                        if (player.isOnline()) {
-                            player.sendMessage("Coupon failed: " + response.message());
-                        }
                         if (!response.retryable()) {
                             clearPendingRequestPath(redemptionPath);
+                        }
+                        Player target = Bukkit.getPlayer(playerId);
+                        if (target != null && target.isOnline()) {
+                            runPlayerTask(target, () -> {
+                                if (target.isOnline()) {
+                                    target.sendMessage("Coupon failed: " + response.message());
+                                }
+                            });
                         }
                     }
                 });
             } catch (Exception exception) {
                 getLogger().log(Level.WARNING, "Coupon request failed for " + playerName, exception);
-                Bukkit.getScheduler().runTask(this, () -> {
+                runSync(() -> {
                     pendingRequests.remove(playerId);
-                    if (player.isOnline()) {
-                        player.sendMessage("Coupon request failed. Please try again later.");
+                    Player target = Bukkit.getPlayer(playerId);
+                    if (target != null && target.isOnline()) {
+                        runPlayerTask(target, () -> {
+                            if (target.isOnline()) {
+                                target.sendMessage("Coupon request failed. Please try again later.");
+                            }
+                        });
                     }
                 });
             }
@@ -290,15 +332,16 @@ public class CouponPlugin extends JavaPlugin implements Listener {
 
         for (ItemStack itemStack : preparedItems) {
             Map<Integer, ItemStack> leftovers = player.getInventory().addItem(itemStack);
-            leftovers.values().forEach(item ->
-                    player.getWorld().dropItemNaturally(player.getLocation(), item));
+            for (ItemStack item : leftovers.values()) {
+                player.getWorld().dropItemNaturally(player.getLocation(), item);
+            }
         }
         // 先让 Bukkit 保存背包，再由调用方清除待发账本。
         player.saveData();
 
         player.sendMessage("Coupon reward delivered: " + preparedItems.size()
                 + " item type(s), " + receivedAmount + " item(s).");
-        if (couponCode != null && !couponCode.isBlank()) {
+        if (!isBlank(couponCode)) {
             player.sendMessage("Code: " + couponCode);
         }
         return true;
@@ -311,7 +354,10 @@ public class CouponPlugin extends JavaPlugin implements Listener {
         deliveryLedger.set(path + ".redemption-path", redemptionPath);
         List<Map<String, Object>> serialized = new ArrayList<>();
         for (ItemReward reward : rewards) {
-            serialized.add(Map.of("itemId", reward.itemId(), "amount", reward.amount()));
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("itemId", reward.itemId());
+            entry.put("amount", reward.amount());
+            serialized.add(entry);
         }
         deliveryLedger.set(path + ".items", serialized);
         if (persistDeliveryLedger()) {
@@ -360,10 +406,10 @@ public class CouponPlugin extends JavaPlugin implements Listener {
         for (Map<?, ?> entry : entries) {
             Object itemId = entry.get("itemId");
             Object amount = entry.get("amount");
-            if (!(itemId instanceof String value) || !(amount instanceof Number number)) {
-                return List.of();
+            if (!(itemId instanceof String) || !(amount instanceof Number)) {
+                return Collections.emptyList();
             }
-            rewards.add(new ItemReward(value, number.intValue()));
+            rewards.add(new ItemReward((String) itemId, ((Number) amount).intValue()));
         }
         return rewards;
     }
@@ -376,19 +422,19 @@ public class CouponPlugin extends JavaPlugin implements Listener {
         String previousRequestId = "";
         String usernamePath = "";
         String previousPlayerName = "";
-        if (!redemptionPath.isBlank()) {
+        if (!isBlank(redemptionPath)) {
             previousRequestId = getConfig().getString(redemptionPath, "");
             usernamePath = pendingRequestUsernamePath(redemptionPath);
-            previousPlayerName = usernamePath.isBlank() ? "" : getConfig().getString(usernamePath, "");
-            if (!previousRequestId.isBlank() || !previousPlayerName.isBlank()) {
+            previousPlayerName = isBlank(usernamePath) ? "" : getConfig().getString(usernamePath, "");
+            if (!isBlank(previousRequestId) || !isBlank(previousPlayerName)) {
                 getConfig().set(redemptionPath, null);
-                if (!usernamePath.isBlank()) {
+                if (!isBlank(usernamePath)) {
                     getConfig().set(usernamePath, null);
                 }
                 if (!persistConfig()) {
-                    getConfig().set(redemptionPath, previousRequestId.isBlank() ? null : previousRequestId);
-                    if (!usernamePath.isBlank()) {
-                        getConfig().set(usernamePath, previousPlayerName.isBlank() ? null : previousPlayerName);
+                    getConfig().set(redemptionPath, isBlank(previousRequestId) ? null : previousRequestId);
+                    if (!isBlank(usernamePath)) {
+                        getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
                     }
                     return false;
                 }
@@ -406,10 +452,10 @@ public class CouponPlugin extends JavaPlugin implements Listener {
         if (savedReceipt != null) {
             deliveryLedger.set(path, savedReceipt);
         }
-        if (!redemptionPath.isBlank() && (!previousRequestId.isBlank() || !previousPlayerName.isBlank())) {
-            getConfig().set(redemptionPath, previousRequestId.isBlank() ? null : previousRequestId);
-            if (!usernamePath.isBlank()) {
-                getConfig().set(usernamePath, previousPlayerName.isBlank() ? null : previousPlayerName);
+        if (!isBlank(redemptionPath) && (!isBlank(previousRequestId) || !isBlank(previousPlayerName))) {
+            getConfig().set(redemptionPath, isBlank(previousRequestId) ? null : previousRequestId);
+            if (!isBlank(usernamePath)) {
+                getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
             }
             persistConfig();
         }
@@ -422,7 +468,7 @@ public class CouponPlugin extends JavaPlugin implements Listener {
             Files.createDirectories(getDataFolder().toPath());
             temporaryFile = Files.createTempFile(getDataFolder().toPath(), "coupon-config-", ".tmp");
             getConfig().save(temporaryFile.toFile());
-            try (var channel = java.nio.channels.FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
+            try (FileChannel channel = FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
                 channel.force(true);
             }
             Files.move(temporaryFile, new File(getDataFolder(), "config.yml").toPath(),
@@ -448,7 +494,7 @@ public class CouponPlugin extends JavaPlugin implements Listener {
             Files.createDirectories(getDataFolder().toPath());
             temporaryFile = Files.createTempFile(getDataFolder().toPath(), "pending-deliveries-", ".tmp");
             deliveryLedger.save(temporaryFile.toFile());
-            try (var channel = java.nio.channels.FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
+            try (FileChannel channel = FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
                 channel.force(true);
             }
             Files.move(temporaryFile, deliveryLedgerFile.toPath(),
@@ -469,7 +515,7 @@ public class CouponPlugin extends JavaPlugin implements Listener {
     }
 
     private ItemStack createItemStack(String itemId, int amount) {
-        if (itemId == null || itemId.isBlank() || amount < 1 || amount > maxItemAmount) {
+        if (isBlank(itemId) || amount < 1 || amount > maxItemAmount) {
             getLogger().warning("Invalid coupon reward: " + itemId + " x" + amount);
             return null;
         }
@@ -480,19 +526,35 @@ public class CouponPlugin extends JavaPlugin implements Listener {
             material = Material.matchMaterial(
                     normalizedId.substring(normalizedId.indexOf(':') + 1));
         }
-        if (material == null || material == Material.AIR || !material.isItem()) {
+        if (material == null || material == Material.AIR || !isItemMaterial(material)) {
             getLogger().warning("Unknown coupon item ID: " + itemId);
             return null;
         }
         return new ItemStack(material, amount);
     }
 
-    private String readBody(InputStream stream) throws IOException {
-        byte[] bytes = stream.readNBytes(MAX_RESPONSE_BYTES + 1);
-        if (bytes.length > MAX_RESPONSE_BYTES) {
-            throw new IOException("Coupon API response exceeded 64KB.");
+    private boolean isItemMaterial(Material material) {
+        try {
+            return material.isItem();
+        } catch (NoSuchMethodError ignored) {
+            // Bukkit 1.8 ~ 1.12.2 无 Material.isItem() 方法
+            return material != Material.AIR;
         }
-        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private String readBody(InputStream stream) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = stream.read(chunk)) != -1) {
+            total += read;
+            if (total > MAX_RESPONSE_BYTES) {
+                throw new IOException("Coupon API response exceeded 64KB.");
+            }
+            buffer.write(chunk, 0, read);
+        }
+        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private boolean isRetryableStatus(int statusCode) {
@@ -594,7 +656,7 @@ public class CouponPlugin extends JavaPlugin implements Listener {
     }
 
     private String trimTrailingQuestionMark(String value) {
-        if (value == null || value.isBlank()) {
+        if (isBlank(value)) {
             return "";
         }
         return value.endsWith("?") ? value.substring(0, value.length() - 1) : value;
@@ -605,20 +667,16 @@ public class CouponPlugin extends JavaPlugin implements Listener {
         String usernamePath = pendingRequestUsernamePath(requestPath);
         String previousRequestId = getConfig().getString(requestPath, "").trim();
         String previousPlayerName = getConfig().getString(usernamePath, "").trim();
-        String requestId = previousRequestId.isBlank() ? UUID.randomUUID().toString() : previousRequestId;
-        String playerName = previousPlayerName.isBlank() ? currentPlayerName : previousPlayerName;
+        String requestId = isBlank(previousRequestId) ? UUID.randomUUID().toString() : previousRequestId;
+        String playerName = isBlank(previousPlayerName) ? currentPlayerName : previousPlayerName;
         getConfig().set(requestPath, requestId);
         getConfig().set(usernamePath, playerName);
         if (!persistConfig()) {
-            getConfig().set(requestPath, previousRequestId.isBlank() ? null : previousRequestId);
-            getConfig().set(usernamePath, previousPlayerName.isBlank() ? null : previousPlayerName);
+            getConfig().set(requestPath, isBlank(previousRequestId) ? null : previousRequestId);
+            getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
             return new PendingRequest("", "");
         }
         return new PendingRequest(requestId, playerName);
-    }
-
-    private void clearPendingRequest(UUID playerId, String couponCode) {
-        clearPendingRequestPath(pendingRequestPath(playerId, couponCode));
     }
 
     private void clearPendingRequestPath(String path) {
@@ -654,26 +712,160 @@ public class CouponPlugin extends JavaPlugin implements Listener {
                 || "CHANGE_ME".equalsIgnoreCase(token);
     }
 
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    private void initSchedulerCompat() {
+        if (foliaChecked) {
+            return;
+        }
+        try {
+            Class.forName("io.papermc.paper.threadedregions.RegionizedServer");
+            getAsyncSchedulerMethod = Bukkit.class.getMethod("getAsyncScheduler");
+            Object asyncScheduler = getAsyncSchedulerMethod.invoke(null);
+            asyncRunNowMethod = asyncScheduler.getClass().getMethod("runNow", Plugin.class, Consumer.class);
+
+            getGlobalRegionSchedulerMethod = Bukkit.class.getMethod("getGlobalRegionScheduler");
+            Object globalScheduler = getGlobalRegionSchedulerMethod.invoke(null);
+            globalExecuteMethod = globalScheduler.getClass().getMethod("execute", Plugin.class, Runnable.class);
+
+            getEntitySchedulerMethod = Entity.class.getMethod("getScheduler");
+            Object sampleScheduler = Entity.class.getMethod("getScheduler").getReturnType();
+            entityRunMethod = ((Class<?>) sampleScheduler).getMethod("run", Plugin.class, Consumer.class, Runnable.class);
+            foliaServer = true;
+        } catch (Throwable ignored) {
+            foliaServer = false;
+        } finally {
+            foliaChecked = true;
+        }
+    }
+
+    private void runAsync(Runnable task) {
+        if (foliaServer) {
+            try {
+                Object scheduler = getAsyncSchedulerMethod.invoke(null);
+                asyncRunNowMethod.invoke(scheduler, this, asTaskConsumer(task));
+                return;
+            } catch (Throwable ignored) {
+                // 回退至标准 Bukkit 调度器
+            }
+        }
+        Bukkit.getScheduler().runTaskAsynchronously(this, task);
+    }
+
+    private void runSync(Runnable task) {
+        if (foliaServer) {
+            try {
+                Object scheduler = getGlobalRegionSchedulerMethod.invoke(null);
+                globalExecuteMethod.invoke(scheduler, this, task);
+                return;
+            } catch (Throwable ignored) {
+                // 回退至标准 Bukkit 调度器
+            }
+        }
+        Bukkit.getScheduler().runTask(this, task);
+    }
+
+    private void runPlayerTask(Player player, Runnable task) {
+        if (foliaServer && player != null) {
+            try {
+                Object scheduler = getEntitySchedulerMethod.invoke(player);
+                entityRunMethod.invoke(scheduler, this, asTaskConsumer(task), null);
+                return;
+            } catch (Throwable ignored) {
+                // 回退至标准 Bukkit 调度器
+            }
+        }
+        Bukkit.getScheduler().runTask(this, task);
+    }
+
+    private static Consumer<Object> asTaskConsumer(final Runnable task) {
+        return new Consumer<Object>() {
+            @Override
+            public void accept(Object ignored) {
+                task.run();
+            }
+        };
+    }
+
     @Override
     public void onDisable() {
         pendingRequests.clear();
         getLogger().info("Coupon plugin disabled.");
     }
 
-    private record ItemReward(String itemId, int amount) {
+    private static final class ItemReward {
+        private final String itemId;
+        private final int amount;
+
+        private ItemReward(String itemId, int amount) {
+            this.itemId = itemId;
+            this.amount = amount;
+        }
+
+        private String itemId() {
+            return itemId;
+        }
+
+        private int amount() {
+            return amount;
+        }
     }
 
-    private record PendingRequest(String requestId, String playerName) {
+    private static final class PendingRequest {
+        private final String requestId;
+        private final String playerName;
+
+        private PendingRequest(String requestId, String playerName) {
+            this.requestId = requestId;
+            this.playerName = playerName;
+        }
+
+        private String requestId() {
+            return requestId;
+        }
+
+        private String playerName() {
+            return playerName;
+        }
     }
 
-    private record CouponResponse(boolean success, String message, List<ItemReward> rewards, boolean retryable) {
+    private static final class CouponResponse {
+        private final boolean success;
+        private final String message;
+        private final List<ItemReward> rewards;
+        private final boolean retryable;
+
+        private CouponResponse(boolean success, String message, List<ItemReward> rewards, boolean retryable) {
+            this.success = success;
+            this.message = message;
+            this.rewards = rewards;
+            this.retryable = retryable;
+        }
+
+        private boolean success() {
+            return success;
+        }
+
+        private String message() {
+            return message;
+        }
+
+        private List<ItemReward> rewards() {
+            return rewards;
+        }
+
+        private boolean retryable() {
+            return retryable;
+        }
+
         private static CouponResponse success(List<ItemReward> rewards) {
             return new CouponResponse(true, "", rewards, false);
         }
 
         private static CouponResponse failure(String message, boolean retryable) {
-            return new CouponResponse(false, message, List.of(), retryable);
+            return new CouponResponse(false, message, Collections.<ItemReward>emptyList(), retryable);
         }
     }
 }
-

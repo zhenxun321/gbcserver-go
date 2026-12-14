@@ -26,7 +26,7 @@
         const dark = theme === 'dark';
         root.dataset.theme = theme;
         const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.content = dark ? '#111318' : '#f9f9ff';
+        if (meta) meta.content = dark ? '#0A1012' : '#F6F7F6';
         if (!document.body) return;
         document.body.classList.toggle('theme-dark', dark);
         document.body.classList.toggle('theme-light', !dark);
@@ -46,6 +46,25 @@
     };
 
     applyTheme();
+    (function loadWebFonts() {
+        const head = document.head || document.getElementsByTagName('head')[0];
+        if (!head || head.querySelector('link[data-gbc-fonts]')) return;
+        const proto = 'https:' + '//';
+        const pre1 = document.createElement('link');
+        pre1.rel = 'preconnect';
+        pre1.href = proto + 'fonts.loli.net';
+        const pre2 = document.createElement('link');
+        pre2.rel = 'preconnect';
+        pre2.href = proto + 'gstatic.loli.net';
+        pre2.crossOrigin = 'anonymous';
+        const sheet = document.createElement('link');
+        sheet.rel = 'stylesheet';
+        sheet.dataset.gbcFonts = '1';
+        sheet.href = proto + 'fonts.loli.net/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700;900&family=Space+Grotesk:wght@500;700&display=swap';
+        head.appendChild(pre1);
+        head.appendChild(pre2);
+        head.appendChild(sheet);
+    })();
     document.addEventListener('DOMContentLoaded', () => {
         applyTheme();
         document.querySelectorAll('[data-theme-toggle]').forEach(button => {

@@ -63,7 +63,7 @@
       const identity = document.createElement('span');
       identity.textContent = `${item.token_id}  ${item.server_id}`;
       const permission = document.createElement('span');
-      permission.textContent = item.scope === 'whitelist' ? '白名单' : '兑换码';
+      permission.textContent = item.scope === 'all' ? '统一插件' : item.scope === 'whitelist' ? '白名单' : '兑换码';
       const state = document.createElement('span');
       const expired = item.expires_at && item.expires_at <= Date.now();
       state.textContent = item.revoked_at ? '已撤销' : expired ? '已过期' : '有效';
@@ -141,7 +141,7 @@
       if (expiresAt.value) payload.expiresAt = new Date(expiresAt.value).toISOString();
       const result = await request('/api/admin/plugin-tokens', 'POST', payload);
       const issued = result.token;
-      const apiKey = issued.scope === 'whitelist' ? 'whitelist-token' : 'coupon-token';
+      const apiKey = issued.scope === 'all' ? 'plugin-token' : issued.scope === 'whitelist' ? 'whitelist-token' : 'coupon-token';
       snippet.textContent = `api-url: ${JSON.stringify(result.apiURL)}\n${apiKey}: ${JSON.stringify(issued.secret)}`;
       issuedPanel.hidden = false;
       await loadTokens();

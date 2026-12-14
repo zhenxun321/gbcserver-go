@@ -38,6 +38,7 @@ type Scope string
 const (
 	ScopeWhitelist    Scope = "whitelist"
 	ScopeCouponRedeem Scope = "coupon.redeem"
+	ScopeAll          Scope = "all"
 )
 
 var (
@@ -183,8 +184,8 @@ func (s *TokenStore) Authenticate(ctx context.Context, rawToken string, required
 	err := s.readDB().QueryRowContext(ctx, `
 		SELECT token_id, server_id, scope, expires_at, revoked_at
 		FROM plugin_tokens
-		WHERE token_hash = ? AND scope = ?
-		LIMIT 1`, tokenHash, string(required)).
+		WHERE token_hash = ? AND (scope = ? OR scope = ?)
+		LIMIT 1`, tokenHash, string(required), string(ScopeAll)).
 		Scan(&principal.TokenID, &principal.ServerID, &scope, &expiresAt, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrInvalidToken
@@ -314,7 +315,7 @@ func (s *TokenStore) now() time.Time {
 }
 
 func validScope(scope Scope) bool {
-	return scope == ScopeWhitelist || scope == ScopeCouponRedeem
+	return scope == ScopeWhitelist || scope == ScopeCouponRedeem || scope == ScopeAll
 }
 
 func randomSecret() (string, error) {

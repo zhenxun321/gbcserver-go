@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.0.7
+# Gbcserver-Go v1.0.8
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,17 +6,17 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [优化] SQLite 读写连接池分离与底层参数调优：主库写连接保持单连接串行化防 `SQLITE_BUSY`，新增独立只读连接池（`query_only=1`、按核数并发读），结合 `temp_store=MEMORY`、页缓存与 64 位 `mmap_size` 调优；Web 高频读接口与插件鉴权全面分流至只读池，并支持后台每 30 分钟自动执行非阻塞 `PASSIVE` WAL Checkpoint 与 `PRAGMA optimize`。
-- [优化] 内存配置快照与高频响应缓存：`app_config` 引入原子快照缓存与信任代理 CIDR 版本缓存，消除每请求重复查库；`/api/serverStatus`、`/api/leaderboard` 与商城商品列表接入预序列化 JSON 短缓存及单飞合并（singleflight），并在数据变更时自动失效。
-- [优化] 数据库索引、插件批量心跳与管理端分页：新增 schema v6 性能索引覆盖排行榜与在线会话清理；插件 `Heartbeat` 批量分块提交（200 条/批），插件令牌校验增加 30 秒 TTL 内存缓存与跨实例即时撤销机制；管理端优惠券查询消除 N+1 子查询，用户与优惠券列表支持可选 `limit`/`offset` 分页。
-- [优化] 传输层、并发锁与前端节流：新增池化 Gzip 压缩中间件与分级静态资源 `Cache-Control`；HTTPS Listener 启用 HTTP/2（ALPN `h2`）多路复用；会话存储升级 `sync.RWMutex`，限流桶与登录失败表加入容量上限防内存膨胀；状态探测改为直连 TCP 优先、失败再走备用 API；访问日志默认跳过 2xx/3xx 静态资源降噪；状态页前端接入 `Page Visibility` 后台标签页轮询节流。
+- [新增] 统一 Minecraft 插件 `GBCPlugin`（`v1.0.0`，协议版本 `2`）：将原白名单与兑换码功能合并为单个 JAR，支持在 `config.yml` 中按需开关 `whitelist` 与 `coupon` 模块，统一通过主插件端口（默认 `18094`）和单个 `all` scope 令牌通信；同时服务端继续完整兼容旧版双插件（`WhiteListSync` + `CouponPlugin` 与 `18095` 独立端口）。
+- [新增] 插件版本识别与非阻断升级提示：新增 `X-GBC-Plugin-*` / `X-GBC-Server-*` 协议头与数据库 schema `0007_plugin_scope_all` 自动迁移；检测到旧版双插件或协议版本不匹配时采用仅告警不阻断策略，通过响应头与限流日志提醒管理员升级。
+- [优化] MC 插件多端跨版本兼容：`GBCPlugin` 与保留的 `WhiteListSync` / `CouponPlugin` 均升级为纯 Bukkit/Spigot `1.13.2` API + Java 8 编译（`api-version: '1.13'`、`folia-supported: true`），内置重定位后的 `org.json` 并通过反射适配 Folia 调度器，兼容 Spigot / Paper / Purpur / Leaves / Folia 1.13+ 至 1.21+。
+- [修复] Web 管理台与玩家端界面样式级联及圆角一致性修复，管理台“插件接入”与 CLI 新增 `all`（统一插件）令牌签发入口。
 
 ## Changelog
 
-- [Performance] SQLite read/write pool separation & tuning: keep the primary write connection serialized to prevent `SQLITE_BUSY`, add a dedicated concurrent read-only pool (`query_only=1`) with `temp_store=MEMORY`, page cache, and 64-bit `mmap_size` tuning; route hot HTTP/plugin read paths to the read pool and run periodic non-blocking `PASSIVE` WAL checkpoint + `PRAGMA optimize` every 30 minutes in background cleanup.
-- [Performance] In-memory config snapshot & hot-endpoint caching: added an atomic snapshot cache for `app_config` and versioned trusted-proxy CIDR cache to eliminate per-request config DB queries; added pre-encoded JSON caches with singleflight coalescing and write-through invalidation for `/api/serverStatus`, `/api/leaderboard`, and shop item listings.
-- [Performance] Schema v6 indexes, batched plugin heartbeats & admin pagination: added composite indexes for leaderboard sorting and online-session cleanup; batched plugin `Heartbeat` writes in chunks of 200 and cached plugin token auth (30s TTL with instant cross-instance revocation); eliminated N+1 queries in admin coupon listing and added optional `limit`/`offset` pagination for admin user/coupon endpoints.
-- [Performance] Transport, concurrency & frontend throttling: added pooled Gzip compression middleware and tiered static `Cache-Control` headers; enabled HTTP/2 (`h2` ALPN) on HTTPS listeners; upgraded session storage to `sync.RWMutex` and bounded rate-limit/failure maps against memory growth; prioritized direct TCP ping before fallback status APIs; reduced stdout contention by suppressing quiet 2xx/3xx static asset access logs by default; added Page Visibility polling throttling on the status page.
+- [Feature] Unified Minecraft plugin `GBCPlugin` (`v1.0.0`, protocol `2`): merges allowlist/online-time tracking and `/coupon` redemption into a single JAR with per-module toggles (`modules.whitelist.enabled`, `modules.coupon.enabled`), single primary port (`18094`), and unified `all`-scope Bearer token while preserving full backward compatibility for the legacy dual plugins (`WhiteListSync` + `CouponPlugin` on port `18095`).
+- [Feature] Plugin protocol version detection & non-blocking upgrade prompts: added `X-GBC-Plugin-*` / `X-GBC-Server-*` headers and automatic schema migration `0007_plugin_scope_all`; mismatched or legacy plugins trigger rate-limited console/server upgrade warnings without blocking gameplay.
+- [Compatibility] Broadened Minecraft server compatibility: `GBCPlugin`, `WhiteListSync`, and `CouponPlugin` now target pure Bukkit/Spigot `1.13.2` API with Java 8 bytecode (`api-version: '1.13'`, `folia-supported: true`), relocated `org.json`, and reflection-based Folia scheduler support across Spigot, Paper, Purpur, Leaves, and Folia (1.13+ to 1.21+).
+- [Fix] Resolved Web UI CSS cascade/border-radius inconsistencies and added `all`-scope token issuance to the admin web panel and CLI.
 
 ## 安装与启动
 
@@ -32,7 +32,7 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 首次管理员初始化仅允许本机连接。远程部署请先用 SSH 端口转发打开管理员页面，再设置账户和密码。双重验证可暂不配置，登录后可在管理员设置中启用。默认 HTTP 端口为 80；端口不可用时，在启动前运行 `.\gbcserver.exe httpport 8080`（Windows PowerShell）或 `./gbcserver httpport 8080`（Linux）。服务已运行时，改完端口后运行 `.\gbcserver.exe reload`（Windows PowerShell）或 `./gbcserver reload`（Linux）。自定义数据目录时，启动和设置命令都要传入相同的 `--data-dir <目录>`。
 
-每个 ZIP 都包含 `plugins/whitelist/` 和 `plugins/coupon/` 中的 Minecraft 插件 JAR，并附带服务部署、API 对接和插件配置说明。将所需插件 JAR 复制到 Paper/Leaves 服务端的 `plugins/` 目录，按包内说明配置 listener 和令牌。
+每个 ZIP 都包含 `plugins/gbc-plugin/`（推荐统一插件）、`plugins/whitelist/` 和 `plugins/coupon/`（旧版双插件兼容）中的 Minecraft 插件 JAR，并附带服务部署、API 对接和插件配置说明。将所需插件 JAR 复制到 Spigot/Paper/Purpur/Leaves/Folia 服务端的 `plugins/` 目录，按包内说明配置 listener 和令牌。
 
 Windows 程序使用自签名代码签名证书。Windows 默认不信任该证书，可能显示未知发布者或安全警告。签名不代表 Windows 或安全软件已信任程序。
 

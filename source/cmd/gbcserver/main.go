@@ -1593,10 +1593,10 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedR
 }
 
 func issuePluginToken(args []string) int {
-	flags := newCommandFlags("plugin-token issue", "--db <SQLite> --server-id <标识> --scope <whitelist|coupon.redeem> [选项]")
+	flags := newCommandFlags("plugin-token issue", "--db <SQLite> --server-id <标识> --scope <all|whitelist|coupon.redeem> [选项]")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径")
 	serverID := flags.String("server-id", "", "游戏服稳定标识；必须与数据库 serverID 配置一致")
-	scopeValue := flags.String("scope", "", "token 权限：whitelist 或 coupon.redeem")
+	scopeValue := flags.String("scope", "", "token 权限：all（统一插件）、whitelist 或 coupon.redeem")
 	expiresAtValue := flags.String("expires-at", "", "RFC3339 过期时间；留空表示不设过期时间")
 	if code, stop := parseCommandFlags(flags, args); stop {
 		return code
@@ -1606,8 +1606,8 @@ func issuePluginToken(args []string) int {
 		return 2
 	}
 	scope := plugin.Scope(strings.TrimSpace(*scopeValue))
-	if scope != plugin.ScopeWhitelist && scope != plugin.ScopeCouponRedeem {
-		cliFprintln(os.Stderr, "--scope 必须是 whitelist 或 coupon.redeem")
+	if scope != plugin.ScopeAll && scope != plugin.ScopeWhitelist && scope != plugin.ScopeCouponRedeem {
+		cliFprintln(os.Stderr, "--scope 必须是 all、whitelist 或 coupon.redeem")
 		return 2
 	}
 	var expiresAt *time.Time

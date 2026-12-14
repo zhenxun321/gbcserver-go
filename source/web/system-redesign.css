@@ -77,8 +77,8 @@ body {
     overflow-x: hidden;
     background: var(--page);
     color: var(--ink);
-    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
-    line-height: 1.5;
+    font-family: var(--font-sans);
+    line-height: 1.65;
 }
 
 button,
@@ -213,11 +213,7 @@ body.loading #page-splash {
     isolation: isolate;
     overflow: hidden;
     padding: 84px 24px 64px;
-    background:
-        radial-gradient(1100px 540px at 10% -10%, rgba(56, 180, 231, 0.38), transparent 62%),
-        radial-gradient(880px 470px at 92% 8%, rgba(127, 222, 236, 0.3), transparent 58%),
-        radial-gradient(820px 460px at 78% 104%, rgba(240, 174, 70, 0.22), transparent 60%),
-        linear-gradient(165deg, #eaf7ff 0%, #f7fbfe 46%, #e2f1fa 100%);
+    background: var(--page);
 }
 
 .login-container::before {
@@ -225,8 +221,8 @@ body.loading #page-splash {
     position: fixed;
     inset: auto 0 0;
     z-index: 0;
-    height: 4px;
-    background: linear-gradient(90deg, #36b2e5, #6ad0f3 48%, #f0ae46);
+    height: 2px;
+    background: var(--miku);
 }
 
 .login-atmosphere {
@@ -241,78 +237,19 @@ body.loading #page-splash {
     position: absolute;
     inset: 0;
     background-image:
-        linear-gradient(rgba(42, 167, 220, 0.1) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(42, 167, 220, 0.1) 1px, transparent 1px);
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
     background-position: center;
-    background-size: 44px 44px;
-    mask-image: radial-gradient(120% 90% at 50% 42%, rgba(0, 0, 0, 0.6), transparent 72%);
+    background-size: 48px 48px;
 }
 
-/* 柔和光斑（复用原 panel/rail 结构，改为缓慢漂浮的光晕） */
-.atmosphere-panel {
-    position: absolute;
-    display: block;
-    border: 0;
-    border-radius: 50%;
-    background: radial-gradient(circle at center, rgba(120, 216, 249, 0.48), transparent 68%);
-    clip-path: none;
-    filter: blur(4px);
-    animation: atmosphere-drift-one 18s ease-in-out infinite alternate;
-}
-
-.atmosphere-panel-one {
-    top: -160px;
-    right: -90px;
-    width: min(46vw, 660px);
-    height: min(46vw, 660px);
-    transform: rotate(0deg);
-}
-
-.atmosphere-panel-two {
-    bottom: -190px;
-    left: -120px;
-    width: min(42vw, 600px);
-    height: min(42vw, 600px);
-    border-color: transparent;
-    background: radial-gradient(circle at center, rgba(244, 196, 110, 0.38), transparent 66%);
-    transform: rotate(0deg);
-    animation: atmosphere-drift-two 23s ease-in-out infinite alternate;
-}
-
-.atmosphere-rail {
-    position: absolute;
-    display: block;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(21, 104, 147, 0.38), transparent);
-    transform-origin: left center;
-}
-
-.atmosphere-rail::after {
-    content: "";
-    position: absolute;
-    top: -4px;
-    right: -4px;
-    width: 8px;
-    height: 8px;
-    border: 1px solid currentColor;
-    border-radius: 50%;
-}
-
-.atmosphere-rail-one {
-    top: 22%;
-    left: 0;
-    width: 29vw;
-    color: rgba(21, 104, 147, 0.42);
-    transform: rotate(-18deg);
-}
-
+.atmosphere-panel,
+.atmosphere-panel-one,
+.atmosphere-panel-two,
+.atmosphere-rail,
+.atmosphere-rail-one,
 .atmosphere-rail-two {
-    right: 0;
-    bottom: 19%;
-    width: 23vw;
-    color: rgba(240, 174, 70, 0.5);
-    background: linear-gradient(90deg, transparent, rgba(240, 174, 70, 0.42), transparent);
-    transform: rotate(20deg);
+    display: none;
 }
 
 @keyframes atmosphere-drift-one {
@@ -342,61 +279,55 @@ body.loading #page-splash {
 }
 
 .back-home {
-    min-height: 44px;
+    min-height: 40px;
     display: inline-flex;
     align-items: center;
-    gap: 9px;
-    padding: 6px 14px 6px 10px;
-    border: 1px solid rgba(42, 167, 220, 0.22);
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.55);
-    color: #42657a;
+    gap: 8px;
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
     text-decoration: none;
     font-weight: 600;
-    backdrop-filter: blur(8px);
-    transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+    transition: color 0.18s var(--ease), border-color 0.18s var(--ease), background-color 0.18s var(--ease);
 }
 
 .back-home:hover {
-    color: var(--primary-hover);
-    border-color: rgba(42, 167, 220, 0.5);
-    background: rgba(255, 255, 255, 0.85);
+    color: var(--miku-ink);
+    border-color: var(--border-miku);
+    background: var(--miku-tint);
 }
 
 .login-theme-button {
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     display: grid;
     place-items: center;
-    border: 1px solid rgba(42, 167, 220, 0.28);
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.66);
-    box-shadow: 0 8px 20px rgba(24, 102, 143, 0.12);
-    color: #155878;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: none;
+    color: var(--ink);
     cursor: pointer;
-    backdrop-filter: blur(8px);
-    transition: border-color 0.15s, background-color 0.15s, transform 0.15s;
+    transition: border-color 0.18s var(--ease), background-color 0.18s var(--ease), color 0.18s var(--ease);
 }
 
 .login-theme-button:hover {
-    border-color: var(--primary);
-    background: #ffffff;
-    transform: translateY(-1px);
+    border-color: var(--border-miku);
+    background: var(--miku-tint);
+    color: var(--miku-ink);
 }
 
 .login-card {
     position: relative;
     width: min(100%, 430px);
-    padding: 44px 40px 36px;
-    border: 1px solid rgba(255, 255, 255, 0.78);
-    border-radius: 18px;
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(242, 250, 254, 0.84) 55%, rgba(228, 243, 251, 0.8) 100%);
-    box-shadow:
-        0 34px 80px rgba(18, 94, 134, 0.22),
-        0 6px 18px rgba(18, 94, 134, 0.08),
-        0 1px 0 rgba(255, 255, 255, 0.9) inset;
-    backdrop-filter: blur(18px) saturate(1.35);
-    animation: login-card-enter 0.55s cubic-bezier(0.22, 0.68, 0.32, 1) both;
+    padding: 40px 36px 32px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-raised);
+    animation: login-card-enter 0.45s var(--ease) both;
 }
 
 .login-card::before,
@@ -408,20 +339,15 @@ body.loading #page-splash {
 
 .login-card::before {
     top: 0;
-    left: 26px;
-    right: 26px;
-    height: 4px;
-    border-radius: 0 0 6px 6px;
-    background: linear-gradient(90deg, #36b2e5, #6ad0f3 48%, #f0ae46);
+    left: 0;
+    right: 0;
+    height: 3px;
+    border-radius: 0;
+    background: var(--miku);
 }
 
 .login-card::after {
-    right: 22px;
-    bottom: 0;
-    width: 58px;
-    height: 4px;
-    border-radius: 4px 4px 0 0;
-    background: var(--accent, #f0ae46);
+    display: none;
 }
 
 .login-footer {
@@ -430,8 +356,9 @@ body.loading #page-splash {
     left: 0;
     right: 0;
     margin: 0;
-    color: rgba(64, 94, 112, 0.72);
-    font-size: 0.75rem;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
     letter-spacing: 0.08em;
     text-align: center;
     pointer-events: none;
@@ -515,7 +442,7 @@ body.loading #page-splash {
     min-height: 48px;
     padding: 18px 13px 7px;
     border: 1px solid #bfdce9;
-    border-radius: 10px;
+    border-radius: var(--radius);
     outline: 0;
     background: rgba(255, 255, 255, 0.85);
     color: var(--ink);
@@ -707,12 +634,13 @@ input[type="password"]::-ms-clear {
 
 .login-button {
     width: 100%;
-    min-height: 48px;
-    border: 0;
-    border-radius: 12px;
-    background: linear-gradient(135deg, #3ab6e9 0%, #208ecc 55%, #1679b4 100%);
-    box-shadow: 0 12px 26px rgba(23, 126, 180, 0.32), 0 1px 0 rgba(255, 255, 255, 0.32) inset;
-    letter-spacing: 0.05em;
+    min-height: 46px;
+    border: 1px solid var(--ink-strong);
+    border-radius: var(--radius);
+    background: var(--ink-strong);
+    color: var(--bg);
+    box-shadow: none;
+    letter-spacing: 0.04em;
 }
 
 .login-button:hover,
@@ -725,33 +653,35 @@ input[type="password"]::-ms-clear {
 
 .login-button:hover,
 .login-button:focus-visible {
-    border-color: transparent;
-    background: linear-gradient(135deg, #3ab6e9 0%, #208ecc 55%, #1679b4 100%);
-    filter: saturate(1.18) brightness(1.06);
-    transform: translateY(-1px);
-    box-shadow: 0 16px 32px rgba(23, 126, 180, 0.38), 0 1px 0 rgba(255, 255, 255, 0.32) inset;
+    border-color: var(--miku);
+    background: var(--miku);
+    color: #081214;
+    filter: none;
+    transform: none;
+    box-shadow: none;
 }
 
 .login-button:active {
-    transform: translateY(0);
-    filter: saturate(1.05) brightness(0.99);
+    transform: none;
+    filter: none;
 }
 
 .admin-login-button,
 .action-button.secondary,
 .server-button:not(.primary):not(.danger):not(.success) {
-    border-color: #b7d9e9;
-    background: rgba(255, 255, 255, 0.66);
-    color: #20536b;
-    box-shadow: 0 4px 12px rgba(23, 126, 180, 0.08);
+    border-color: var(--line-strong);
+    background: var(--surface);
+    color: var(--ink-strong);
+    box-shadow: none;
 }
 
 .admin-login-button:hover,
 .admin-login-button:focus-visible,
 .action-button.secondary:hover,
 .server-button:not(.primary):not(.danger):not(.success):hover {
-    border-color: var(--primary);
-    background: rgba(224, 244, 252, 0.92);
+    border-color: var(--border-miku);
+    background: var(--miku-tint);
+    color: var(--miku-ink);
 }
 
 .server-button.danger {
@@ -783,95 +713,89 @@ button:disabled {
 }
 
 html[data-theme="dark"] .login-container {
-    background:
-        radial-gradient(1100px 540px at 10% -10%, rgba(21, 95, 132, 0.55), transparent 62%),
-        radial-gradient(880px 470px at 92% 8%, rgba(14, 96, 108, 0.38), transparent 58%),
-        radial-gradient(820px 460px at 78% 104%, rgba(122, 86, 28, 0.26), transparent 60%),
-        linear-gradient(165deg, #07141d 0%, #0a1e2b 48%, #0c2433 100%);
+    background: var(--page);
 }
 
 html[data-theme="dark"] .atmosphere-grid {
     background-image:
-        linear-gradient(rgba(106, 208, 243, 0.09) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(106, 208, 243, 0.09) 1px, transparent 1px);
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
 }
 
-html[data-theme="dark"] .atmosphere-panel-one {
-    background: radial-gradient(circle at center, rgba(38, 122, 168, 0.42), transparent 68%);
-}
-
+html[data-theme="dark"] .atmosphere-panel-one,
 html[data-theme="dark"] .atmosphere-panel-two {
-    background: radial-gradient(circle at center, rgba(150, 106, 38, 0.34), transparent 66%);
+    display: none;
 }
 
 html[data-theme="dark"] .back-home {
-    border-color: rgba(106, 208, 243, 0.24);
-    background: rgba(8, 29, 43, 0.6);
-    color: #bdd8e5;
+    border-color: var(--line);
+    background: var(--surface);
+    color: var(--ink);
 }
 
 html[data-theme="dark"] .back-home:hover {
-    border-color: rgba(106, 208, 243, 0.5);
-    background: rgba(13, 46, 63, 0.85);
+    border-color: var(--border-miku);
+    background: var(--miku-tint);
+    color: var(--miku-ink);
 }
 
 html[data-theme="dark"] .login-theme-button {
-    border-color: rgba(106, 208, 243, 0.35);
-    background: rgba(8, 29, 43, 0.72);
-    color: #bde9fb;
+    border-color: var(--line);
+    background: var(--surface);
+    color: var(--ink);
 }
 
 html[data-theme="dark"] .login-card {
-    border-color: rgba(119, 202, 237, 0.24);
-    background: linear-gradient(155deg, rgba(15, 42, 58, 0.94) 0%, rgba(13, 38, 54, 0.88) 55%, rgba(16, 50, 68, 0.84) 100%);
-    box-shadow: 0 34px 80px rgba(0, 0, 0, 0.46), 0 1px 0 rgba(139, 226, 250, 0.1) inset;
+    border-color: var(--line);
+    background: var(--surface);
+    box-shadow: var(--shadow-raised);
 }
 
 html[data-theme="dark"] .login-logo-image {
-    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(139, 226, 250, 0.2) inset;
+    box-shadow: none;
 }
 
 html[data-theme="dark"] .login-logo-kicker {
-    border-color: rgba(106, 208, 243, 0.4);
-    background: rgba(106, 208, 243, 0.12);
-    color: #7fd4f4;
+    border-color: var(--border-miku);
+    background: var(--miku-tint);
+    color: var(--miku-ink);
 }
 
 html[data-theme="dark"] .login-logo-kicker::before {
-    background: #7fd4f4;
-    box-shadow: 0 0 8px rgba(127, 212, 244, 0.8);
+    background: var(--signal);
+    box-shadow: none;
 }
 
 html[data-theme="dark"] .login-logo p,
 html[data-theme="dark"] .login-options,
 html[data-theme="dark"] .register-link {
-    color: #b1cbd7;
+    color: var(--ink);
 }
 
 html[data-theme="dark"] .field-icon,
 html[data-theme="dark"] .password-toggle {
-    color: #7d9db0;
+    color: var(--muted);
 }
 
 html[data-theme="dark"] .password-toggle:hover {
-    color: #7fd4f4;
-    background: rgba(106, 208, 243, 0.12);
+    color: var(--miku-ink);
+    background: var(--miku-tint);
 }
 
 html[data-theme="dark"] .group .input {
-    border-color: #3c687d;
-    background: rgba(5, 24, 36, 0.45);
+    border-color: var(--line-strong);
+    background: var(--surface-subtle);
 }
 
 html[data-theme="dark"] .admin-login-button {
-    border-color: #4a798f;
-    background: rgba(13, 42, 58, 0.68);
-    color: #e0f2f8;
+    border-color: var(--line-strong);
+    background: var(--surface-subtle);
+    color: var(--ink-strong);
     box-shadow: none;
 }
 
 html[data-theme="dark"] .login-footer {
-    color: rgba(148, 178, 196, 0.62);
+    color: var(--muted);
 }
 
 /* 主系统 */
@@ -892,21 +816,17 @@ html[data-theme="dark"] .login-footer {
     overflow-x: hidden;
     overflow-y: auto;
     padding-bottom: max(18px, env(safe-area-inset-bottom));
-    border-right: 1px solid rgba(128, 210, 242, 0.2);
-    background:
-        linear-gradient(rgba(106, 208, 243, 0.07) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(106, 208, 243, 0.07) 1px, transparent 1px),
-        linear-gradient(165deg, #0b3047 0%, #0d3b56 58%, #09293d 100%);
-    background-size: 30px 30px, 30px 30px, auto;
-    box-shadow: 12px 0 32px rgba(15, 69, 98, 0.13);
+    border-right: 1px solid var(--sidebar-line);
+    background: var(--sidebar);
+    box-shadow: none;
     color: var(--sidebar-ink);
 }
 
 .sidebar-header {
     flex: 0 0 auto;
-    padding: 28px 22px 22px;
-    border-bottom: 1px solid rgba(151, 217, 241, 0.18);
-    background: rgba(5, 29, 43, 0.18);
+    padding: 24px 20px 20px;
+    border-bottom: 1px solid var(--sidebar-line);
+    background: transparent;
 }
 
 .sidebar-header::before {
@@ -1071,7 +991,7 @@ html[data-theme="dark"] .login-footer {
     height: 40px;
     padding: 0 10px;
     border: 1px solid var(--line-strong);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink);
     font: inherit;
@@ -1131,11 +1051,10 @@ html[data-theme="dark"] .login-footer {
     position: relative;
     min-width: 0;
     padding: 24px;
-    border: 1px solid rgba(133, 192, 220, 0.42);
-    border-radius: 8px;
-    background: linear-gradient(145deg, rgba(255, 255, 255, 0.92), rgba(239, 248, 252, 0.82));
-    box-shadow: 0 18px 46px rgba(34, 112, 151, 0.1), 0 1px 0 rgba(255, 255, 255, 0.86) inset;
-    backdrop-filter: blur(12px);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: var(--surface);
+    box-shadow: var(--shadow);
 }
 
 .content-card::before,
@@ -1146,20 +1065,15 @@ html[data-theme="dark"] .login-footer {
 }
 
 .content-card::before {
-    top: -1px;
-    right: 18px;
-    width: 48px;
-    height: 4px;
-    background: var(--primary);
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--miku);
 }
 
 .content-card::after {
-    right: 8px;
-    bottom: 8px;
-    width: 18px;
-    height: 18px;
-    border-right: 1px solid var(--line-strong);
-    border-bottom: 1px solid var(--line-strong);
+    display: none;
 }
 
 .card-header {
@@ -1207,19 +1121,19 @@ html[data-theme="dark"] .login-footer {
 .user-center-header {
     align-items: center;
     margin: 0;
-    padding: 25px 28px 21px;
-    background:
-        linear-gradient(90deg, transparent 0 68%, rgba(42, 167, 220, 0.1) 68% 100%),
-        linear-gradient(135deg, rgba(255, 255, 255, 0.82), rgba(221, 243, 252, 0.72));
+    padding: 24px 26px 20px;
+    background: var(--surface-subtle);
 }
 
 .section-kicker {
     display: block;
     margin-bottom: 4px;
-    color: var(--primary);
-    font-size: 0.75rem;
-    font-weight: 800;
-    letter-spacing: 0;
+    color: var(--miku-ink);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
 }
 
 .section-description {
@@ -2074,12 +1988,8 @@ tbody tr:hover {
     justify-content: center;
     overflow-y: auto;
     padding: 24px;
-    background:
-        linear-gradient(rgba(106, 208, 243, 0.05) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(106, 208, 243, 0.05) 1px, transparent 1px),
-        rgba(7, 35, 51, 0.68);
-    background-size: 34px 34px, 34px 34px, auto;
-    backdrop-filter: blur(10px);
+    background: var(--overlay);
+    backdrop-filter: blur(8px);
 }
 
 .modal-content {
@@ -2088,22 +1998,16 @@ tbody tr:hover {
     max-height: calc(100svh - 48px);
     overflow-y: auto;
     padding: 28px;
-    border: 1px solid rgba(132, 205, 235, 0.45);
-    border-top: 4px solid var(--primary);
-    border-radius: 8px;
-    background: linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(232, 247, 253, 0.94));
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--miku);
+    border-radius: var(--radius-card);
+    background: var(--surface);
     color: var(--ink);
-    box-shadow: 0 30px 80px rgba(1, 24, 38, 0.36), 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+    box-shadow: var(--shadow-raised);
 }
 
 #auth-modal .modal-content::after {
-    content: "";
-    position: absolute;
-    right: 18px;
-    bottom: 0;
-    width: 64px;
-    height: 4px;
-    background: #f0ae46;
+    display: none;
 }
 
 .close-button {
@@ -2144,27 +2048,27 @@ tbody tr:hover {
     gap: 4px;
     margin-bottom: 22px;
     padding: 4px;
-    border: 1px solid #cde6f1;
-    border-radius: 7px;
-    background: rgba(222, 242, 250, 0.7);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-subtle);
 }
 
 .modal-tab {
-    min-height: 40px;
+    min-height: 38px;
     display: grid;
     flex: 1;
     place-items: center;
     border: 0;
-    border-radius: 5px;
+    border-radius: 2px;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
 }
 
 .modal-tab.active {
-    background: linear-gradient(135deg, #ffffff, #e9f7fc);
-    color: #155878;
-    box-shadow: 0 4px 12px rgba(35, 128, 173, 0.12);
+    background: var(--surface);
+    color: var(--miku-ink);
+    box-shadow: var(--shadow);
     font-weight: 700;
 }
 
@@ -2209,30 +2113,28 @@ html[data-theme="dark"] .main-system {
 }
 
 html[data-theme="dark"] .content-card {
-    border-color: rgba(106, 208, 243, 0.2);
-    background: linear-gradient(145deg, rgba(13, 35, 49, 0.94), rgba(14, 46, 63, 0.86));
-    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.24), 0 1px 0 rgba(151, 222, 249, 0.06) inset;
+    border-color: var(--line);
+    background: var(--surface);
+    box-shadow: var(--shadow);
 }
 
 html[data-theme="dark"] .user-center-header {
-    background:
-        linear-gradient(90deg, transparent 0 68%, rgba(106, 208, 243, 0.08) 68% 100%),
-        linear-gradient(135deg, rgba(12, 39, 54, 0.9), rgba(16, 53, 71, 0.76));
+    background: var(--surface-subtle);
 }
 
 html[data-theme="dark"] .modal-content {
-    border-color: rgba(106, 208, 243, 0.26);
-    background: linear-gradient(145deg, rgba(11, 34, 48, 0.98), rgba(14, 51, 69, 0.96));
+    border-color: var(--line);
+    background: var(--surface);
 }
 
 html[data-theme="dark"] .modal-tabs {
-    border-color: #315c70;
-    background: rgba(5, 27, 40, 0.6);
+    border-color: var(--line);
+    background: var(--surface-subtle);
 }
 
 html[data-theme="dark"] .modal-tab.active {
-    background: linear-gradient(135deg, #184c65, #143b50);
-    color: #dff5fc;
+    background: var(--surface-hover);
+    color: var(--miku-ink);
 }
 
 @media (max-width: 900px) {
@@ -2447,7 +2349,7 @@ html[data-theme="dark"] .modal-tab.active {
     .login-logo-image {
         width: 68px;
         height: 68px;
-        border-radius: 20px;
+        border-radius: var(--radius);
     }
 
     .login-logo h1 {

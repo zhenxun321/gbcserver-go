@@ -105,7 +105,7 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	scope := plugin.Scope(strings.TrimSpace(input.Scope))
-	if scope != plugin.ScopeWhitelist && scope != plugin.ScopeCouponRedeem {
+	if scope != plugin.ScopeWhitelist && scope != plugin.ScopeCouponRedeem && scope != plugin.ScopeAll {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "令牌权限无效"})
 		return
 	}

@@ -52,7 +52,7 @@
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.7';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.8';
     if (linkEl) {
       if (update.releaseUrl) {
         linkEl.href = update.releaseUrl;

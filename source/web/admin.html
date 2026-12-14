@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme-default="dark" data-theme-storage-key="admin-theme"><head>
     <meta charset="utf-8">
     <meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport">
-    <meta content="#101722" name="theme-color">
+    <meta content="#0A1012" name="theme-color">
     <title>嘎嘣脆综合管理系统</title>
     <link href="/images/logo.png" rel="icon" type="image/png">
     <script src="/theme.js"></script>
@@ -809,7 +809,7 @@
           <div class="admin-field wide">
             <label>GitHub 新版本检测（仅检测，不自动升级）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.7（尚未检测）</span>
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.8（尚未检测）</span>
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
             </div>
@@ -869,8 +869,9 @@
                         <div class="admin-field">
                             <label for="plugin-token-scope">插件权限</label>
                             <select id="plugin-token-scope">
-                                <option value="whitelist">白名单</option>
-                                <option value="coupon.redeem">兑换码</option>
+                                <option value="all">统一插件（白名单 + 兑换码）</option>
+                                <option value="whitelist">白名单（旧插件兼容）</option>
+                                <option value="coupon.redeem">兑换码（旧插件兼容）</option>
                             </select>
                         </div>
                         <div class="admin-field">

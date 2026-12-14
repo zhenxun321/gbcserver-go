@@ -86,8 +86,8 @@ func TestMigration0006CreatesPerfIndexes(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion); err != nil {
 		t.Fatal(err)
 	}
-	if userVersion != 6 {
-		t.Fatalf("user_version=%d, want 6", userVersion)
+	if userVersion != SchemaUserVersion {
+		t.Fatalf("user_version=%d, want %d", userVersion, SchemaUserVersion)
 	}
 
 	for _, idxName := range []string{

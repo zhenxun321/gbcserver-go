@@ -1,0 +1,16 @@
+name: GBCPlugin
+version: 1.0.0
+main: com.gbc.plugin.GBCPlugin
+api-version: '1.13'
+folia-supported: true
+author: GBC_Team
+description: Unified Bukkit/Spigot/Paper/Folia plugin for GBC whitelist sync and coupon redemption.
+commands:
+  coupon:
+    description: Redeem a coupon code.
+    usage: /coupon <code>
+    permission: coupon.use
+permissions:
+  coupon.use:
+    description: Allows players to redeem coupon codes.
+    default: true

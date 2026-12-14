@@ -9,49 +9,53 @@
 }
 
 .status-page {
-    --status-page: #111827;
-    --status-surface: #182334;
-    --status-raised: #243247;
-    --status-line: #344256;
-    --status-ink: #e7edf5;
-    --status-muted: #a0aec0;
-    --status-dim: #718096;
-    --status-accent: #8ac6a2;
-    --status-accent-soft: #203a31;
-    --status-good: #35b86b;
-    --status-good-soft: #193a29;
-    --status-bad: #ef7378;
-    --status-bad-soft: #41282c;
-    --status-warn: #dfa945;
-    --status-radius: 8px;
+    --status-page: var(--bg, #0A1012);
+    --status-surface: var(--surface, #11191C);
+    --status-raised: var(--surface-subtle, #162125);
+    --status-line: var(--line, rgba(238, 245, 245, 0.11));
+    --status-ink: var(--ink-strong, #EEF5F5);
+    --status-muted: var(--ink, #A1B5B8);
+    --status-dim: var(--muted, #6C8286);
+    --status-accent: var(--miku, #39C5BB);
+    --status-accent-soft: var(--miku-tint, rgba(57, 197, 187, 0.13));
+    --status-good: var(--miku, #39C5BB);
+    --status-good-soft: var(--miku-tint, rgba(57, 197, 187, 0.14));
+    --status-bad: var(--signal, #F04B9B);
+    --status-bad-soft: var(--signal-tint, rgba(240, 75, 155, 0.14));
+    --status-warn: var(--warning, #F0B454);
+    --status-radius: var(--radius, 4px);
     min-width: 320px;
     min-height: 100vh;
     min-height: 100svh;
     display: flex;
     flex-direction: column;
     margin: 0;
-    background: var(--status-page);
+    background-color: var(--status-page);
+    background-image:
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 48px 48px;
     color: var(--status-ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-    line-height: 1.5;
+    font-family: var(--font-sans);
+    line-height: 1.65;
 }
 
 .status-page.theme-light {
     color-scheme: light;
-    --status-page: #f4f6f9;
-    --status-surface: #ffffff;
-    --status-raised: #edf1f6;
-    --status-line: #dce3ec;
-    --status-ink: #1e293b;
-    --status-muted: #5b687a;
-    --status-dim: #718096;
-    --status-accent: #397b5b;
-    --status-accent-soft: #e4f2e9;
-    --status-good: #21834e;
-    --status-good-soft: #e7f4eb;
-    --status-bad: #b7434d;
-    --status-bad-soft: #f9e9ea;
-    --status-warn: #8f6e2e;
+    --status-page: var(--bg, #F6F7F6);
+    --status-surface: var(--surface, #FFFFFF);
+    --status-raised: var(--surface-subtle, #EDF1F0);
+    --status-line: var(--line, rgba(14, 21, 23, 0.12));
+    --status-ink: var(--ink-strong, #0E1517);
+    --status-muted: var(--ink, #445558);
+    --status-dim: var(--muted, #708285);
+    --status-accent: var(--miku-ink, #0B857D);
+    --status-accent-soft: var(--miku-tint, rgba(57, 197, 187, 0.11));
+    --status-good: var(--miku-ink, #0B857D);
+    --status-good-soft: var(--miku-tint, rgba(57, 197, 187, 0.11));
+    --status-bad: var(--signal, #E12885);
+    --status-bad-soft: var(--signal-tint, rgba(225, 40, 133, 0.10));
+    --status-warn: var(--warning, #A35A00);
 }
 
 .status-page,
@@ -90,13 +94,14 @@
     min-width: 0;
     gap: 11px;
     color: var(--status-ink);
-    font-size: 14px;
+    font-family: var(--font-serif);
+    font-size: 15px;
     font-weight: 700;
 }
 
 .status-brand img {
     flex: 0 0 34px;
-    border-radius: 7px;
+    border-radius: var(--status-radius);
     object-fit: cover;
 }
 
@@ -123,7 +128,7 @@
 .status-login {
     padding: 0 12px;
     border: 1px solid var(--status-line);
-    border-radius: 6px;
+    border-radius: var(--status-radius);
     color: var(--status-muted);
     font-size: 12px;
     transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
@@ -140,7 +145,7 @@
     height: 42px;
     flex: 0 0 42px;
     border-color: var(--status-line);
-    border-radius: 6px;
+    border-radius: var(--status-radius);
     background: transparent;
     color: var(--status-muted);
 }
@@ -171,14 +176,17 @@
 .page-heading p {
     margin: 0 0 5px;
     color: var(--status-accent);
+    font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 700;
+    letter-spacing: 0.08em;
 }
 
 .status-page h1 {
     margin: 0;
     color: var(--status-ink);
-    font-size: 24px;
+    font-family: var(--font-serif);
+    font-size: 26px;
     line-height: 1.25;
     overflow-wrap: anywhere;
 }
@@ -249,7 +257,7 @@
     flex: 0 0 38px;
     place-items: center;
     border: 1px solid var(--status-line);
-    border-radius: 6px;
+    border-radius: var(--status-radius);
     background: var(--status-surface);
     color: var(--status-muted);
     cursor: pointer;
@@ -308,6 +316,7 @@
 .server-name {
     margin: 0;
     color: var(--status-ink);
+    font-family: var(--font-serif);
     font-size: 18px;
     font-weight: 700;
     overflow-wrap: anywhere;
@@ -316,15 +325,18 @@
 .server-address {
     margin: 3px 0 0;
     color: var(--status-muted);
-    font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
     overflow-wrap: anywhere;
 }
 
 .status-indicator {
     min-width: 54px;
     padding: 4px 9px;
-    border-radius: 999px;
-    font-size: 12px;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-weight: 700;
     text-align: center;
 }
@@ -352,7 +364,9 @@
 
 .availability-value {
     color: var(--status-good);
+    font-family: var(--font-display);
     font-size: 34px;
+    font-weight: 700;
     line-height: 1;
     font-variant-numeric: tabular-nums;
 }

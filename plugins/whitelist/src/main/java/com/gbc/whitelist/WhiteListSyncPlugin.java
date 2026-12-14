@@ -1,42 +1,60 @@
 package com.gbc.whitelist;
 
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.entity.Player;
-import org.json.JSONObject;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URL;
 import java.net.URLEncoder;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
-    private HttpClient httpClient;
+    private static final int MAX_RESPONSE_BYTES = 256 * 1024;
     private URI apiBase;
     private String whitelistToken;
-    private Duration requestTimeout;
+    private int requestTimeoutMillis;
+    private int connectTimeoutMillis;
     private final Map<UUID, PendingLogin> pendingAttempts = new ConcurrentHashMap<>();
+
+    // Folia 兼容反射缓存（普通 Bukkit/Spigot/Paper 下为 false）
+    private volatile boolean foliaChecked = false;
+    private volatile boolean foliaServer = false;
+    private Method getAsyncSchedulerMethod;
+    private Method asyncRunNowMethod;
+    private Method getGlobalRegionSchedulerMethod;
+    private Method globalRunAtFixedRateMethod;
+    private Method getEntitySchedulerMethod;
+    private Method entityRunMethod;
 
     @Override
     public void onEnable() {
+        initSchedulerCompat();
         saveDefaultConfig();
         reloadConfig();
 
@@ -49,19 +67,17 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
         }
 
         whitelistToken = getConfig().getString("whitelist-token", "").trim();
-        if (whitelistToken.isBlank() || "CHANGE_ME".equalsIgnoreCase(whitelistToken)) {
+        if (isBlank(whitelistToken) || "CHANGE_ME".equalsIgnoreCase(whitelistToken)) {
             getLogger().severe("必须配置独立的 whitelist scope token。");
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
-        long timeoutSeconds = Math.max(1, Math.min(10, getConfig().getLong("request-timeout-seconds", 3)));
-        requestTimeout = Duration.ofSeconds(timeoutSeconds);
-        httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(Math.min(2, timeoutSeconds)))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+        long timeoutSeconds = Math.max(1L, Math.min(10L, getConfig().getLong("request-timeout-seconds", 3)));
+        requestTimeoutMillis = (int) (timeoutSeconds * 1000L);
+        connectTimeoutMillis = (int) (Math.min(2L, timeoutSeconds) * 1000L);
+
         getServer().getPluginManager().registerEvents(this, this);
-        Bukkit.getScheduler().runTaskTimer(this, this::scheduleHeartbeat, 20L * 30, 20L * 30);
+        runSyncTimer(this::scheduleHeartbeat, 20L * 30, 20L * 30);
         getLogger().info("内网白名单插件已启用。");
     }
 
@@ -76,40 +92,35 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
         }
 
         try {
-            long now = System.currentTimeMillis();
-            pendingAttempts.entrySet().removeIf(entry -> entry.getValue().expiresAt <= now);
-            String encodedName = URLEncoder.encode(event.getName(), StandardCharsets.UTF_8).replace("+", "%20");
+            final long now = System.currentTimeMillis();
+            Iterator<Map.Entry<UUID, PendingLogin>> iterator = pendingAttempts.entrySet().iterator();
+            while (iterator.hasNext()) {
+                if (iterator.next().getValue().expiresAt <= now) {
+                    iterator.remove();
+                }
+            }
+            String encodedName = URLEncoder.encode(event.getName(), "UTF-8").replace("+", "%20");
             URI endpoint = apiBase.resolve("/check/" + encodedName);
-            HttpRequest request = HttpRequest.newBuilder(endpoint)
-                    .timeout(requestTimeout)
-                    .header("Authorization", "Bearer " + whitelistToken)
-                    .header("Accept", "application/json")
-                    .POST(HttpRequest.BodyPublishers.noBody())
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() != 200) {
+            HttpResult response = postJson(endpoint, null, null);
+            if (response.statusCode != 200) {
                 pendingAttempts.remove(event.getUniqueId());
-                event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, loginDeniedMessage(response));
+                event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, loginDeniedMessage(response.body));
                 return;
             }
-            JSONObject body = new JSONObject(response.body());
+            JSONObject body = new JSONObject(response.body);
             if (!body.optBoolean("allowed", false)) {
                 pendingAttempts.remove(event.getUniqueId());
-                event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, loginDeniedMessage(response));
+                event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, loginDeniedMessage(response.body));
                 return;
             }
             String attemptId = body.optString("loginAttemptId", "").trim();
             long expiresAt = body.optLong("expiresAt", 0L);
-            if (attemptId.isBlank() || expiresAt <= System.currentTimeMillis()) {
+            if (isBlank(attemptId) || expiresAt <= System.currentTimeMillis()) {
                 pendingAttempts.remove(event.getUniqueId());
                 event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, "白名单服务响应无效，请稍后重试。");
                 return;
             }
             pendingAttempts.put(event.getUniqueId(), new PendingLogin(event.getName(), attemptId, expiresAt));
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            pendingAttempts.remove(event.getUniqueId());
-            event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, "白名单服务不可用，请稍后重试。");
         } catch (IOException | RuntimeException exception) {
             pendingAttempts.remove(event.getUniqueId());
             event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, "白名单服务不可用，请稍后重试。");
@@ -119,58 +130,52 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(PlayerJoinEvent event) {
-        Player player = event.getPlayer();
-        UUID playerId = player.getUniqueId();
-        PendingLogin pending = pendingAttempts.remove(playerId);
+        final Player player = event.getPlayer();
+        final UUID playerId = player.getUniqueId();
+        final PendingLogin pending = pendingAttempts.remove(playerId);
         if (pending == null || pending.expiresAt <= System.currentTimeMillis()) {
             player.kickPlayer("登录确认已失效，请重新连接。");
             return;
         }
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            boolean confirmed = confirmJoin(pending);
-            Bukkit.getScheduler().runTask(this, () -> {
-                Player current = Bukkit.getPlayer(playerId);
-                if (!confirmed) {
-                    if (current != null) {
-                        current.kickPlayer("白名单服务未能确认登录，请稍后重试。");
-                    }
-                    return;
+        runAsync(() -> {
+            final boolean confirmed = confirmJoin(pending);
+            final Player current = Bukkit.getPlayer(playerId);
+            if (!confirmed) {
+                if (current != null) {
+                    runPlayerTask(current, () -> {
+                        Player latest = Bukkit.getPlayer(playerId);
+                        if (latest != null) {
+                            latest.kickPlayer("白名单服务未能确认登录，请稍后重试。");
+                        }
+                    });
                 }
-                // 玩家可能在确认请求返回前离开；再次登出可收敛请求竞态。
-                if (current == null) {
-                    Bukkit.getScheduler().runTaskAsynchronously(this, () -> sendLogout(pending.playerName));
-                }
-            });
+                return;
+            }
+            // 玩家可能在确认请求返回前离开；再次登出可收敛请求竞态。
+            if (current == null) {
+                runAsync(() -> sendLogout(pending.playerName));
+            }
         });
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
-        String playerName = event.getPlayer().getName();
+        final String playerName = event.getPlayer().getName();
         pendingAttempts.remove(event.getPlayer().getUniqueId());
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            sendLogout(playerName);
-        });
+        runAsync(() -> sendLogout(playerName));
     }
 
     private boolean confirmJoin(PendingLogin pending) {
         try {
-            String encodedName = URLEncoder.encode(pending.playerName, StandardCharsets.UTF_8).replace("+", "%20");
+            String encodedName = URLEncoder.encode(pending.playerName, "UTF-8").replace("+", "%20");
             URI endpoint = apiBase.resolve("/join/" + encodedName);
             for (int attempt = 0; attempt < 3 && System.currentTimeMillis() < pending.expiresAt; attempt++) {
                 try {
-                    HttpRequest request = HttpRequest.newBuilder(endpoint)
-                            .timeout(requestTimeout)
-                            .header("Authorization", "Bearer " + whitelistToken)
-                            .header("X-Login-Attempt-ID", pending.attemptId)
-                            .header("Accept", "application/json")
-                            .POST(HttpRequest.BodyPublishers.noBody())
-                            .build();
-                    HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-                    if (response.statusCode() == 200 && new JSONObject(response.body()).optBoolean("ok", false)) {
+                    HttpResult response = postJson(endpoint, pending.attemptId, null);
+                    if (response.statusCode == 200 && new JSONObject(response.body).optBoolean("ok", false)) {
                         return true;
                     }
-                    if (response.statusCode() != 408 && response.statusCode() != 425 && response.statusCode() < 500) {
+                    if (response.statusCode != 408 && response.statusCode != 425 && response.statusCode < 500) {
                         return false;
                     }
                 } catch (IOException exception) {
@@ -190,32 +195,23 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
 
     private void sendLogout(String playerName) {
         try {
-            String encodedName = URLEncoder.encode(playerName, StandardCharsets.UTF_8).replace("+", "%20");
+            String encodedName = URLEncoder.encode(playerName, "UTF-8").replace("+", "%20");
             URI endpoint = apiBase.resolve("/logout/" + encodedName);
-            HttpRequest request = HttpRequest.newBuilder(endpoint)
-                    .timeout(requestTimeout)
-                    .header("Authorization", "Bearer " + whitelistToken)
-                    .header("Accept", "application/json")
-                    .POST(HttpRequest.BodyPublishers.noBody())
-                    .build();
-            HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
-            if (response.statusCode() != 200) {
-                getLogger().warning("白名单服务未确认玩家 " + playerName + " 的离线状态，HTTP " + response.statusCode() + "。");
+            HttpResult response = postJson(endpoint, null, null);
+            if (response.statusCode != 200) {
+                getLogger().warning("白名单服务未确认玩家 " + playerName + " 的离线状态，HTTP " + response.statusCode + "。");
             }
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            getLogger().warning("上报玩家 " + playerName + " 离线状态时被中断。");
         } catch (IOException | RuntimeException exception) {
             getLogger().warning("上报玩家 " + playerName + " 离线状态失败。");
         }
     }
 
     private void scheduleHeartbeat() {
-        List<OnlinePlayer> online = new ArrayList<>();
+        final List<OnlinePlayer> online = new ArrayList<>();
         for (Player player : Bukkit.getOnlinePlayers()) {
             online.add(new OnlinePlayer(player.getUniqueId(), player.getName()));
         }
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> sendHeartbeat(online));
+        runAsync(() -> sendHeartbeat(online));
     }
 
     private void sendHeartbeat(List<OnlinePlayer> online) {
@@ -225,23 +221,17 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
         }
         try {
             URI endpoint = apiBase.resolve("/heartbeat");
-            HttpRequest request = HttpRequest.newBuilder(endpoint)
-                    .timeout(requestTimeout)
-                    .header("Authorization", "Bearer " + whitelistToken)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(new JSONObject().put("players", names).toString(), StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() != 200) {
-                getLogger().warning("在线心跳未获服务确认，HTTP " + response.statusCode() + "。");
+            String payload = new JSONObject().put("players", names).toString();
+            HttpResult response = postJson(endpoint, null, payload);
+            if (response.statusCode != 200) {
+                getLogger().warning("在线心跳未获服务确认，HTTP " + response.statusCode + "。");
                 return;
             }
-            JSONArray rejected = new JSONObject(response.body()).optJSONArray("rejectedPlayers");
+            JSONArray rejected = new JSONObject(response.body).optJSONArray("rejectedPlayers");
             if (rejected == null || rejected.length() == 0) {
                 return;
             }
-            List<UUID> kickIds = new ArrayList<>();
+            final List<UUID> kickIds = new ArrayList<>();
             for (OnlinePlayer player : online) {
                 for (int index = 0; index < rejected.length(); index++) {
                     if (player.name.equalsIgnoreCase(rejected.optString(index))) {
@@ -250,25 +240,82 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
                     }
                 }
             }
-            Bukkit.getScheduler().runTask(this, () -> {
-                for (UUID playerId : kickIds) {
-                    Player player = Bukkit.getPlayer(playerId);
-                    if (player != null) {
-                        player.kickPlayer("账号状态已变更，请重新登录。");
-                    }
+            for (final UUID playerId : kickIds) {
+                final Player player = Bukkit.getPlayer(playerId);
+                if (player != null) {
+                    runPlayerTask(player, () -> {
+                        Player target = Bukkit.getPlayer(playerId);
+                        if (target != null) {
+                            target.kickPlayer("账号状态已变更，请重新登录。");
+                        }
+                    });
                 }
-            });
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            getLogger().warning("在线心跳请求被中断。");
+            }
         } catch (IOException | RuntimeException exception) {
             getLogger().warning("在线心跳失败；服务端租约到期后会停止累计在线时长。");
         }
     }
 
-    private String loginDeniedMessage(HttpResponse<String> response) {
+    private HttpResult postJson(URI endpoint, String loginAttemptId, String jsonBody) throws IOException {
+        HttpURLConnection connection = null;
         try {
-            JSONObject body = new JSONObject(response.body());
+            URL url = endpoint.toURL();
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(connectTimeoutMillis);
+            connection.setReadTimeout(requestTimeoutMillis);
+            connection.setInstanceFollowRedirects(false);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Authorization", "Bearer " + whitelistToken);
+            connection.setRequestProperty("Accept", "application/json");
+            if (!isBlank(loginAttemptId)) {
+                connection.setRequestProperty("X-Login-Attempt-ID", loginAttemptId);
+            }
+            if (jsonBody != null) {
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(bytes);
+                }
+            } else {
+                connection.setFixedLengthStreamingMode(0);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.flush();
+                }
+            }
+
+            int statusCode = connection.getResponseCode();
+            InputStream stream = statusCode >= 200 && statusCode < 300
+                    ? connection.getInputStream()
+                    : connection.getErrorStream();
+            String body = stream == null ? "" : readBody(stream);
+            return new HttpResult(statusCode, body);
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private String readBody(InputStream stream) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = stream.read(chunk)) != -1) {
+            total += read;
+            if (total > MAX_RESPONSE_BYTES) {
+                throw new IOException("Whitelist API response exceeded limit.");
+            }
+            buffer.write(chunk, 0, read);
+        }
+        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private String loginDeniedMessage(String rawBody) {
+        try {
+            JSONObject body = new JSONObject(rawBody);
             String reason = body.optString("reason", "");
             if ("not_authorized".equals(reason)) {
                 return "登录失败：请先在网页端确认登录授权。";
@@ -383,6 +430,95 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
         return false;
     }
 
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    private void initSchedulerCompat() {
+        if (foliaChecked) {
+            return;
+        }
+        try {
+            Class.forName("io.papermc.paper.threadedregions.RegionizedServer");
+            getAsyncSchedulerMethod = Bukkit.class.getMethod("getAsyncScheduler");
+            Object asyncScheduler = getAsyncSchedulerMethod.invoke(null);
+            asyncRunNowMethod = asyncScheduler.getClass().getMethod("runNow", Plugin.class, Consumer.class);
+
+            getGlobalRegionSchedulerMethod = Bukkit.class.getMethod("getGlobalRegionScheduler");
+            Object globalScheduler = getGlobalRegionSchedulerMethod.invoke(null);
+            globalRunAtFixedRateMethod = globalScheduler.getClass().getMethod(
+                    "runAtFixedRate", Plugin.class, Consumer.class, long.class, long.class);
+
+            getEntitySchedulerMethod = Entity.class.getMethod("getScheduler");
+            Class<?> entitySchedulerClass = getEntitySchedulerMethod.getReturnType();
+            entityRunMethod = entitySchedulerClass.getMethod("run", Plugin.class, Consumer.class, Runnable.class);
+            foliaServer = true;
+        } catch (Throwable ignored) {
+            foliaServer = false;
+        } finally {
+            foliaChecked = true;
+        }
+    }
+
+    private void runAsync(Runnable task) {
+        if (foliaServer) {
+            try {
+                Object scheduler = getAsyncSchedulerMethod.invoke(null);
+                asyncRunNowMethod.invoke(scheduler, this, asTaskConsumer(task));
+                return;
+            } catch (Throwable ignored) {
+                // 回退至标准 Bukkit 调度器
+            }
+        }
+        Bukkit.getScheduler().runTaskAsynchronously(this, task);
+    }
+
+    private void runPlayerTask(Player player, Runnable task) {
+        if (foliaServer && player != null) {
+            try {
+                Object scheduler = getEntitySchedulerMethod.invoke(player);
+                entityRunMethod.invoke(scheduler, this, asTaskConsumer(task), null);
+                return;
+            } catch (Throwable ignored) {
+                // 回退至标准 Bukkit 调度器
+            }
+        }
+        Bukkit.getScheduler().runTask(this, task);
+    }
+
+    private void runSyncTimer(Runnable task, long delayTicks, long periodTicks) {
+        if (foliaServer) {
+            try {
+                Object scheduler = getGlobalRegionSchedulerMethod.invoke(null);
+                globalRunAtFixedRateMethod.invoke(
+                        scheduler, this, asTaskConsumer(task), Math.max(1L, delayTicks), Math.max(1L, periodTicks));
+                return;
+            } catch (Throwable ignored) {
+                // 回退至标准 Bukkit 调度器
+            }
+        }
+        Bukkit.getScheduler().runTaskTimer(this, task, delayTicks, periodTicks);
+    }
+
+    private static Consumer<Object> asTaskConsumer(final Runnable task) {
+        return new Consumer<Object>() {
+            @Override
+            public void accept(Object ignored) {
+                task.run();
+            }
+        };
+    }
+
+    private static final class HttpResult {
+        private final int statusCode;
+        private final String body;
+
+        private HttpResult(int statusCode, String body) {
+            this.statusCode = statusCode;
+            this.body = body;
+        }
+    }
+
     private static final class PendingLogin {
         private final String playerName;
         private final String attemptId;
@@ -405,4 +541,3 @@ public final class WhiteListSyncPlugin extends JavaPlugin implements Listener {
         }
     }
 }
-

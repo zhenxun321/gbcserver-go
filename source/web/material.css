@@ -7,8 +7,8 @@ body {
 body {
     background: var(--page);
     color: var(--ink);
-    font-family: Roboto, "Segoe UI", "Microsoft YaHei", sans-serif;
-    line-height: 1.5;
+    font-family: var(--font-sans);
+    line-height: 1.65;
     overflow-x: clip;
 }
 
@@ -59,29 +59,22 @@ html .system-page .login-container {
     justify-content: center;
     gap: 18px;
     padding: max(88px, calc(env(safe-area-inset-top) + 76px)) 20px max(24px, env(safe-area-inset-bottom));
-    background:
-        radial-gradient(640px 380px at 14% 12%, color-mix(in srgb, var(--primary) 8%, transparent), transparent 68%),
-        radial-gradient(560px 340px at 88% 86%, color-mix(in srgb, var(--primary) 6%, transparent), transparent 70%),
-        var(--page);
+    background: var(--page);
 }
 
 .system-page .login-card::before {
-    display: none;
+    display: block;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    border-radius: 0;
+    background: var(--miku);
+    pointer-events: none;
 }
 
 .system-page .login-card::after {
-    display: block;
-    top: 18px;
-    right: 18px;
-    bottom: auto;
-    width: 6px;
-    height: 6px;
-    border-radius: 2px;
-    background: color-mix(in srgb, var(--primary) 42%, transparent);
-    box-shadow:
-        -10px 0 0 color-mix(in srgb, var(--primary) 24%, transparent),
-        -20px 0 0 color-mix(in srgb, var(--primary) 12%, transparent);
-    pointer-events: none;
+    display: none;
 }
 
 .system-page .login-decoration {
@@ -116,7 +109,7 @@ html .system-page .login-container::before {
 .system-page .theme-button {
     min-height: 40px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink);
     box-shadow: none;
@@ -132,9 +125,9 @@ html .system-page .login-container::before {
 .system-page .login-theme-button:hover,
 .system-page .language-toggle:hover,
 .system-page .theme-button:hover {
-    border-color: var(--primary);
-    background: var(--primary-soft);
-    color: var(--ink-strong);
+    border-color: var(--border-miku);
+    background: var(--miku-tint);
+    color: var(--miku-ink);
 }
 
 html .system-page .login-card {
@@ -144,15 +137,15 @@ html .system-page .login-card {
     min-width: 0;
     padding: clamp(24px, 6vw, 36px);
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius-card);
     background: var(--surface);
-    box-shadow: var(--shadow-raised), inset 0 1px 0 var(--card-sheen);
+    box-shadow: var(--shadow-raised);
     backdrop-filter: none;
     animation-duration: 250ms;
 }
 
 html[data-theme="dark"] .system-page .login-card {
-    box-shadow: 0 18px 54px rgba(0, 0, 0, 0.36), inset 0 1px 0 var(--card-sheen);
+    box-shadow: var(--shadow-raised);
 }
 
 .system-page .login-logo {
@@ -164,8 +157,8 @@ html .system-page .login-logo-image {
     height: 60px;
     margin-bottom: 16px;
     border: 1px solid var(--line);
-    border-radius: 10px;
-    box-shadow: 0 0 0 4px var(--surface), 0 6px 16px rgba(15, 23, 42, 0.14);
+    border-radius: var(--radius);
+    box-shadow: none;
 }
 
 html .system-page .login-logo-kicker {
@@ -174,9 +167,11 @@ html .system-page .login-logo-kicker {
     border: 0;
     border-radius: 0;
     background: transparent;
-    color: var(--primary);
+    color: var(--miku-ink);
+    font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
+    letter-spacing: 0.08em;
 }
 
 .system-page .login-logo h1,
@@ -216,7 +211,7 @@ html .system-page .login-logo-kicker {
     min-width: 0;
     min-height: 48px;
     border: 1px solid var(--line-strong);
-    border-radius: 6px;
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink-strong);
     box-shadow: none;
@@ -276,7 +271,7 @@ html .system-page .login-logo-kicker {
 .admin-page .admin-theme-toggle {
     min-height: 40px;
     border: 1px solid var(--line-strong);
-    border-radius: 20px;
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink-strong);
     box-shadow: none;
@@ -464,7 +459,7 @@ html .system-page .main-system {
 .system-page .nav-item {
     min-height: 44px;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius);
     transition:
         color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
         background-color var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
@@ -531,7 +526,7 @@ html .system-page .main-system {
 html .admin-page .content-card {
     min-width: 0;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow);
     backdrop-filter: none;
@@ -552,7 +547,7 @@ html .admin-page .user-center-header {
     position: relative;
     min-width: 0;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
 }
@@ -562,11 +557,12 @@ html .admin-page .user-center-header {
 .system-page .admin-summary-strip > div::before {
     content: "";
     position: absolute;
-    top: -1px;
-    left: 24px;
-    width: 34px;
-    height: 3px;
-    border-radius: 0 0 3px 3px;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: auto;
+    height: 2px;
+    border-radius: 0;
     background: var(--primary);
     pointer-events: none;
 }
@@ -641,7 +637,7 @@ html .system-page .modal-content {
     max-height: calc(100vh - 32px);
     max-height: calc(100dvh - 32px);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow-raised);
 }
@@ -686,7 +682,7 @@ html .system-page .modal-content {
 
 .admin-page .admin-panel {
     border-color: var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
 }
@@ -698,14 +694,14 @@ html .system-page .modal-content {
 .admin-page .admin-config-group,
 .admin-page .admin-config-details {
     border-color: var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
 }
 
 .admin-page .status-list-row {
     min-width: 0;
     border-color: var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface-soft);
 }
 
@@ -725,8 +721,8 @@ html .system-page .modal-content {
 }
 
 .status-page {
-    --status-radius: 8px;
-    font-family: Roboto, "Segoe UI", "Microsoft YaHei", sans-serif;
+    --status-radius: var(--radius);
+    font-family: var(--font-sans);
 }
 
 .status-page.theme-dark,
@@ -801,15 +797,15 @@ html[data-theme="light"] .status-page {
 }
 
 .status-page .status-login {
-    border-radius: 20px;
+    border-radius: var(--radius);
 }
 
 .status-page .theme-button {
-    border-radius: 8px;
+    border-radius: var(--radius);
 }
 
 .status-page .language-toggle {
-    border-radius: 20px;
+    border-radius: var(--radius);
 }
 
 .status-page .status-login:hover,
@@ -827,17 +823,7 @@ html[data-theme="light"] .status-page {
 }
 
 .status-page .status-main::before {
-    content: "";
-    position: absolute;
-    inset: 0 0 auto;
-    z-index: -1;
-    height: 190px;
-    background:
-        linear-gradient(var(--grid-line) 1px, transparent 1px),
-        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-    background-size: 32px 32px;
-    mask-image: linear-gradient(#000, transparent);
-    pointer-events: none;
+    display: none;
 }
 
 .status-page .page-heading {
@@ -851,7 +837,7 @@ html[data-theme="light"] .status-page {
     width: 52px;
     height: 52px;
     border-color: var(--status-line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--status-accent-soft);
     box-shadow: 5px 5px 0 var(--surface-hover);
 }
@@ -883,7 +869,7 @@ html[data-theme="light"] .status-page {
 .status-page .server-item,
 .status-page .status-message {
     min-width: 0;
-    border-radius: 8px;
+    border-radius: var(--radius);
     box-shadow: var(--shadow), inset 0 1px 0 var(--card-sheen);
 }
 
@@ -1363,7 +1349,7 @@ html[data-theme="light"] .status-page {
     min-height: 44px;
     padding: 8px 12px 8px 14px;
     border: 1px solid var(--line-strong);
-    border-radius: 10px;
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink-strong);
     font: inherit;
@@ -1455,7 +1441,7 @@ html[data-theme="light"] .status-page {
     padding: 6px;
     overflow-y: auto;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius);
     background: var(--surface);
     box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
     transform-origin: top center;
@@ -1492,7 +1478,7 @@ html[data-theme="dark"] .md-select-menu {
     min-height: 38px;
     padding: 8px 12px;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: transparent;
     color: var(--ink-strong);
     font: inherit;
@@ -1563,7 +1549,7 @@ html[data-theme="dark"] .md-select-menu {
     gap: 10px;
     padding: 12px 14px;
     border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
-    border-radius: 10px;
+    border-radius: var(--radius);
     background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface));
     color: var(--ink-strong);
     font-size: 13px;
@@ -1595,50 +1581,37 @@ html[data-theme="dark"] .md-select-menu {
     }
 }
 
-/* 管理卡片细节与弹窗磨砂 / Admin card details and frosted modal surfaces. */
+/* 管理卡片细节与弹窗表面 / Admin card details and crisp flat modal surfaces. */
 html .admin-page .content-card {
     background: var(--surface);
-    background: linear-gradient(
-        145deg,
-        color-mix(in srgb, var(--surface) 97%, transparent),
-        color-mix(in srgb, var(--surface) 92%, transparent)
-    );
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
 }
 
 html .admin-page .content-card::before {
     content: "";
     position: absolute;
     top: 0;
-    left: 24px;
-    width: 36px;
+    left: 0;
+    right: 0;
+    width: auto;
     height: 2px;
-    border-radius: 0 0 2px 2px;
-    background: color-mix(in srgb, var(--primary) 58%, transparent);
+    border-radius: 0;
+    background: var(--miku);
     pointer-events: none;
 }
 
 html .admin-page .content-card::after {
-    content: "";
-    position: absolute;
-    right: 10px;
-    bottom: 10px;
-    width: 12px;
-    height: 12px;
-    border-right: 1px solid color-mix(in srgb, var(--line-strong) 42%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, var(--line-strong) 42%, transparent);
-    pointer-events: none;
+    display: none;
 }
 
 html .system-page .modal {
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 }
 
 html .system-page .modal-content {
     background: var(--surface);
-    background: color-mix(in srgb, var(--surface) 94%, transparent);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
 }

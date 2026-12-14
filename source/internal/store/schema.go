@@ -119,7 +119,7 @@ CREATE TABLE ports (
 CREATE TABLE plugin_tokens (
     token_id TEXT PRIMARY KEY,
     server_id TEXT NOT NULL,
-    scope TEXT NOT NULL CHECK (scope IN ('whitelist', 'coupon.redeem')),
+    scope TEXT NOT NULL CHECK (scope IN ('whitelist', 'coupon.redeem', 'all')),
     token_hash TEXT NOT NULL UNIQUE,
     created_at INTEGER NOT NULL,
     expires_at INTEGER,
@@ -158,9 +158,9 @@ CREATE INDEX idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_ex
 
 const (
 	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
-	SchemaVersion = "0006_v107_perf_indexes"
+	SchemaVersion = "0007_plugin_scope_all"
 	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
-	SchemaUserVersion = 6
+	SchemaUserVersion = 7
 )
 
 type schemaMigrationStep struct {
@@ -201,6 +201,11 @@ var orderedSchemaMigrations = []schemaMigrationStep{
 		Version:     "0006_v107_perf_indexes",
 		UserVersion: 6,
 		Apply:       applyMigration0006,
+	},
+	{
+		Version:     "0007_plugin_scope_all",
+		UserVersion: 7,
+		Apply:       applyMigration0007,
 	},
 }
 
@@ -583,6 +588,38 @@ func applyMigration0006(ctx context.Context, tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_expires_at) WHERE login_at IS NOT NULL"); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func applyMigration0007(ctx context.Context, tx *sql.Tx) error {
+	// 扩展 plugin_tokens.scope 允许统一插件的 'all' 权限，同时完整保留历史双插件令牌。
+	ok, err := tableExists(ctx, tx, "plugin_tokens")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	for _, statement := range []string{
+		`CREATE TABLE plugin_tokens_new (
+			token_id TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL,
+			scope TEXT NOT NULL CHECK (scope IN ('whitelist', 'coupon.redeem', 'all')),
+			token_hash TEXT NOT NULL UNIQUE,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER,
+			revoked_at INTEGER
+		)`,
+		`INSERT INTO plugin_tokens_new (token_id, server_id, scope, token_hash, created_at, expires_at, revoked_at)
+		 SELECT token_id, server_id, scope, token_hash, created_at, expires_at, revoked_at FROM plugin_tokens`,
+		`DROP TABLE plugin_tokens`,
+		`ALTER TABLE plugin_tokens_new RENAME TO plugin_tokens`,
+		`CREATE INDEX IF NOT EXISTS idx_plugin_tokens_server_scope ON plugin_tokens(server_id, scope)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
 		}
 	}
 	return nil

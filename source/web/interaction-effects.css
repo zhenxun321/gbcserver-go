@@ -1,11 +1,11 @@
 :root {
-    --effect-blue: #25a7e8;
-    --effect-blue-rgb: 37, 167, 232;
+    --effect-blue: #39C5BB;
+    --effect-blue-rgb: 57, 197, 187;
 }
 
 html[data-theme="dark"] {
-    --effect-blue: #55c2f2;
-    --effect-blue-rgb: 85, 194, 242;
+    --effect-blue: #39C5BB;
+    --effect-blue-rgb: 57, 197, 187;
 }
 
 .page-entry-loader {
@@ -113,7 +113,7 @@ html[data-theme="dark"] {
     transform: translateX(50%);
     width: max-content;
     color: currentColor;
-    font: 700 0.62rem/1 Consolas, monospace;
+    font: 700 0.65rem/1 var(--font-mono, "JetBrains Mono", Consolas, monospace);
     letter-spacing: 0.08em;
 }
 

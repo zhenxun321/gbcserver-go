@@ -70,7 +70,7 @@ func runInteractivePluginToken(args []string) int {
 }
 
 func issueInteractivePluginToken(reader *bufio.Reader, ctx context.Context, tokens *plugin.TokenStore, serverID, whitelistListen, couponListen string) error {
-	cliPrintln("\n1. 白名单插件\n2. 兑换插件")
+	cliPrintln("\n1. 统一插件 (GBCPlugin，推荐)\n2. 白名单插件（旧插件兼容）\n3. 兑换插件（旧插件兼容）")
 	choice, err := readInteractiveLine(reader, "选择插件：")
 	if err != nil {
 		return err
@@ -78,8 +78,10 @@ func issueInteractivePluginToken(reader *bufio.Reader, ctx context.Context, toke
 	var scope plugin.Scope
 	listen := whitelistListen
 	if choice == "1" {
-		scope = plugin.ScopeWhitelist
+		scope = plugin.ScopeAll
 	} else if choice == "2" {
+		scope = plugin.ScopeWhitelist
+	} else if choice == "3" {
 		scope = plugin.ScopeCouponRedeem
 		listen = couponListen
 	} else {
@@ -127,7 +129,9 @@ func issueInteractivePluginToken(reader *bufio.Reader, ctx context.Context, toke
 		return err
 	}
 	key := "whitelist-token"
-	if scope == plugin.ScopeCouponRedeem {
+	if scope == plugin.ScopeAll {
+		key = "plugin-token"
+	} else if scope == plugin.ScopeCouponRedeem {
 		key = "coupon-token"
 	}
 	cliPrintf("\n令牌已签发（ID：%s）。明文只显示这一次，请立即保存。\n", issued.TokenID)
