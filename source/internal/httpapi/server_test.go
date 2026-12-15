@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"image"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -1275,3 +1277,203 @@ func TestFeatureTogglesShopPortWebhookAndMail(t *testing.T) {
 		t.Fatalf("mailEnabled=false 时测试邮件应被拒绝: %d %s", mailTestRes.Code, mailTestRes.Body.String())
 	}
 }
+
+func TestLeaderboardCachePreservedBySignHistoryAndInvalidatedBySign(t *testing.T) {
+	server, db := testServer(t)
+	hash, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO users(id,name,name_key,uuid,password_hash,email,email_key,status,join_date,online_time_ms,created_at,updated_at)
+		VALUES(1,'Signer','signer','signer-uuid',?,'signer@example.test','signer@example.test','active','2024-01-01',0,1,1)`, string(hash)); err != nil {
+		t.Fatal(err)
+	}
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/webLogin", strings.NewReader(`{"username":"Signer","password":"correct horse"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRes := httptest.NewRecorder()
+	server.ServeHTTP(loginRes, loginReq)
+	if loginRes.Code != http.StatusOK {
+		t.Fatalf("网页登录失败: %d %s", loginRes.Code, loginRes.Body.String())
+	}
+	var loginBody struct {
+		Success bool   `json:"success"`
+		Session string `json:"session"`
+	}
+	if err := json.Unmarshal(loginRes.Body.Bytes(), &loginBody); err != nil || !loginBody.Success || loginBody.Session == "" {
+		t.Fatalf("网页登录响应异常: %+v err=%v", loginBody, err)
+	}
+
+	// 1. 预热排行榜缓存。
+	lb1Req := httptest.NewRequest(http.MethodPost, "/api/leaderboard", nil)
+	lb1Req.Header.Set("X-Web-Session", loginBody.Session)
+	lb1Res := httptest.NewRecorder()
+	server.ServeHTTP(lb1Res, lb1Req)
+	if lb1Res.Code != http.StatusOK || !strings.Contains(lb1Res.Body.String(), `"points":0`) {
+		t.Fatalf("首次查询排行榜失败: %d %s", lb1Res.Code, lb1Res.Body.String())
+	}
+	server.leaderboardMu.Lock()
+	warmCount := len(server.leaderboardCache)
+	server.leaderboardMu.Unlock()
+	if warmCount == 0 {
+		t.Fatal("排行榜查询后应写入缓存")
+	}
+
+	// 2. 只读接口 /api/signHistory 不应清空排行榜缓存。
+	histReq := httptest.NewRequest(http.MethodPost, "/api/signHistory", nil)
+	histReq.Header.Set("X-Web-Session", loginBody.Session)
+	histRes := httptest.NewRecorder()
+	server.ServeHTTP(histRes, histReq)
+	if histRes.Code != http.StatusOK {
+		t.Fatalf("查询签到历史失败: %d %s", histRes.Code, histRes.Body.String())
+	}
+	server.leaderboardMu.Lock()
+	afterHistoryCount := len(server.leaderboardCache)
+	server.leaderboardMu.Unlock()
+	if afterHistoryCount == 0 {
+		t.Fatal("只读的 /api/signHistory 不应清空排行榜缓存")
+	}
+
+	// 3. 写入接口 /api/sign 成功后应立即失效排行榜缓存，使后续查询返回最新积分。
+	signReq := httptest.NewRequest(http.MethodPost, "/api/sign", strings.NewReader(`{"username":"Signer"}`))
+	signReq.Header.Set("Content-Type", "application/json")
+	signReq.Header.Set("X-Web-Session", loginBody.Session)
+	signRes := httptest.NewRecorder()
+	server.ServeHTTP(signRes, signReq)
+	if signRes.Code != http.StatusOK || !strings.Contains(signRes.Body.String(), `"pointsAwarded":15`) {
+		t.Fatalf("签到失败: %d %s", signRes.Code, signRes.Body.String())
+	}
+	server.leaderboardMu.Lock()
+	afterSignCount := len(server.leaderboardCache)
+	server.leaderboardMu.Unlock()
+	if afterSignCount != 0 {
+		t.Fatalf("签到提交后应清空排行榜缓存，剩余条目数=%d", afterSignCount)
+	}
+
+	lb2Req := httptest.NewRequest(http.MethodPost, "/api/leaderboard", nil)
+	lb2Req.Header.Set("X-Web-Session", loginBody.Session)
+	lb2Res := httptest.NewRecorder()
+	server.ServeHTTP(lb2Res, lb2Req)
+	if lb2Res.Code != http.StatusOK || !strings.Contains(lb2Res.Body.String(), `"points":15`) {
+		t.Fatalf("签到后排行榜未立即反映新积分: %d %s", lb2Res.Code, lb2Res.Body.String())
+	}
+}
+
+func TestPurchaseItemAndDeleteUserInvalidateLeaderboardAndCleanOldAvatar(t *testing.T) {
+	server, db := testServer(t)
+	server.avatarDir = t.TempDir()
+	server.sessions.Put("web-sess", "Shopper", time.Now().Add(time.Hour))
+	server.adminSessions.Put("admin-sess", "admin", time.Now().Add(time.Hour))
+
+	if _, err := db.Exec(`INSERT INTO users(id,name,name_key,uuid,password_hash,email,email_key,status,join_date,online_time_ms,created_at,updated_at)
+		VALUES(1,'Shopper','shopper','shopper-uuid','hash','shopper@example.test','shopper@example.test','active','2024-01-01',0,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sign_accounts(user_id,points,consecutive_days,updated_at) VALUES(1,100,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO shop_items(id,name,item_id,amount,points,stock,image,description,created_at,updated_at)
+		VALUES('item-1','钻石','minecraft:diamond',1,40,2,'','desc','2024-01-01T00:00:00Z',1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	avatarDataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	// 1. 连续上传两次头像，旧头像文件应被清理。
+	upload := func() string {
+		body, _ := json.Marshal(map[string]string{"username": "Shopper", "avatar": avatarDataURL})
+		req := httptest.NewRequest(http.MethodPost, "/api/uploadAvatar", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Web-Session", "web-sess")
+		res := httptest.NewRecorder()
+		server.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("上传头像失败: %d %s", res.Code, res.Body.String())
+		}
+		var out struct {
+			AvatarURL string `json:"avatarUrl"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil || out.AvatarURL == "" {
+			t.Fatalf("上传头像响应异常: %s err=%v", res.Body.String(), err)
+		}
+		return filepath.Base(out.AvatarURL)
+	}
+	firstAvatar := upload()
+	secondAvatar := upload()
+	if firstAvatar == secondAvatar {
+		t.Fatal("两次上传头像不应复用同一文件名")
+	}
+	if _, err := os.Stat(filepath.Join(server.avatarDir, firstAvatar)); !os.IsNotExist(err) {
+		t.Fatalf("更换头像后旧头像文件未清理: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(server.avatarDir, secondAvatar)); err != nil {
+		t.Fatalf("新头像文件不存在: %v", err)
+	}
+
+	// 2. 预热排行榜缓存，随后商城兑换应扣减积分并立即失效排行榜缓存。
+	lbReq := httptest.NewRequest(http.MethodPost, "/api/leaderboard", nil)
+	lbReq.Header.Set("X-Web-Session", "web-sess")
+	lbRes := httptest.NewRecorder()
+	server.ServeHTTP(lbRes, lbReq)
+	if lbRes.Code != http.StatusOK || !strings.Contains(lbRes.Body.String(), `"points":100`) {
+		t.Fatalf("兑换前排行榜异常: %d %s", lbRes.Code, lbRes.Body.String())
+	}
+
+	buyReq := httptest.NewRequest(http.MethodPost, "/api", strings.NewReader(`{"method":"purchaseItem","username":"Shopper","itemId":"item-1"}`))
+	buyReq.Header.Set("Content-Type", "application/json")
+	buyReq.Header.Set("X-Web-Session", "web-sess")
+	buyRes := httptest.NewRecorder()
+	server.ServeHTTP(buyRes, buyReq)
+	if buyRes.Code != http.StatusOK || !strings.Contains(buyRes.Body.String(), `"success":true`) {
+		t.Fatalf("商城兑换失败: %d %s", buyRes.Code, buyRes.Body.String())
+	}
+
+	lbAfterBuyReq := httptest.NewRequest(http.MethodPost, "/api/leaderboard", nil)
+	lbAfterBuyReq.Header.Set("X-Web-Session", "web-sess")
+	lbAfterBuyRes := httptest.NewRecorder()
+	server.ServeHTTP(lbAfterBuyRes, lbAfterBuyReq)
+	if lbAfterBuyRes.Code != http.StatusOK || !strings.Contains(lbAfterBuyRes.Body.String(), `"points":60`) {
+		t.Fatalf("商城兑换后排行榜未立即刷新为 60 积分: %d %s", lbAfterBuyRes.Code, lbAfterBuyRes.Body.String())
+	}
+
+	// 3. 删除用户后应立即失效排行榜缓存并删除该用户的头像文件。
+	delReq := httptest.NewRequest(http.MethodPost, "/api", strings.NewReader(`{"method":"deleteUser","name":"Shopper","session":"admin-sess"}`))
+	delReq.Header.Set("Content-Type", "application/json")
+	delReq.Header.Set("X-Admin-Session", "admin-sess")
+	delRes := httptest.NewRecorder()
+	server.ServeHTTP(delRes, delReq)
+	if delRes.Code != http.StatusOK || !strings.Contains(delRes.Body.String(), `"success":true`) {
+		t.Fatalf("删除用户失败: %d %s", delRes.Code, delRes.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(server.avatarDir, secondAvatar)); !os.IsNotExist(err) {
+		t.Fatalf("删除用户后头像文件未清理: %v", err)
+	}
+	lbAfterDelReq := httptest.NewRequest(http.MethodPost, "/api/leaderboard", nil)
+	lbAfterDelReq.Header.Set("X-Admin-Session", "admin-sess")
+	lbAfterDelRes := httptest.NewRecorder()
+	server.ServeHTTP(lbAfterDelRes, lbAfterDelReq)
+	if lbAfterDelRes.Code != http.StatusOK || strings.Contains(lbAfterDelRes.Body.String(), `"Shopper"`) {
+		t.Fatalf("删除用户后排行榜未立即清除该用户: %d %s", lbAfterDelRes.Code, lbAfterDelRes.Body.String())
+	}
+}
+
+func TestSMTPSDialRespectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	sender := SMTPMailSender{
+		Host:        "127.0.0.1",
+		Port:        465,
+		FromAddress: "sender@example.test",
+		Secure:      true,
+		Timeout:     5 * time.Second,
+	}
+	err := sender.Send(ctx, "recv@example.test", "test", "body")
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("SMTPS 拨号应响应已取消的 context，实际 err=%v", err)
+	}
+}
+
+

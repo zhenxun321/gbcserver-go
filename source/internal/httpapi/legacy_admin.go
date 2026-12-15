@@ -17,6 +17,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -403,7 +404,8 @@ func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Cont
 
 func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context, name string) {
 	var canonical string
-	err := s.DB.QueryRowContext(ctx, "SELECT name FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&canonical)
+	var avatar sql.NullString
+	err := s.DB.QueryRowContext(ctx, "SELECT name, avatar_filename FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&canonical, &avatar)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
@@ -416,7 +418,13 @@ func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除用户失败: " + err.Error()})
 		return
 	}
+	if avatar.Valid && s.avatarDir != "" {
+		if base := filepath.Base(strings.TrimSpace(avatar.String)); base != "" && base != "." && base != string(filepath.Separator) {
+			_ = os.Remove(filepath.Join(s.avatarDir, base))
+		}
+	}
 	s.sessions.DeleteUser(canonical)
+	s.invalidateLeaderboardCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "用户已删除"})
 }
 
@@ -698,13 +706,23 @@ func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request,
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
 		return
 	}
-	if _, err := tx.ExecContext(request.Context(), "UPDATE sign_accounts SET points=points-?,updated_at=? WHERE user_id=? AND points>=?", cost, now.UnixMilli(), userID, cost); err != nil {
+	pointsResult, err := tx.ExecContext(request.Context(), "UPDATE sign_accounts SET points=points-?,updated_at=? WHERE user_id=? AND points>=?", cost, now.UnixMilli(), userID, cost)
+	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
 		return
 	}
+	if affected, _ := pointsResult.RowsAffected(); affected == 0 {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
+		return
+	}
 	if stock.Valid {
-		if _, err := tx.ExecContext(request.Context(), "UPDATE shop_items SET stock=stock-1 WHERE id=? AND stock>0", itemID); err != nil {
+		stockResult, err := tx.ExecContext(request.Context(), "UPDATE shop_items SET stock=stock-1 WHERE id=? AND stock>0", itemID)
+		if err != nil {
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
+			return
+		}
+		if affected, _ := stockResult.RowsAffected(); affected == 0 {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品已售罄"})
 			return
 		}
 	}
@@ -722,6 +740,7 @@ func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request,
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
 		return
 	}
+	s.invalidateLeaderboardCache()
 	if stock.Valid {
 		stock.Int64--
 		s.invalidateShopItemsCache()

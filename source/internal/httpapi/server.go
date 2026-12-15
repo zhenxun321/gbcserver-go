@@ -952,6 +952,7 @@ func (s *Server) handleSign(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
+	s.invalidateLeaderboardCache()
 	state, err := s.signState(request.Context(), userID, date)
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
@@ -993,7 +994,6 @@ func (s *Server) handleSignHistory(writer http.ResponseWriter, request *http.Req
 		return
 	}
 	state["success"], state["username"] = true, username
-	s.invalidateLeaderboardCache()
 	writeJSON(writer, http.StatusOK, state)
 }
 

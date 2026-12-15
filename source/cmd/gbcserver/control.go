@@ -113,6 +113,10 @@ func (server *controlServer) accept() {
 				return
 			default:
 			}
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
 			continue
 		}
 		go server.handle(connection)
@@ -179,11 +183,11 @@ func sendControlCommand(dataDir, action string) error {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("管理通道状态文件不存在；请先启动服务，并确认 --data-dir 与 start 使用的目录一致（%s）", path)
 		}
-		return fmt.Errorf("讀取管理通道失敗；服務可能尚未啟動: %w", err)
+		return fmt.Errorf("读取管理通道失败；服务可能尚未启动: %w", err)
 	}
 	var state controlState
 	if err := json.Unmarshal(content, &state); err != nil || strings.TrimSpace(state.Address) == "" || strings.TrimSpace(state.Token) == "" {
-		return errors.New("管理通道狀態無效；請確認 data 目錄與運行實例一致")
+		return errors.New("管理通道状态无效；请确认 data 目录与运行实例一致")
 	}
 	network := strings.TrimSpace(state.Network)
 	if network == "" {
@@ -191,7 +195,7 @@ func sendControlCommand(dataDir, action string) error {
 	}
 	connection, err := net.DialTimeout(network, state.Address, 3*time.Second)
 	if err != nil {
-		return fmt.Errorf("無法連接管理通道；服務可能尚未啟動: %w", err)
+		return fmt.Errorf("无法连接管理通道；服务可能尚未启动: %w", err)
 	}
 	defer connection.Close()
 	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))

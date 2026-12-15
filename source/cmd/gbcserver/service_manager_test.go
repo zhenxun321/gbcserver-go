@@ -273,3 +273,122 @@ func TestManagedAdminControlReloadRefreshesServerStatus(t *testing.T) {
 	t.Fatal("管理员重新加载服务后，/api/serverStatus 未刷新为新配置的线路")
 }
 
+func TestManagedReloadRollsBackDatabaseConfigAndPreservesAuthOnFailure(t *testing.T) {
+	ports := reserveTCPPorts(t, 3)
+	dataDir := prepareManagedTestData(t, ports[0], ports[1], ports[2])
+	initialHash, err := bcrypt.GenerateFromPassword([]byte("initial-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedHash, err := bcrypt.GenerateFromPassword([]byte("updated-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.ConfigStore{DB: db}
+	for k, v := range map[string]string{
+		"adminUsername":     "admin",
+		"adminPasswordHash": string(initialHash),
+		"statusAPIs":        "none",
+		"statusServers":     `[{"name":"稳定线路","recordType":"a","host":"127.0.0.1","port":1}]`,
+	} {
+		if err := cfg.Set(context.Background(), k, v); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan int, 1)
+	go func() { result <- runManagedStart(dataDir, "", false) }()
+	defer func() {
+		_ = sendControlCommand(dataDir, "stop")
+		select {
+		case <-result:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+
+	controlPath := filepath.Join(dataDir, controlFileName)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(controlPath); err == nil {
+			break
+		}
+		select {
+		case code := <-result:
+			t.Fatalf("managed service exited before publishing control state: %d", code)
+		default:
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// 启动成功后，模拟管理员修改了密码哈希（应保留），同时写入了会导致重载失败的坏配置（应回滚）。
+	db, err = openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = store.ConfigStore{DB: db}
+	for k, v := range map[string]string{
+		"adminPasswordHash": string(updatedHash),
+		"httpsPort":         "0",
+		"statusServers":     `[{"name":"坏配置线路","recordType":"a","host":"127.0.0.1","port":1}]`,
+	} {
+		if err := cfg.Set(context.Background(), k, v); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sendControlCommand(dataDir, "reload"); err != nil {
+		t.Fatalf("发送 reload 命令失败: %v", err)
+	}
+
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(ports[0])
+	client := &http.Client{Timeout: 3 * time.Second}
+	rollbackDeadline := time.Now().Add(10 * time.Second)
+	restored := false
+	for time.Now().Before(rollbackDeadline) {
+		select {
+		case code := <-result:
+			t.Fatalf("热重载失败后应回滚继续运行，但进程退出了: %d", code)
+		default:
+		}
+		resp, err := client.Get(baseURL + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				checkDB, openErr := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+				if openErr == nil {
+					checkCfg := store.ConfigStore{DB: checkDB}
+					httpsPort, _, err1 := checkCfg.Get(context.Background(), "httpsPort")
+					statusServers, _, err2 := checkCfg.Get(context.Background(), "statusServers")
+					passwordHash, _, err3 := checkCfg.Get(context.Background(), "adminPasswordHash")
+					checkDB.Close()
+					if err1 == nil && err2 == nil && err3 == nil && httpsPort != "0" && strings.Contains(statusServers, "稳定线路") {
+						if passwordHash != string(updatedHash) {
+							t.Fatalf("回滚不应覆盖管理员密码哈希: got=%q want=%q", passwordHash, string(updatedHash))
+						}
+						restored = true
+						break
+					}
+				}
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !restored {
+		t.Fatal("热重载失败后未成功回滚数据库配置并恢复原监听服务")
+	}
+}
+
+

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
@@ -189,6 +190,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 				return 1
 			}
 		}
+		lastGoodConfig, _ := snapshotManagedConfig(processContext, runtime.db)
 
 	commandLoop:
 		for {
@@ -211,7 +213,12 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 							return 0
 						}
 						cliFprintln(os.Stderr, "数据库配置启动失败，正在恢复当前服务:", startupErr)
-						webArgs, pluginArgs = managedServiceArgs(dataDir)
+						if len(lastGoodConfig) > 0 {
+							if rollbackErr := restoreManagedConfig(processContext, dataDir, lastGoodConfig); rollbackErr != nil {
+								cliFprintln(os.Stderr, "恢复原配置也失败:", rollbackErr)
+								return 1
+							}
+						}
 						restoredRuntime, restoreStartErr := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl)
 						var restoredWebExited bool
 						restoreErr := restoreStartErr
@@ -233,6 +240,9 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 						continue commandLoop
 					}
 					webArgs, pluginArgs = candidateWebArgs, candidatePluginArgs
+					if snap, snapErr := snapshotManagedConfig(processContext, candidateRuntime.db); snapErr == nil {
+						lastGoodConfig = snap
+					}
 					select {
 					case trayUpdates <- trayUpdate{webURL: webURLFromDataDir(dataDir)}:
 					default:
@@ -355,4 +365,92 @@ func webURLFromDataDir(dataDir string) string {
 func managedServiceArgs(dataDir string) ([]string, []string) {
 	webArgs := []string{"--data-dir", dataDir}
 	return webArgs, append([]string(nil), webArgs...)
+}
+
+func isRollbackProtectedConfigKey(key string) bool {
+	return key == "adminPasswordHash" || key == "adminTOTPSecret" || strings.HasPrefix(key, "adminTOTPUsed:")
+}
+
+func snapshotManagedConfig(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	if db == nil {
+		return nil, errors.New("database is nil")
+	}
+	rows, err := db.QueryContext(ctx, "SELECT key, value FROM app_config")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	snapshot := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		if isRollbackProtectedConfigKey(key) {
+			continue
+		}
+		snapshot[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return snapshot, nil
+}
+
+func restoreManagedConfig(ctx context.Context, dataDir string, snapshot map[string]string) error {
+	db, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, "SELECT key FROM app_config")
+	if err != nil {
+		return err
+	}
+	var toDelete []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return err
+		}
+		if isRollbackProtectedConfigKey(key) {
+			continue
+		}
+		if _, ok := snapshot[key]; !ok {
+			toDelete = append(toDelete, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	for _, key := range toDelete {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM app_config WHERE key = ?", key); err != nil {
+			return err
+		}
+	}
+	now := time.Now().UnixMilli()
+	for key, value := range snapshot {
+		if isRollbackProtectedConfigKey(key) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO app_config(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+			key, value, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -677,3 +677,30 @@ func TestEmbeddedAdminStatusSettingsUseEditableLists(t *testing.T) {
 		t.Error("嵌入管理员样式缺少状态列表或功能开关卡片布局")
 	}
 }
+
+func TestWebServeRejectsOutOfRangeHTTPSPort(t *testing.T) {
+	for _, invalidPort := range []string{"0", "-1", "65536", "70000"} {
+		t.Run("httpsPort="+invalidPort, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "data")
+			if _, _, err := bootstrapDeployment(dataDir, ""); err != nil {
+				t.Fatal(err)
+			}
+			db, err := openNormalizedDB(filepath.Join(dataDir, "gbcserver.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := (store.ConfigStore{DB: db}).Set(context.Background(), "httpsPort", invalidPort); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			code, output := captureCommand(t, []string{"web-serve", "--data-dir", dataDir})
+			if code != 1 || !strings.Contains(output, "1-65535") {
+				t.Fatalf("非法 httpsPort=%s 应返回退出码 1 并提示范围，实际 code=%d output=%s", invalidPort, code, output)
+			}
+		})
+	}
+}
+

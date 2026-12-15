@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -93,6 +94,8 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "头像目录未配置"})
 		return
 	}
+	var oldAvatar sql.NullString
+	_ = s.DB.QueryRowContext(r.Context(), "SELECT avatar_filename FROM users WHERE name_key=?", strings.ToLower(username)).Scan(&oldAvatar)
 	name, err := randomFilename(".png")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
@@ -107,6 +110,11 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(path)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
+	}
+	if oldAvatar.Valid {
+		if oldBase := filepath.Base(strings.TrimSpace(oldAvatar.String)); oldBase != "" && oldBase != "." && oldBase != string(filepath.Separator) && oldBase != name {
+			_ = os.Remove(filepath.Join(s.avatarDir, oldBase))
+		}
 	}
 	s.invalidateLeaderboardCache()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "avatarUrl": "/avatars/" + name})

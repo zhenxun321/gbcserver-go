@@ -609,6 +609,10 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 			cliFprintln(os.Stderr, "数据库配置 httpsPort 必须是整数")
 			return 1
 		}
+		if port < 1 || port > 65535 {
+			cliFprintln(os.Stderr, "数据库配置 httpsPort 必须是 1-65535 之间的整数")
+			return 1
+		}
 		*httpsListenAddress = net.JoinHostPort(httpListenHost, strconv.Itoa(port))
 	}
 	if err := applyInt64("bodyLimitBytes", bodyLimit); err != nil {
