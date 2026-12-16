@@ -807,6 +807,62 @@ body.admin-page {
     font-weight: 650;
 }
 
+.security-center-group {
+    gap: 14px;
+}
+
+.security-center-intro {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.security-subpanel-body {
+    padding: 14px;
+    display: grid;
+    gap: 12px;
+}
+
+.security-lockout-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.security-lockout-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.security-lockout-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.security-lockout-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+}
+
+.security-lockout-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+}
+
 .webhook-vars-box {
     margin-top: 0;
 }

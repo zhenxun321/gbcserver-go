@@ -4,7 +4,7 @@
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
-    'trustedProxies', 'pluginAllowedCIDRs', 'httpListenHost', 'updateCheckAPIBase', 'dbBackupDir'
+    'trustedProxies', 'pluginAllowedCIDRs', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'updateCheckAPIBase', 'dbBackupDir'
   ]);
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
@@ -52,7 +52,7 @@
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.9';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.0';
     if (linkEl) {
       if (update.releaseUrl) {
         linkEl.href = update.releaseUrl;
@@ -830,6 +830,7 @@
       renderUpdateStatus(updateResult.update);
     } catch (_) {}
     await loadBackupList();
+    await loadSecurityLockouts();
     if (status) status.textContent = '管理员配置已从数据库读取。';
   }
 
@@ -1493,6 +1494,98 @@
       if (notice) notice.textContent = error.message;
     } finally {
       button.disabled = false;
+    }
+  });
+
+  async function requestSecurityLockouts(payload = { action: 'list' }) {
+    const response = await fetch('/api/admin/security/lockouts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+      body: JSON.stringify(payload)
+    });
+    return responseJSON(response, '读取锁定状态失败');
+  }
+
+  function renderSecurityLockouts(lockouts) {
+    const statusEl = document.querySelector('#securityLockoutStatus');
+    const listEl = document.querySelector('#securityLockoutList');
+    if (!listEl) return;
+    listEl.textContent = '';
+    const items = Array.isArray(lockouts) ? lockouts : [];
+    if (statusEl) {
+      statusEl.textContent = items.length > 0
+        ? `当前共有 ${items.length} 条生效中的防爆破锁定记录。`
+        : '当前无生效中的防爆破锁定记录。';
+    }
+    items.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'security-lockout-item';
+
+      const meta = document.createElement('div');
+      meta.className = 'security-lockout-meta';
+
+      const badge = document.createElement('span');
+      badge.className = 'admin-badge';
+      badge.textContent = item.scope === 'admin' ? '管理员' : '玩家';
+      meta.appendChild(badge);
+
+      const keyCode = document.createElement('code');
+      keyCode.textContent = String(item.key || '');
+      meta.appendChild(keyCode);
+
+      const info = document.createElement('span');
+      info.className = 'admin-muted';
+      info.textContent = `错误 ${item.count || 0} 次 · 剩余 ${item.remainingSeconds || 0} 秒`;
+      meta.appendChild(info);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'admin-button secondary';
+      btn.textContent = '解锁';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const result = await requestSecurityLockouts({ action: 'unlock', scope: item.scope, key: item.key });
+          renderSecurityLockouts(result.lockouts);
+        } catch (error) {
+          if (statusEl) statusEl.textContent = error.message || '解锁失败';
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      row.appendChild(meta);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    });
+  }
+
+  async function loadSecurityLockouts() {
+    const statusEl = document.querySelector('#securityLockoutStatus');
+    try {
+      const result = await requestSecurityLockouts({ action: 'list' });
+      renderSecurityLockouts(result.lockouts);
+    } catch (error) {
+      if (statusEl) statusEl.textContent = error.message || '读取锁定状态失败';
+    }
+  }
+
+  document.querySelector('#refreshSecurityLockoutsButton')?.addEventListener('click', () => {
+    loadSecurityLockouts();
+  });
+
+  document.querySelector('#unlockAllSecurityLockoutsButton')?.addEventListener('click', async event => {
+    const btn = event.currentTarget;
+    const statusEl = document.querySelector('#securityLockoutStatus');
+    btn.disabled = true;
+    try {
+      const result = await requestSecurityLockouts({ action: 'unlock', scope: 'all' });
+      renderSecurityLockouts(result.lockouts);
+      if (statusEl) statusEl.textContent = `已解锁 ${result.unlocked || 0} 条锁定记录。`;
+    } catch (error) {
+      if (statusEl) statusEl.textContent = error.message || '全部解锁失败';
+    } finally {
+      btn.disabled = false;
     }
   });
 

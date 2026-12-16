@@ -3,23 +3,247 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 const (
-	webLoginFailureWindow   = 10 * time.Minute
-	webLoginLockDuration    = 15 * time.Minute
-	webLoginMaxFailures     = 8
-	maxVerificationFailures = 5
-	maxFailureTrackEntries  = 10000
+	webLoginFailureWindow      = 10 * time.Minute
+	webLoginLockDuration       = 15 * time.Minute
+	webLoginMaxFailures        = 8
+	webAccountMaxFailures      = 16
+	adminLoginFailureWindow    = 10 * time.Minute
+	adminLoginLockDuration     = 30 * time.Minute
+	adminLoginMaxFailures      = 5
+	adminGlobalMaxFailures     = 20
+	maxVerificationFailures    = 5
+	defaultVerifyCodeTTL       = 10 * time.Minute
+	defaultMailSendCooldown    = 60 * time.Second
+	defaultMinPasswordLength   = 6
+	defaultMaxSessionsPerUser  = 5
+	defaultUploadRateLimit     = 6
+	maxFailureTrackEntries     = 10000
+	maxVerificationTrackEntries = 10000
+	adminGlobalFailureKey      = "global:admin"
 )
+
+type securityPolicy struct {
+	WebLoginThrottleEnabled     bool
+	WebLoginMaxFailures         int
+	WebLoginFailureWindow       time.Duration
+	WebLoginLockDuration        time.Duration
+	WebAccountMaxFailures       int
+	AdminLoginMaxFailures       int
+	AdminLoginFailureWindow     time.Duration
+	AdminLoginLockDuration      time.Duration
+	AdminGlobalMaxFailures      int
+	VerifyMaxFailures           int
+	VerifyCodeTTL               time.Duration
+	MailSendCooldown            time.Duration
+	RateLimitAuthBurst          int
+	RateLimitMailBurst          int
+	RateLimitUploadBurst        int
+	RateLimitWindow             time.Duration
+	MinPasswordLength           int
+	MaxSessionsPerUser          int
+	HideLoginUserEnumeration    bool
+	HideVerificationEnumeration bool
+	AllowPrivateAlertWebhook    bool
+	IPBlacklist                 []netip.Prefix
+	IPWhitelist                 []netip.Prefix
+}
+
+var (
+	dummyPasswordHashOnce sync.Once
+	dummyPasswordHashVal  []byte
+)
+
+func dummyBcryptCompare(password string) {
+	dummyPasswordHashOnce.Do(func() {
+		hash, err := bcrypt.GenerateFromPassword([]byte("gbc-dummy-timing-guard-v110"), bcrypt.DefaultCost)
+		if err == nil {
+			dummyPasswordHashVal = hash
+		}
+	})
+	if len(dummyPasswordHashVal) > 0 {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHashVal, []byte(password))
+	}
+}
+
+func isPrivateOrLocalIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	// CGNAT 100.64.0.0/10
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return true
+		}
+	}
+	return false
+}
+
+func parseIntConfigInRange(values map[string]string, key string, fallback, minVal, maxVal int) int {
+	raw, ok := values[key]
+	if !ok {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || parsed < minVal || parsed > maxVal {
+		return fallback
+	}
+	return parsed
+}
+
+func parseBoolConfigFallback(values map[string]string, key string, fallback bool) bool {
+	raw, ok := values[key]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func (s *Server) securityPolicy(ctx context.Context) securityPolicy {
+	ver := s.configStore.Version()
+	s.securityPolicyMu.RLock()
+	if s.securityPolicyInit && s.securityPolicyVer == ver {
+		cached := s.securityPolicyCache
+		s.securityPolicyMu.RUnlock()
+		return cached
+	}
+	s.securityPolicyMu.RUnlock()
+
+	authBurst := s.Config.AuthRateLimitBurst
+	if authBurst <= 0 {
+		authBurst = defaultAuthRateLimitBurst
+	}
+	mailBurst := s.Config.MailRateLimitBurst
+	if mailBurst <= 0 {
+		mailBurst = defaultMailRateLimitBurst
+	}
+	rlWindow := s.Config.RateLimitWindow
+	if rlWindow <= 0 {
+		rlWindow = defaultRateLimitWindow
+	}
+	pol := securityPolicy{
+		WebLoginThrottleEnabled:     true,
+		WebLoginMaxFailures:         webLoginMaxFailures,
+		WebLoginFailureWindow:       webLoginFailureWindow,
+		WebLoginLockDuration:        webLoginLockDuration,
+		WebAccountMaxFailures:       webAccountMaxFailures,
+		AdminLoginMaxFailures:       adminLoginMaxFailures,
+		AdminLoginFailureWindow:     adminLoginFailureWindow,
+		AdminLoginLockDuration:      adminLoginLockDuration,
+		AdminGlobalMaxFailures:      adminGlobalMaxFailures,
+		VerifyMaxFailures:           maxVerificationFailures,
+		VerifyCodeTTL:               defaultVerifyCodeTTL,
+		MailSendCooldown:            defaultMailSendCooldown,
+		RateLimitAuthBurst:          authBurst,
+		RateLimitMailBurst:          mailBurst,
+		RateLimitUploadBurst:        defaultUploadRateLimit,
+		RateLimitWindow:             rlWindow,
+		MinPasswordLength:           defaultMinPasswordLength,
+		MaxSessionsPerUser:          defaultMaxSessionsPerUser,
+		HideLoginUserEnumeration:    true,
+		HideVerificationEnumeration: true,
+		AllowPrivateAlertWebhook:    false,
+	}
+	if s.Config.WebLoginThrottleEnabledExplicit {
+		pol.WebLoginThrottleEnabled = s.Config.WebLoginThrottleEnabled
+	}
+	if s.Config.HideLoginUserEnumerationExplicit {
+		pol.HideLoginUserEnumeration = s.Config.HideLoginUserEnumeration
+	}
+
+	if s.DB != nil {
+		if all, err := s.configStore.GetAll(ctx); err == nil {
+			pol.WebLoginThrottleEnabled = parseBoolConfigFallback(all, "webLoginThrottleEnabled", pol.WebLoginThrottleEnabled)
+			pol.WebLoginMaxFailures = parseIntConfigInRange(all, "webLoginMaxFailures", pol.WebLoginMaxFailures, 1, 100)
+			pol.WebLoginFailureWindow = time.Duration(parseIntConfigInRange(all, "webLoginFailureWindowSec", int(pol.WebLoginFailureWindow/time.Second), 30, 86400)) * time.Second
+			pol.WebLoginLockDuration = time.Duration(parseIntConfigInRange(all, "webLoginLockSec", int(pol.WebLoginLockDuration/time.Second), 30, 86400)) * time.Second
+			pol.WebAccountMaxFailures = parseIntConfigInRange(all, "webAccountMaxFailures", pol.WebAccountMaxFailures, 0, 500)
+
+			pol.AdminLoginMaxFailures = parseIntConfigInRange(all, "adminLoginMaxFailures", pol.AdminLoginMaxFailures, 1, 100)
+			pol.AdminLoginFailureWindow = time.Duration(parseIntConfigInRange(all, "adminLoginFailureWindowSec", int(pol.AdminLoginFailureWindow/time.Second), 30, 86400)) * time.Second
+			pol.AdminLoginLockDuration = time.Duration(parseIntConfigInRange(all, "adminLoginLockSec", int(pol.AdminLoginLockDuration/time.Second), 30, 86400)) * time.Second
+			pol.AdminGlobalMaxFailures = parseIntConfigInRange(all, "adminGlobalMaxFailures", pol.AdminGlobalMaxFailures, 0, 500)
+
+			pol.VerifyMaxFailures = parseIntConfigInRange(all, "verifyMaxFailures", pol.VerifyMaxFailures, 1, 50)
+			pol.VerifyCodeTTL = time.Duration(parseIntConfigInRange(all, "verifyCodeTTLSec", int(pol.VerifyCodeTTL/time.Second), 60, 3600)) * time.Second
+			pol.MailSendCooldown = time.Duration(parseIntConfigInRange(all, "mailSendCooldownSec", int(pol.MailSendCooldown/time.Second), 0, 3600)) * time.Second
+
+			pol.RateLimitAuthBurst = parseIntConfigInRange(all, "rateLimitAuthBurst", pol.RateLimitAuthBurst, 1, 1000)
+			pol.RateLimitMailBurst = parseIntConfigInRange(all, "rateLimitMailBurst", pol.RateLimitMailBurst, 1, 1000)
+			pol.RateLimitUploadBurst = parseIntConfigInRange(all, "rateLimitUploadBurst", pol.RateLimitUploadBurst, 1, 1000)
+			pol.RateLimitWindow = time.Duration(parseIntConfigInRange(all, "rateLimitWindowSec", int(pol.RateLimitWindow/time.Second), 10, 3600)) * time.Second
+
+			pol.MinPasswordLength = parseIntConfigInRange(all, "minPasswordLength", pol.MinPasswordLength, 4, 72)
+			pol.MaxSessionsPerUser = parseIntConfigInRange(all, "maxSessionsPerUser", pol.MaxSessionsPerUser, 1, 100)
+
+			pol.HideLoginUserEnumeration = parseBoolConfigFallback(all, "hideLoginUserEnumeration", pol.HideLoginUserEnumeration)
+			pol.HideVerificationEnumeration = parseBoolConfigFallback(all, "hideVerificationEnumeration", pol.HideVerificationEnumeration)
+			pol.AllowPrivateAlertWebhook = parseBoolConfigFallback(all, "allowPrivateAlertWebhook", pol.AllowPrivateAlertWebhook)
+
+			if rawBL := strings.TrimSpace(all["ipBlacklist"]); rawBL != "" {
+				if parsed, parseErr := ParseCIDRList(rawBL); parseErr == nil {
+					pol.IPBlacklist = parsed
+				}
+			}
+			if rawWL := strings.TrimSpace(all["ipWhitelist"]); rawWL != "" {
+				if parsed, parseErr := ParseCIDRList(rawWL); parseErr == nil {
+					pol.IPWhitelist = parsed
+				}
+			}
+		}
+	}
+
+	s.securityPolicyMu.Lock()
+	s.securityPolicyVer = ver
+	s.securityPolicyCache = pol
+	s.securityPolicyInit = true
+	s.securityPolicyMu.Unlock()
+	return pol
+}
+
+func (s *Server) ipAccessStatus(ctx context.Context, ipText string) (whitelisted, blacklisted bool) {
+	pol := s.securityPolicy(ctx)
+	if len(pol.IPWhitelist) == 0 && len(pol.IPBlacklist) == 0 {
+		return false, false
+	}
+	addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(ipText), "[]"))
+	if err != nil {
+		return false, false
+	}
+	addr = addr.Unmap()
+	if ipMatchesPrefixes(addr, pol.IPWhitelist) {
+		return true, false
+	}
+	if ipMatchesPrefixes(addr, pol.IPBlacklist) {
+		return false, true
+	}
+	return false, false
+}
 
 func (s *Server) isBoolConfigEnabled(ctx context.Context, key string, configVal, configExplicit, defaultVal bool) bool {
 	if s.DB != nil {
@@ -293,27 +517,246 @@ func pruneFailureMapLocked(entries map[string]adminFailure, now time.Time, windo
 }
 
 func (s *Server) recordWebLoginFailure(key string, now time.Time) time.Duration {
+	return s.recordWebLoginFailureWithLimits(key, now, webLoginMaxFailures, webLoginFailureWindow, webLoginLockDuration)
+}
+
+func (s *Server) recordWebLoginFailureWithLimits(key string, now time.Time, maxFailures int, window, lockDuration time.Duration) time.Duration {
+	if maxFailures <= 0 {
+		return 0
+	}
 	s.webFailureMu.Lock()
 	defer s.webFailureMu.Unlock()
 	if _, exists := s.webLoginFailures[key]; !exists {
-		pruneFailureMapLocked(s.webLoginFailures, now, webLoginFailureWindow, maxFailureTrackEntries)
+		pruneFailureMapLocked(s.webLoginFailures, now, window, maxFailureTrackEntries)
 	}
 	failure := s.webLoginFailures[key]
-	if now.Sub(failure.windowAt) > webLoginFailureWindow {
+	if now.Sub(failure.windowAt) > window {
 		failure = adminFailure{windowAt: now}
 	}
 	failure.count++
-	if failure.count >= webLoginMaxFailures {
-		failure.lockUntil = now.Add(webLoginLockDuration)
+	if failure.count >= maxFailures {
+		failure.lockUntil = now.Add(lockDuration)
 		s.webLoginFailures[key] = failure
-		return webLoginLockDuration
+		return lockDuration
 	}
 	s.webLoginFailures[key] = failure
 	return 0
+}
+
+func (s *Server) webLoginRetryAfterForRequest(ip, username string, now time.Time) time.Duration {
+	userKey := strings.ToLower(strings.TrimSpace(username))
+	ipKey := ip + ":" + userKey
+	acctKey := "acct:" + userKey
+	s.webFailureMu.Lock()
+	defer s.webFailureMu.Unlock()
+	var maxRetry time.Duration
+	for _, k := range []string{ipKey, acctKey} {
+		if failure, ok := s.webLoginFailures[k]; ok && failure.lockUntil.After(now) {
+			if rem := failure.lockUntil.Sub(now); rem > maxRetry {
+				maxRetry = rem
+			}
+		}
+	}
+	return maxRetry
+}
+
+func (s *Server) recordWebLoginFailureForRequest(ip, username string, now time.Time, pol securityPolicy) time.Duration {
+	userKey := strings.ToLower(strings.TrimSpace(username))
+	ipKey := ip + ":" + userKey
+	blocked := s.recordWebLoginFailureWithLimits(ipKey, now, pol.WebLoginMaxFailures, pol.WebLoginFailureWindow, pol.WebLoginLockDuration)
+	if pol.WebAccountMaxFailures > 0 && userKey != "" {
+		acctBlocked := s.recordWebLoginFailureWithLimits("acct:"+userKey, now, pol.WebAccountMaxFailures, pol.WebLoginFailureWindow, pol.WebLoginLockDuration)
+		if acctBlocked > blocked {
+			blocked = acctBlocked
+		}
+	}
+	return blocked
+}
+
+func (s *Server) clearWebLoginFailuresForRequest(ip, username string) {
+	userKey := strings.ToLower(strings.TrimSpace(username))
+	s.webFailureMu.Lock()
+	defer s.webFailureMu.Unlock()
+	delete(s.webLoginFailures, ip+":"+userKey)
+	delete(s.webLoginFailures, "acct:"+userKey)
 }
 
 func (s *Server) clearWebLoginFailures(key string) {
 	s.webFailureMu.Lock()
 	defer s.webFailureMu.Unlock()
 	delete(s.webLoginFailures, key)
+}
+
+func (s *Server) adminRetryAfterWithPolicy(ip string, now time.Time, pol securityPolicy) time.Duration {
+	s.failureMu.Lock()
+	defer s.failureMu.Unlock()
+	var maxRetry time.Duration
+	keys := []string{ip}
+	if pol.AdminGlobalMaxFailures > 0 {
+		keys = append(keys, adminGlobalFailureKey)
+	}
+	for _, k := range keys {
+		if failure, ok := s.adminFailures[k]; ok && failure.lockUntil.After(now) {
+			if rem := failure.lockUntil.Sub(now); rem > maxRetry {
+				maxRetry = rem
+			}
+		}
+	}
+	return maxRetry
+}
+
+func (s *Server) recordAdminFailureWithPolicy(ip string, now time.Time, pol securityPolicy) time.Duration {
+	s.failureMu.Lock()
+	defer s.failureMu.Unlock()
+	recordOne := func(key string, maxFail int) time.Duration {
+		if maxFail <= 0 {
+			return 0
+		}
+		if _, exists := s.adminFailures[key]; !exists {
+			pruneFailureMapLocked(s.adminFailures, now, pol.AdminLoginFailureWindow, maxFailureTrackEntries)
+		}
+		failure := s.adminFailures[key]
+		if now.Sub(failure.windowAt) > pol.AdminLoginFailureWindow {
+			failure = adminFailure{windowAt: now}
+		}
+		failure.count++
+		if failure.count >= maxFail {
+			failure.lockUntil = now.Add(pol.AdminLoginLockDuration)
+			s.adminFailures[key] = failure
+			return pol.AdminLoginLockDuration
+		}
+		s.adminFailures[key] = failure
+		return 0
+	}
+	blocked := recordOne(ip, pol.AdminLoginMaxFailures)
+	if pol.AdminGlobalMaxFailures > 0 {
+		globalBlocked := recordOne(adminGlobalFailureKey, pol.AdminGlobalMaxFailures)
+		if globalBlocked > blocked {
+			blocked = globalBlocked
+		}
+	}
+	return blocked
+}
+
+func (s *Server) clearAdminFailuresAll(ip string) {
+	s.failureMu.Lock()
+	defer s.failureMu.Unlock()
+	delete(s.adminFailures, ip)
+	delete(s.adminFailures, adminGlobalFailureKey)
+}
+
+type lockoutEntryView struct {
+	Scope            string `json:"scope"`
+	Key              string `json:"key"`
+	Count            int    `json:"count"`
+	RemainingSeconds int    `json:"remainingSeconds"`
+	LockUntil        string `json:"lockUntil"`
+}
+
+func (s *Server) handleAdminSecurityLockouts(w http.ResponseWriter, r *http.Request) {
+	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
+		return
+	}
+	if _, ok := s.adminSessions.Get(strings.TrimSpace(r.Header.Get("X-Admin-Session"))); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+		return
+	}
+	var payload struct {
+		Action string `json:"action"`
+		Scope  string `json:"scope"`
+		Key    string `json:"key"`
+	}
+	if r.Method == http.MethodPost && r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&payload)
+	}
+	action := strings.ToLower(strings.TrimSpace(payload.Action))
+	if action == "unlock" {
+		scope := strings.ToLower(strings.TrimSpace(payload.Scope))
+		key := strings.TrimSpace(payload.Key)
+		unlocked := 0
+		switch scope {
+		case "web":
+			s.webFailureMu.Lock()
+			if key != "" {
+				if _, ok := s.webLoginFailures[key]; ok {
+					delete(s.webLoginFailures, key)
+					unlocked = 1
+				}
+			} else {
+				unlocked = len(s.webLoginFailures)
+				s.webLoginFailures = make(map[string]adminFailure)
+			}
+			s.webFailureMu.Unlock()
+		case "admin":
+			s.failureMu.Lock()
+			if key != "" {
+				if _, ok := s.adminFailures[key]; ok {
+					delete(s.adminFailures, key)
+					unlocked = 1
+				}
+			} else {
+				unlocked = len(s.adminFailures)
+				s.adminFailures = make(map[string]adminFailure)
+			}
+			s.failureMu.Unlock()
+		default:
+			s.webFailureMu.Lock()
+			unlocked += len(s.webLoginFailures)
+			s.webLoginFailures = make(map[string]adminFailure)
+			s.webFailureMu.Unlock()
+			s.failureMu.Lock()
+			unlocked += len(s.adminFailures)
+			s.adminFailures = make(map[string]adminFailure)
+			s.failureMu.Unlock()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"unlocked": unlocked,
+			"lockouts": s.listActiveLockouts(time.Now()),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"lockouts": s.listActiveLockouts(time.Now()),
+	})
+}
+
+func (s *Server) listActiveLockouts(now time.Time) []lockoutEntryView {
+	items := make([]lockoutEntryView, 0)
+	s.webFailureMu.Lock()
+	for k, v := range s.webLoginFailures {
+		if v.lockUntil.After(now) {
+			items = append(items, lockoutEntryView{
+				Scope:            "web",
+				Key:              k,
+				Count:            v.count,
+				RemainingSeconds: int(math.Ceil(v.lockUntil.Sub(now).Seconds())),
+				LockUntil:        v.lockUntil.UTC().Format(time.RFC3339),
+			})
+		}
+	}
+	s.webFailureMu.Unlock()
+
+	s.failureMu.Lock()
+	for k, v := range s.adminFailures {
+		if v.lockUntil.After(now) {
+			items = append(items, lockoutEntryView{
+				Scope:            "admin",
+				Key:              k,
+				Count:            v.count,
+				RemainingSeconds: int(math.Ceil(v.lockUntil.Sub(now).Seconds())),
+				LockUntil:        v.lockUntil.UTC().Format(time.RFC3339),
+			})
+		}
+	}
+	s.failureMu.Unlock()
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].RemainingSeconds != items[j].RemainingSeconds {
+			return items[i].RemainingSeconds > items[j].RemainingSeconds
+		}
+		return items[i].Key < items[j].Key
+	})
+	return items
 }

@@ -453,46 +453,133 @@
       </div>
       <form id="configForm" class="admin-config-form">
         <fieldset class="admin-config-group">
-          <legend>Web 与管理员</legend>
+          <legend>基础服务与运行参数</legend>
           <div class="admin-field"><label for="httpPort">HTTP 端口（0 关闭明文）</label><input id="httpPort" data-key="httpPort" type="number" min="0" max="65535"></div>
           <div class="admin-field"><label for="httpsPort">HTTPS 端口</label><input id="httpsPort" data-key="httpsPort" type="number" min="1" max="65535"></div>
           <div class="admin-field"><label for="httpListenHost">Web 监听地址</label><input id="httpListenHost" data-key="httpListenHost" type="text" placeholder="0.0.0.0（反代可填 127.0.0.1）"></div>
-          <div class="admin-field"><label for="httpRedirectHTTPS">HTTP 强制跳转 HTTPS</label><select id="httpRedirectHTTPS" data-key="httpRedirectHTTPS"><option value="false">停用</option><option value="true">开启（308 跳转）</option></select></div>
-          <div class="admin-field"><label for="adminPath">管理员安全入口</label><input id="adminPath" data-key="adminPath" type="text" placeholder="/admin"></div>
-          <div class="admin-field"><label for="adminUsername">管理员账户</label><input id="adminUsername" data-key="adminUsername" type="text" autocomplete="username"></div>
-          <div class="admin-field"><label for="adminPassword">新管理员密码</label><input id="adminPassword" data-key="adminPassword" type="password" minlength="8" autocomplete="new-password" placeholder="留空表示不修改"></div>
-          <fieldset class="admin-field wide totp-settings">
-            <legend>双重验证</legend>
-            <p id="admin-totp-state" class="admin-muted" role="status" aria-live="polite">读取双重验证状态</p>
-            <div class="admin-actions">
-              <button id="admin-totp-begin" class="admin-button secondary" type="button" aria-controls="admin-totp-enrollment" aria-expanded="false">设置或更换验证器</button>
-              <button id="admin-totp-disable" class="admin-button danger" type="button" aria-controls="admin-totp-disable-form" aria-expanded="false" hidden>关闭双重验证</button>
-            </div>
-            <div class="admin-field totp-custom-secret-field"><label for="admin-totp-custom-secret">自定义 TOTP 密钥</label><input id="admin-totp-custom-secret" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="留空自动生成密钥"></div>
-            <div id="admin-totp-current-field" class="admin-field" hidden><label for="admin-totp-current-code">当前验证器验证码</label><input id="admin-totp-current-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
-            <div id="admin-totp-enrollment" aria-hidden="true" hidden>
-              <p>使用验证器扫描二维码，或手动输入密钥。</p>
-              <img id="admin-totp-qr" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="双重验证二维码" width="192" height="192">
-              <div class="totp-secret-actions"><code id="admin-totp-secret"></code><button id="admin-totp-copy-secret" class="admin-button secondary" type="button" disabled><i class="fas fa-copy" aria-hidden="true"></i><span>复制密钥</span></button></div>
-              <div class="admin-field"><label for="admin-totp-confirm-code">新验证器验证码</label><input id="admin-totp-confirm-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
-              <div class="admin-actions"><button id="admin-totp-confirm" class="admin-button primary" type="button">验证并启用</button>
-              <button id="admin-totp-cancel" class="admin-button ghost" type="button">取消</button></div>
-            </div>
-            <p id="admin-totp-message" class="admin-message" role="status" aria-live="polite"></p>
-          </fieldset>
-          <fieldset id="admin-totp-disable-form" class="admin-config-group wide" aria-hidden="true" hidden>
-            <legend>确认关闭双重验证</legend>
-            <div class="admin-field"><label for="admin-totp-disable-password">管理员密码</label><input id="admin-totp-disable-password" type="password" autocomplete="current-password"></div>
-            <div class="admin-field"><label for="admin-totp-disable-code">当前验证码</label><input id="admin-totp-disable-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
-            <div class="admin-actions"><button id="admin-totp-disable-confirm" class="admin-button danger-solid" type="button">确认关闭</button><button id="admin-totp-disable-cancel" class="admin-button ghost" type="button">取消</button></div>
-          </fieldset>
-          <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
           <div class="admin-field"><label for="serverID">插件服务 ID（白名单/兑换）</label><input id="serverID" data-key="serverID" type="text"></div>
           <div class="admin-field"><label for="signTimezoneOffset">登录/签到时区偏移</label><input id="signTimezoneOffset" data-key="signTimezoneOffset" type="number" min="-12" max="14"></div>
           <div class="admin-field"><label for="maxOnlineTime">最长授权时长</label><input id="maxOnlineTime" data-key="maxOnlineTime" type="text" placeholder="例如 1h"></div>
           <div class="admin-field"><label for="onlineMode">正版 UUID 查询</label><select id="onlineMode" data-key="onlineMode"><option value="false">停用</option><option value="true">开启</option></select></div>
           <div class="admin-field"><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" type="text" placeholder="例如 5s"></div>
           <div class="admin-field wide"><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
+        </fieldset>
+
+        <fieldset class="admin-config-group security-center-group" id="security-center-section">
+          <legend>安全防护与访问控制</legend>
+          <p class="admin-muted wide security-center-intro">集中管理管理员安全入口、双重验证、防爆破锁定、接口限流、验证码防轰炸与 IP 访问控制；除端口/入口路径外，安全阈值保存后即时生效。</p>
+
+          <div class="feature-subpanel wide">
+            <div class="feature-subpanel-header">
+              <span class="feature-subpanel-title">管理员入口、传输安全与双重验证（TOTP）</span>
+            </div>
+            <div class="security-subpanel-body">
+              <div class="feature-toggle-grid">
+                <div class="admin-field"><label for="adminPath">管理员安全入口</label><input id="adminPath" data-key="adminPath" type="text" placeholder="/admin"></div>
+                <div class="admin-field"><label for="adminUsername">管理员账户</label><input id="adminUsername" data-key="adminUsername" type="text" autocomplete="username"></div>
+                <div class="admin-field"><label for="adminPassword">新管理员密码</label><input id="adminPassword" data-key="adminPassword" type="password" minlength="8" autocomplete="new-password" placeholder="留空表示不修改"></div>
+                <div class="admin-field"><label for="httpRedirectHTTPS">HTTP 强制跳转 HTTPS</label><select id="httpRedirectHTTPS" data-key="httpRedirectHTTPS"><option value="false">停用</option><option value="true">开启（308 跳转）</option></select></div>
+                <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
+                <div class="admin-field"><label for="strictLocalAdminSetup">严格本机初始化管理员</label><select id="strictLocalAdminSetup" data-key="strictLocalAdminSetup"><option value="true">开启（拒绝转发头，推荐）</option><option value="false">停用（允许本机反代）</option></select></div>
+              </div>
+              <fieldset class="admin-field wide totp-settings">
+                <legend>双重验证（TOTP）</legend>
+                <p id="admin-totp-state" class="admin-muted" role="status" aria-live="polite">读取双重验证状态</p>
+                <div class="admin-actions">
+                  <button id="admin-totp-begin" class="admin-button secondary" type="button" aria-controls="admin-totp-enrollment" aria-expanded="false">设置或更换验证器</button>
+                  <button id="admin-totp-disable" class="admin-button danger" type="button" aria-controls="admin-totp-disable-form" aria-expanded="false" hidden>关闭双重验证</button>
+                </div>
+                <div class="admin-field totp-custom-secret-field"><label for="admin-totp-custom-secret">自定义 TOTP 密钥</label><input id="admin-totp-custom-secret" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="留空自动生成密钥"></div>
+                <div id="admin-totp-current-field" class="admin-field" hidden><label for="admin-totp-current-code">当前验证器验证码</label><input id="admin-totp-current-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
+                <div id="admin-totp-enrollment" aria-hidden="true" hidden>
+                  <p>使用验证器扫描二维码，或手动输入密钥。</p>
+                  <img id="admin-totp-qr" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="双重验证二维码" width="192" height="192">
+                  <div class="totp-secret-actions"><code id="admin-totp-secret"></code><button id="admin-totp-copy-secret" class="admin-button secondary" type="button" disabled><i class="fas fa-copy" aria-hidden="true"></i><span>复制密钥</span></button></div>
+                  <div class="admin-field"><label for="admin-totp-confirm-code">新验证器验证码</label><input id="admin-totp-confirm-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
+                  <div class="admin-actions"><button id="admin-totp-confirm" class="admin-button primary" type="button">验证并启用</button>
+                  <button id="admin-totp-cancel" class="admin-button ghost" type="button">取消</button></div>
+                </div>
+                <p id="admin-totp-message" class="admin-message" role="status" aria-live="polite"></p>
+              </fieldset>
+              <fieldset id="admin-totp-disable-form" class="admin-config-group wide" aria-hidden="true" hidden>
+                <legend>确认关闭双重验证</legend>
+                <div class="admin-field"><label for="admin-totp-disable-password">管理员密码</label><input id="admin-totp-disable-password" type="password" autocomplete="current-password"></div>
+                <div class="admin-field"><label for="admin-totp-disable-code">当前验证码</label><input id="admin-totp-disable-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="6"></div>
+                <div class="admin-actions"><button id="admin-totp-disable-confirm" class="admin-button danger-solid" type="button">确认关闭</button><button id="admin-totp-disable-cancel" class="admin-button ghost" type="button">取消</button></div>
+              </fieldset>
+            </div>
+          </div>
+
+          <div class="feature-subpanel wide">
+            <div class="feature-subpanel-header">
+              <span class="feature-subpanel-title">登录防爆破与密码 / 会话策略</span>
+            </div>
+            <div class="security-subpanel-body">
+              <div class="feature-toggle-grid">
+                <div class="admin-field"><label for="webLoginThrottleEnabled">玩家登录防爆破锁定</label><select id="webLoginThrottleEnabled" data-key="webLoginThrottleEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+                <div class="admin-field"><label for="webLoginMaxFailures">玩家单 IP+账号最大错误次数</label><input id="webLoginMaxFailures" data-key="webLoginMaxFailures" type="number" min="1" max="100" placeholder="8"></div>
+                <div class="admin-field"><label for="webAccountMaxFailures">玩家单账号跨 IP 最大错误次数（0 关闭）</label><input id="webAccountMaxFailures" data-key="webAccountMaxFailures" type="number" min="0" max="500" placeholder="16"></div>
+                <div class="admin-field"><label for="webLoginFailureWindowSec">玩家错误统计窗口（秒）</label><input id="webLoginFailureWindowSec" data-key="webLoginFailureWindowSec" type="number" min="30" max="86400" placeholder="600"></div>
+                <div class="admin-field"><label for="webLoginLockSec">玩家触发后锁定时长（秒）</label><input id="webLoginLockSec" data-key="webLoginLockSec" type="number" min="30" max="86400" placeholder="900"></div>
+                <div class="admin-field"><label for="adminLoginMaxFailures">管理员单 IP 最大错误次数</label><input id="adminLoginMaxFailures" data-key="adminLoginMaxFailures" type="number" min="1" max="100" placeholder="5"></div>
+                <div class="admin-field"><label for="adminGlobalMaxFailures">管理员全局最大错误次数（0 关闭）</label><input id="adminGlobalMaxFailures" data-key="adminGlobalMaxFailures" type="number" min="0" max="500" placeholder="20"></div>
+                <div class="admin-field"><label for="adminLoginFailureWindowSec">管理员错误统计窗口（秒）</label><input id="adminLoginFailureWindowSec" data-key="adminLoginFailureWindowSec" type="number" min="30" max="86400" placeholder="600"></div>
+                <div class="admin-field"><label for="adminLoginLockSec">管理员触发后锁定时长（秒）</label><input id="adminLoginLockSec" data-key="adminLoginLockSec" type="number" min="30" max="86400" placeholder="1800"></div>
+                <div class="admin-field"><label for="minPasswordLength">玩家最低密码长度（字节）</label><input id="minPasswordLength" data-key="minPasswordLength" type="number" min="4" max="72" placeholder="6"></div>
+                <div class="admin-field"><label for="maxSessionsPerUser">单账号最大并发会话数</label><input id="maxSessionsPerUser" data-key="maxSessionsPerUser" type="number" min="1" max="100" placeholder="5"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-subpanel wide">
+            <div class="feature-subpanel-header">
+              <span class="feature-subpanel-title">验证码防轰炸与接口限流</span>
+            </div>
+            <div class="security-subpanel-body">
+              <div class="feature-toggle-grid">
+                <div class="admin-field"><label for="verifyMaxFailures">验证码最大错误次数</label><input id="verifyMaxFailures" data-key="verifyMaxFailures" type="number" min="1" max="50" placeholder="5"></div>
+                <div class="admin-field"><label for="verifyCodeTTLSec">验证码有效期（秒）</label><input id="verifyCodeTTLSec" data-key="verifyCodeTTLSec" type="number" min="60" max="3600" placeholder="600"></div>
+                <div class="admin-field"><label for="mailSendCooldownSec">单邮箱发信冷却时间（秒，0 不限）</label><input id="mailSendCooldownSec" data-key="mailSendCooldownSec" type="number" min="0" max="3600" placeholder="60"></div>
+                <div class="admin-field"><label for="rateLimitWindowSec">接口限流统计窗口（秒）</label><input id="rateLimitWindowSec" data-key="rateLimitWindowSec" type="number" min="10" max="3600" placeholder="60"></div>
+                <div class="admin-field"><label for="rateLimitAuthBurst">认证/改密/Webhook 窗口限流上限</label><input id="rateLimitAuthBurst" data-key="rateLimitAuthBurst" type="number" min="1" max="1000" placeholder="30"></div>
+                <div class="admin-field"><label for="rateLimitMailBurst">发信/注册/重置窗口限流上限</label><input id="rateLimitMailBurst" data-key="rateLimitMailBurst" type="number" min="1" max="1000" placeholder="10"></div>
+                <div class="admin-field"><label for="rateLimitUploadBurst">图片上传窗口限流上限</label><input id="rateLimitUploadBurst" data-key="rateLimitUploadBurst" type="number" min="1" max="1000" placeholder="6"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-subpanel wide">
+            <div class="feature-subpanel-header">
+              <span class="feature-subpanel-title">访问控制、网络边界与防枚举</span>
+            </div>
+            <div class="security-subpanel-body">
+              <div class="feature-toggle-grid">
+                <div class="admin-field"><label for="hideLoginUserEnumeration">隐藏登录账号枚举提示（含防耗时侧信道）</label><select id="hideLoginUserEnumeration" data-key="hideLoginUserEnumeration"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+                <div class="admin-field"><label for="hideVerificationEnumeration">隐藏注册与找回密码枚举提示</label><select id="hideVerificationEnumeration" data-key="hideVerificationEnumeration"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
+                <div class="admin-field"><label for="allowPrivateAlertWebhook">允许告警 Webhook 访问内网/本机</label><select id="allowPrivateAlertWebhook" data-key="allowPrivateAlertWebhook"><option value="false">禁止（防 SSRF，推荐）</option><option value="true">允许（内网机器人场景）</option></select></div>
+                <div class="admin-field"><label for="allowLegacyGetApi">兼容旧版 GET/PUT/DELETE 接口</label><select id="allowLegacyGetApi" data-key="allowLegacyGetApi"><option value="false">禁止（全面 POST，推荐）</option><option value="true">允许（兼容旧客户端）</option></select></div>
+                <div class="admin-field"><label for="allowLegacyQuerySession">兼容 URL Session 参数</label><select id="allowLegacyQuerySession" data-key="allowLegacyQuerySession"><option value="true">允许（兼容旧客户端）</option><option value="false">禁止（仅请求头，推荐）</option></select></div>
+                <div class="admin-field wide"><label for="ipBlacklist">IP 黑名单（支持 IP / CIDR，逗号分隔）</label><input id="ipBlacklist" data-key="ipBlacklist" type="text" placeholder="命中后直接拒绝访问（HTTP 403），例如 203.0.113.5,198.51.100.0/24"></div>
+                <div class="admin-field wide"><label for="ipWhitelist">IP 白名单（支持 IP / CIDR，逗号分隔）</label><input id="ipWhitelist" data-key="ipWhitelist" type="text" placeholder="命中后跳过黑名单与接口限流，例如 127.0.0.1,192.168.1.0/24"></div>
+                <div class="admin-field wide"><label for="trustedProxies">可信反向代理 IP/CIDR</label><input id="trustedProxies" data-key="trustedProxies" type="text" placeholder="留空不信任代理转发头；多个用逗号分隔，例如 127.0.0.1,10.0.0.0/8"></div>
+                <div class="admin-field wide"><label for="pluginAllowedCIDRs">插件源 IP 白名单（CIDR）</label><input id="pluginAllowedCIDRs" data-key="pluginAllowedCIDRs" type="text" placeholder="留空允许全部私网；多个用逗号分隔，例如 127.0.0.1,10.20.0.0/24"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-subpanel wide">
+            <div class="feature-subpanel-header security-lockout-header">
+              <span class="feature-subpanel-title">当前锁定状态与一键解锁</span>
+              <div class="security-lockout-actions">
+                <button id="refreshSecurityLockoutsButton" class="admin-button ghost" type="button">刷新锁定列表</button>
+                <button id="unlockAllSecurityLockoutsButton" class="admin-button warning" type="button">全部解锁</button>
+              </div>
+            </div>
+            <div class="security-subpanel-body">
+              <p id="securityLockoutStatus" class="admin-muted" role="status" aria-live="polite">当前无锁定记录</p>
+              <div id="securityLockoutList" class="security-lockout-list"></div>
+            </div>
+          </div>
         </fieldset>
 
         <fieldset class="admin-config-group">
@@ -797,18 +884,8 @@
           <legend>内网插件接口</legend>
           <div class="admin-field"><label for="whitelistListen">白名单监听地址</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
           <div class="admin-field"><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
-          <div class="admin-field wide"><label for="pluginAllowedCIDRs">插件源 IP 白名单（CIDR）</label><input id="pluginAllowedCIDRs" data-key="pluginAllowedCIDRs" type="text" placeholder="留空允许全部私网；多个用逗号分隔，例如 127.0.0.1,10.20.0.0/24"></div>
+          <p class="admin-muted wide" style="margin:0;">插件源 IP 白名单（CIDR）已统一归入上方「安全防护与访问控制」板块。</p>
           <div id="config-plugin-listener-status" class="plugin-listener-status-list wide" aria-live="polite"></div>
-        </fieldset>
-
-        <fieldset class="admin-config-group">
-          <legend>安全策略与网络边界</legend>
-          <div class="admin-field"><label for="allowLegacyGetApi">兼容旧版 GET/PUT/DELETE 接口</label><select id="allowLegacyGetApi" data-key="allowLegacyGetApi"><option value="false">禁止（全面 POST，推荐）</option><option value="true">允许（兼容旧客户端）</option></select></div>
-          <div class="admin-field"><label for="allowLegacyQuerySession">兼容 URL Session 参数</label><select id="allowLegacyQuerySession" data-key="allowLegacyQuerySession"><option value="true">允许（兼容旧客户端）</option><option value="false">禁止（仅请求头，推荐）</option></select></div>
-          <div class="admin-field"><label for="webLoginThrottleEnabled">玩家登录防爆破锁定</label><select id="webLoginThrottleEnabled" data-key="webLoginThrottleEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
-          <div class="admin-field"><label for="hideLoginUserEnumeration">隐藏登录账号枚举提示</label><select id="hideLoginUserEnumeration" data-key="hideLoginUserEnumeration"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
-          <div class="admin-field"><label for="strictLocalAdminSetup">严格本机初始化管理员</label><select id="strictLocalAdminSetup" data-key="strictLocalAdminSetup"><option value="true">开启（拒绝转发头，推荐）</option><option value="false">停用（允许本机反代）</option></select></div>
-          <div class="admin-field wide"><label for="trustedProxies">可信反向代理 IP/CIDR</label><input id="trustedProxies" data-key="trustedProxies" type="text" placeholder="留空不信任代理转发头；多个用逗号分隔，例如 127.0.0.1,10.0.0.0/8"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">
@@ -816,7 +893,7 @@
           <div class="admin-field wide">
             <label>GitHub 新版本检测（仅检测，不自动升级）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.9（尚未检测）</span>
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.1.0（尚未检测）</span>
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
             </div>

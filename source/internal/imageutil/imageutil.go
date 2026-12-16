@@ -55,7 +55,7 @@ func Compress(data []byte, extension string, options Options) ([]byte, bool, err
 				return nil, false, err
 			}
 		case ".png":
-			encoder := png.Encoder{CompressionLevel: png.BestCompression}
+			encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
 			if err := encoder.Encode(&output, resized); err != nil {
 				return nil, false, err
 			}
@@ -96,35 +96,178 @@ func resizeNearest(src image.Image, maxDimension int) image.Image {
 	newWidth := max(1, int(float64(width)*scale+0.5))
 	newHeight := max(1, int(float64(height)*scale+0.5))
 	result := image.NewNRGBA(image.Rect(0, 0, newWidth, newHeight))
+
+	// 预计算 X 轴采样索引与 8-bit 定点权重（0..256），避免内层循环重复浮点运算。
+	xLeft := make([]int, newWidth)
+	xRight := make([]int, newWidth)
+	xWeight := make([]uint32, newWidth)
+	scaleX := float64(width) / float64(newWidth)
+	maxX := float64(width - 1)
+	for x := 0; x < newWidth; x++ {
+		sourceX := clampFloat((float64(x)+0.5)*scaleX-0.5, 0, maxX)
+		left := int(math.Floor(sourceX))
+		right := min(left+1, width-1)
+		xLeft[x] = left
+		xRight[x] = right
+		xWeight[x] = uint32(math.Round((sourceX - float64(left)) * 256))
+	}
+
+	scaleY := float64(height) / float64(newHeight)
+	maxY := float64(height - 1)
+
+	switch img := src.(type) {
+	case *image.NRGBA:
+		resizeNRGBAFast(img, result, bounds, height, newWidth, newHeight, scaleY, maxY, xLeft, xRight, xWeight)
+		return result
+	case *image.RGBA:
+		resizeRGBAFast(img, result, bounds, height, newWidth, newHeight, scaleY, maxY, xLeft, xRight, xWeight)
+		return result
+	case *image.YCbCr:
+		resizeYCbCrFast(img, result, bounds, height, newWidth, newHeight, scaleY, maxY, xLeft, xRight, xWeight)
+		return result
+	}
+
+	// 通用回退路径（调色板/灰度等少见色彩模型）
 	for y := 0; y < newHeight; y++ {
-		sourceY := clampFloat((float64(y)+0.5)*float64(height)/float64(newHeight)-0.5, 0, float64(height-1))
+		sourceY := clampFloat((float64(y)+0.5)*scaleY-0.5, 0, maxY)
 		top := int(math.Floor(sourceY))
 		bottom := min(top+1, height-1)
-		weightY := sourceY - float64(top)
+		wy := uint32(math.Round((sourceY - float64(top)) * 256))
+		invWy := 256 - wy
+		dstRow := y * result.Stride
 		for x := 0; x < newWidth; x++ {
-			sourceX := clampFloat((float64(x)+0.5)*float64(width)/float64(newWidth)-0.5, 0, float64(width-1))
-			left := int(math.Floor(sourceX))
-			right := min(left+1, width-1)
-			weightX := sourceX - float64(left)
+			left, right := xLeft[x], xRight[x]
+			wx := xWeight[x]
+			invWx := 256 - wx
 			c00 := color.NRGBAModel.Convert(src.At(bounds.Min.X+left, bounds.Min.Y+top)).(color.NRGBA)
 			c10 := color.NRGBAModel.Convert(src.At(bounds.Min.X+right, bounds.Min.Y+top)).(color.NRGBA)
 			c01 := color.NRGBAModel.Convert(src.At(bounds.Min.X+left, bounds.Min.Y+bottom)).(color.NRGBA)
 			c11 := color.NRGBAModel.Convert(src.At(bounds.Min.X+right, bounds.Min.Y+bottom)).(color.NRGBA)
-			result.SetNRGBA(x, y, color.NRGBA{
-				R: bilinearChannel(c00.R, c10.R, c01.R, c11.R, weightX, weightY),
-				G: bilinearChannel(c00.G, c10.G, c01.G, c11.G, weightX, weightY),
-				B: bilinearChannel(c00.B, c10.B, c01.B, c11.B, weightX, weightY),
-				A: bilinearChannel(c00.A, c10.A, c01.A, c11.A, weightX, weightY),
-			})
+			off := dstRow + x*4
+			result.Pix[off] = bilinearFixed(c00.R, c10.R, c01.R, c11.R, wx, invWx, wy, invWy)
+			result.Pix[off+1] = bilinearFixed(c00.G, c10.G, c01.G, c11.G, wx, invWx, wy, invWy)
+			result.Pix[off+2] = bilinearFixed(c00.B, c10.B, c01.B, c11.B, wx, invWx, wy, invWy)
+			result.Pix[off+3] = bilinearFixed(c00.A, c10.A, c01.A, c11.A, wx, invWx, wy, invWy)
 		}
 	}
 	return result
 }
 
-func bilinearChannel(topLeft, topRight, bottomLeft, bottomRight uint8, x, y float64) uint8 {
-	top := float64(topLeft)*(1-x) + float64(topRight)*x
-	bottom := float64(bottomLeft)*(1-x) + float64(bottomRight)*x
-	return uint8(math.Round(top*(1-y) + bottom*y))
+func resizeNRGBAFast(src, dst *image.NRGBA, bounds image.Rectangle, height, newWidth, newHeight int, scaleY, maxY float64, xLeft, xRight []int, xWeight []uint32) {
+	pix := src.Pix
+	dstPix := dst.Pix
+	for y := 0; y < newHeight; y++ {
+		sourceY := clampFloat((float64(y)+0.5)*scaleY-0.5, 0, maxY)
+		top := int(math.Floor(sourceY))
+		bottom := min(top+1, height-1)
+		wy := uint32(math.Round((sourceY - float64(top)) * 256))
+		invWy := 256 - wy
+		topRow := src.PixOffset(bounds.Min.X, bounds.Min.Y+top)
+		botRow := src.PixOffset(bounds.Min.X, bounds.Min.Y+bottom)
+		dstRow := y * dst.Stride
+		for x := 0; x < newWidth; x++ {
+			o00 := topRow + xLeft[x]*4
+			o10 := topRow + xRight[x]*4
+			o01 := botRow + xLeft[x]*4
+			o11 := botRow + xRight[x]*4
+			wx := xWeight[x]
+			invWx := 256 - wx
+			off := dstRow + x*4
+			dstPix[off] = bilinearFixed(pix[o00], pix[o10], pix[o01], pix[o11], wx, invWx, wy, invWy)
+			dstPix[off+1] = bilinearFixed(pix[o00+1], pix[o10+1], pix[o01+1], pix[o11+1], wx, invWx, wy, invWy)
+			dstPix[off+2] = bilinearFixed(pix[o00+2], pix[o10+2], pix[o01+2], pix[o11+2], wx, invWx, wy, invWy)
+			dstPix[off+3] = bilinearFixed(pix[o00+3], pix[o10+3], pix[o01+3], pix[o11+3], wx, invWx, wy, invWy)
+		}
+	}
+}
+
+func unpremulRGBA(pix []byte, off int) (r, g, b, a uint8) {
+	a = pix[off+3]
+	if a == 255 {
+		return pix[off], pix[off+1], pix[off+2], 255
+	}
+	if a == 0 {
+		return 0, 0, 0, 0
+	}
+	r = uint8((uint32(pix[off])*255 + uint32(a)/2) / uint32(a))
+	g = uint8((uint32(pix[off+1])*255 + uint32(a)/2) / uint32(a))
+	b = uint8((uint32(pix[off+2])*255 + uint32(a)/2) / uint32(a))
+	return r, g, b, a
+}
+
+func resizeRGBAFast(src *image.RGBA, dst *image.NRGBA, bounds image.Rectangle, height, newWidth, newHeight int, scaleY, maxY float64, xLeft, xRight []int, xWeight []uint32) {
+	pix := src.Pix
+	dstPix := dst.Pix
+	for y := 0; y < newHeight; y++ {
+		sourceY := clampFloat((float64(y)+0.5)*scaleY-0.5, 0, maxY)
+		top := int(math.Floor(sourceY))
+		bottom := min(top+1, height-1)
+		wy := uint32(math.Round((sourceY - float64(top)) * 256))
+		invWy := 256 - wy
+		topRow := src.PixOffset(bounds.Min.X, bounds.Min.Y+top)
+		botRow := src.PixOffset(bounds.Min.X, bounds.Min.Y+bottom)
+		dstRow := y * dst.Stride
+		for x := 0; x < newWidth; x++ {
+			r00, g00, b00, a00 := unpremulRGBA(pix, topRow+xLeft[x]*4)
+			r10, g10, b10, a10 := unpremulRGBA(pix, topRow+xRight[x]*4)
+			r01, g01, b01, a01 := unpremulRGBA(pix, botRow+xLeft[x]*4)
+			r11, g11, b11, a11 := unpremulRGBA(pix, botRow+xRight[x]*4)
+			wx := xWeight[x]
+			invWx := 256 - wx
+			off := dstRow + x*4
+			dstPix[off] = bilinearFixed(r00, r10, r01, r11, wx, invWx, wy, invWy)
+			dstPix[off+1] = bilinearFixed(g00, g10, g01, g11, wx, invWx, wy, invWy)
+			dstPix[off+2] = bilinearFixed(b00, b10, b01, b11, wx, invWx, wy, invWy)
+			dstPix[off+3] = bilinearFixed(a00, a10, a01, a11, wx, invWx, wy, invWy)
+		}
+	}
+}
+
+func resizeYCbCrFast(src *image.YCbCr, dst *image.NRGBA, bounds image.Rectangle, height, newWidth, newHeight int, scaleY, maxY float64, xLeft, xRight []int, xWeight []uint32) {
+	dstPix := dst.Pix
+	for y := 0; y < newHeight; y++ {
+		sourceY := clampFloat((float64(y)+0.5)*scaleY-0.5, 0, maxY)
+		top := int(math.Floor(sourceY))
+		bottom := min(top+1, height-1)
+		wy := uint32(math.Round((sourceY - float64(top)) * 256))
+		invWy := 256 - wy
+		syTop := bounds.Min.Y + top
+		syBot := bounds.Min.Y + bottom
+		dstRow := y * dst.Stride
+		for x := 0; x < newWidth; x++ {
+			sxL := bounds.Min.X + xLeft[x]
+			sxR := bounds.Min.X + xRight[x]
+			yi00 := src.YOffset(sxL, syTop)
+			ci00 := src.COffset(sxL, syTop)
+			r00, g00, b00 := color.YCbCrToRGB(src.Y[yi00], src.Cb[ci00], src.Cr[ci00])
+
+			yi10 := src.YOffset(sxR, syTop)
+			ci10 := src.COffset(sxR, syTop)
+			r10, g10, b10 := color.YCbCrToRGB(src.Y[yi10], src.Cb[ci10], src.Cr[ci10])
+
+			yi01 := src.YOffset(sxL, syBot)
+			ci01 := src.COffset(sxL, syBot)
+			r01, g01, b01 := color.YCbCrToRGB(src.Y[yi01], src.Cb[ci01], src.Cr[ci01])
+
+			yi11 := src.YOffset(sxR, syBot)
+			ci11 := src.COffset(sxR, syBot)
+			r11, g11, b11 := color.YCbCrToRGB(src.Y[yi11], src.Cb[ci11], src.Cr[ci11])
+
+			wx := xWeight[x]
+			invWx := 256 - wx
+			off := dstRow + x*4
+			dstPix[off] = bilinearFixed(r00, r10, r01, r11, wx, invWx, wy, invWy)
+			dstPix[off+1] = bilinearFixed(g00, g10, g01, g11, wx, invWx, wy, invWy)
+			dstPix[off+2] = bilinearFixed(b00, b10, b01, b11, wx, invWx, wy, invWy)
+			dstPix[off+3] = 255
+		}
+	}
+}
+
+func bilinearFixed(c00, c10, c01, c11 uint8, wx, invWx, wy, invWy uint32) uint8 {
+	top := uint32(c00)*invWx + uint32(c10)*wx
+	bottom := uint32(c01)*invWx + uint32(c11)*wx
+	return uint8((top*invWy + bottom*wy + 32768) >> 16)
 }
 
 func clampFloat(value, low, high float64) float64 {

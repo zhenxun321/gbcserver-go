@@ -125,6 +125,9 @@ func TestStatusAlertThresholdRecoveryAndBothChannels(t *testing.T) {
 		writer.WriteHeader(http.StatusNoContent)
 	}))
 	defer webhook.Close()
+	if err := server.configStore.Set(context.Background(), "allowPrivateAlertWebhook", "true"); err != nil {
+		t.Fatal(err)
+	}
 	server.Config.StatusAlertWebhookURL = webhook.URL
 	targets := []statusTarget{{Name: "主线路", Host: "127.0.0.1", Port: 25565}}
 	start := time.Now().Truncate(time.Second)
@@ -200,6 +203,7 @@ func TestCustomAlertWebhookDeliveryAndTestEndpoint(t *testing.T) {
 
 	cfg := store.ConfigStore{DB: db}
 	for k, v := range map[string]string{
+		"allowPrivateAlertWebhook":       "true",
 		"statusAlertWebhookEnabled":      "true",
 		"statusAlertWebhookURL":          target.URL,
 		"statusAlertWebhookMethod":       "PUT",

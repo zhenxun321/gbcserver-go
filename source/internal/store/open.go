@@ -9,16 +9,19 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 const (
-	DefaultBusyTimeoutMS   = 5000
-	defaultWriteCacheKB    = 32000 // 32 MiB
-	defaultReadCacheKB     = 16000 // 16 MiB per read connection
-	defaultMmapSizeBytes64 = 268435456 // 256 MiB on 64-bit
-	is64BitArch            = ^uint(0)>>63 == 1
+	DefaultBusyTimeoutMS       = 5000
+	defaultWriteCacheKB        = 8000            // 8 MiB
+	defaultReadCacheKB         = 2000            // 2 MiB per read connection
+	defaultMmapSizeBytes64     = 64 * 1024 * 1024 // 64 MiB on 64-bit
+	defaultReadMaxIdleConns    = 2
+	defaultReadConnMaxIdleTime = 2 * time.Minute
+	is64BitArch                = ^uint(0)>>63 == 1
 )
 
 // OpenOptions 控制 SQLite 连接级 PRAGMA 与连接池参数。
@@ -29,14 +32,14 @@ type OpenOptions struct {
 	DisableWAL    bool
 }
 
-// DefaultReadMaxOpenConns 返回推荐的只读连接池并发上限（4 ~ 16，按 CPU 核心数自适应）。
+// DefaultReadMaxOpenConns 返回推荐的只读连接池并发上限（4 ~ 8，按 CPU 核心数自适应）。
 func DefaultReadMaxOpenConns() int {
 	n := runtime.NumCPU()
 	if n < 4 {
 		return 4
 	}
-	if n > 16 {
-		return 16
+	if n > 8 {
+		return 8
 	}
 	return n
 }
@@ -117,7 +120,12 @@ func OpenSQLite(path string, opts OpenOptions) (*sql.DB, error) {
 		maxConns = 1
 	}
 	db.SetMaxOpenConns(maxConns)
-	db.SetMaxIdleConns(maxConns)
+	if opts.ReadOnly && maxConns > defaultReadMaxIdleConns {
+		db.SetMaxIdleConns(defaultReadMaxIdleConns)
+		db.SetConnMaxIdleTime(defaultReadConnMaxIdleTime)
+	} else {
+		db.SetMaxIdleConns(maxConns)
+	}
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, err

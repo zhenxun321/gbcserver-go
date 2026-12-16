@@ -21,6 +21,7 @@ var emailPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 var minecraftNamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
 
 func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *http.Request, method string, params map[string]any) {
+	pol := s.securityPolicy(request.Context())
 	switch method {
 	case "regist":
 		name, password, email := paramString(params["name"]), paramString(params["passwd"]), strings.TrimSpace(paramString(params["email"]))
@@ -44,13 +45,26 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "邮箱格式不合法！")
 			return
 		}
+		if len([]byte(password)) < pol.MinPasswordLength || len([]byte(password)) > 72 {
+			writePlain(writer, http.StatusOK, fmt.Sprintf("密码长度必须为 %d-72 字节！", pol.MinPasswordLength))
+			return
+		}
+		if rem := s.mailCooldownRemaining("reg:"+strings.ToLower(email), time.Now()); rem > 0 {
+			writePlain(writer, http.StatusOK, fmt.Sprintf("验证码发送过于频繁，请在 %d 秒后再试。", int(rem.Seconds()+0.999)))
+			return
+		}
 		var count int
 		if err := s.DB.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM users WHERE name_key=? OR email_key=?", strings.ToLower(name), strings.ToLower(email)).Scan(&count); err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
 		if count > 0 {
-			writePlain(writer, http.StatusOK, "请勿重复注册！")
+			if pol.HideVerificationEnumeration {
+				s.recordMailCooldown("reg:"+strings.ToLower(email), time.Now(), pol.MailSendCooldown)
+				writePlain(writer, http.StatusOK, "验证码已发送至您的邮箱，请使用验证码完成注册。")
+			} else {
+				writePlain(writer, http.StatusOK, "请勿重复注册！")
+			}
 			return
 		}
 		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
@@ -75,22 +89,27 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 				return
 			}
 		}
+		ttlMinutes := int((pol.VerifyCodeTTL + time.Minute - 1) / time.Minute)
+		if ttlMinutes < 1 {
+			ttlMinutes = 1
+		}
 		mailMessage := s.renderMailForScene(request.Context(), mailSceneRegister, map[string]string{
 			"username":       name,
 			"email":          email,
 			"code":           code,
-			"expiresMinutes": "5",
+			"expiresMinutes": fmt.Sprintf("%d", ttlMinutes),
 		})
 		mailMessage.To = email
 		if err := s.sendMail(request.Context(), mailMessage); err != nil {
 			writePlain(writer, http.StatusOK, "发送验证邮件失败，请稍后再试。")
 			return
 		}
-		s.storeVerification(email, verificationRecord{Code: code, Name: name, PasswordHash: string(passwordHash), UUID: uuid, ExpiresAt: time.Now().Add(5 * time.Minute), Kind: "register"})
+		s.recordMailCooldown("reg:"+strings.ToLower(email), time.Now(), pol.MailSendCooldown)
+		s.storeVerification(email, verificationRecord{Code: code, Name: name, PasswordHash: string(passwordHash), UUID: uuid, ExpiresAt: time.Now().Add(pol.VerifyCodeTTL), Kind: "register"})
 		writePlain(writer, http.StatusOK, "验证码已发送至您的邮箱，请使用验证码完成注册。")
 	case "verifyRegist":
 		email, code := strings.TrimSpace(paramString(params["email"])), strings.TrimSpace(paramString(params["code"]))
-		record, ok := s.readVerification(email, code, "register")
+		record, ok := s.readVerificationWithLimit(email, code, "register", pol.VerifyMaxFailures)
 		if !ok {
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "验证码无效或已过期"})
 			return
@@ -109,17 +128,39 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 		writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "注册成功！您的账号需要管理员激活后方可使用。"})
 	case "repasswd":
 		name, newPassword := paramString(params["name"]), paramString(params["newpasswd"])
+		if len([]byte(newPassword)) < pol.MinPasswordLength || len([]byte(newPassword)) > 72 {
+			writePlain(writer, http.StatusOK, fmt.Sprintf("新密码长度必须为 %d-72 字节！", pol.MinPasswordLength))
+			return
+		}
+		if rem := s.mailCooldownRemaining("reset-user:"+strings.ToLower(strings.TrimSpace(name)), time.Now()); rem > 0 {
+			writePlain(writer, http.StatusOK, fmt.Sprintf("验证码发送过于频繁，请在 %d 秒后再试。", int(rem.Seconds()+0.999)))
+			return
+		}
 		var userID int64
 		var canonicalName, email string
 		if err := s.DB.QueryRowContext(request.Context(), "SELECT id, name, email FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&userID, &canonicalName, &email); errors.Is(err, sql.ErrNoRows) {
-			writePlain(writer, http.StatusOK, "该用户不存在！")
+			if pol.HideVerificationEnumeration {
+				s.recordMailCooldown("reset-user:"+strings.ToLower(strings.TrimSpace(name)), time.Now(), pol.MailSendCooldown)
+				writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
+			} else {
+				writePlain(writer, http.StatusOK, "该用户不存在！")
+			}
 			return
 		} else if err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
 		if given := strings.TrimSpace(paramString(params["email"])); given != "" && !strings.EqualFold(given, email) {
-			writePlain(writer, http.StatusOK, "邮箱与注册邮箱不匹配")
+			if pol.HideVerificationEnumeration {
+				s.recordMailCooldown("reset-user:"+strings.ToLower(strings.TrimSpace(name)), time.Now(), pol.MailSendCooldown)
+				writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
+			} else {
+				writePlain(writer, http.StatusOK, "邮箱与注册邮箱不匹配")
+			}
+			return
+		}
+		if rem := s.mailCooldownRemaining("reset-email:"+strings.ToLower(email), time.Now()); rem > 0 {
+			writePlain(writer, http.StatusOK, fmt.Sprintf("验证码发送过于频繁，请在 %d 秒后再试。", int(rem.Seconds()+0.999)))
 			return
 		}
 		if _, err := s.resolveLiveMailSender(request.Context()); err != nil {
@@ -136,22 +177,29 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
+		ttlMinutes := int((pol.VerifyCodeTTL + time.Minute - 1) / time.Minute)
+		if ttlMinutes < 1 {
+			ttlMinutes = 1
+		}
 		mailMessage := s.renderMailForScene(request.Context(), mailSceneReset, map[string]string{
 			"username":       canonicalName,
 			"email":          email,
 			"code":           code,
-			"expiresMinutes": "5",
+			"expiresMinutes": fmt.Sprintf("%d", ttlMinutes),
 		})
 		mailMessage.To = email
 		if err := s.sendMail(request.Context(), mailMessage); err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		s.storeVerification(email, verificationRecord{Code: code, Name: canonicalName, UserID: userID, PasswordHash: string(hash), ExpiresAt: time.Now().Add(5 * time.Minute), Kind: "reset"})
+		now := time.Now()
+		s.recordMailCooldown("reset-user:"+strings.ToLower(strings.TrimSpace(name)), now, pol.MailSendCooldown)
+		s.recordMailCooldown("reset-email:"+strings.ToLower(email), now, pol.MailSendCooldown)
+		s.storeVerification(email, verificationRecord{Code: code, Name: canonicalName, UserID: userID, PasswordHash: string(hash), ExpiresAt: now.Add(pol.VerifyCodeTTL), Kind: "reset"})
 		writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
 	case "verifyCode":
 		email, code := strings.TrimSpace(paramString(params["email"])), strings.TrimSpace(paramString(params["code"]))
-		record, ok := s.readVerification(email, code, "reset")
+		record, ok := s.readVerificationWithLimit(email, code, "reset", pol.VerifyMaxFailures)
 		if !ok {
 			writePlain(writer, http.StatusOK, "验证码无效或已过期")
 			return
@@ -185,10 +233,81 @@ func randomCode() (string, error) {
 	}
 	return fmt.Sprintf("%06d", value.Int64()), nil
 }
+func (s *Server) mailCooldownRemaining(key string, now time.Time) time.Duration {
+	if key == "" {
+		return 0
+	}
+	s.mailCooldownMu.Lock()
+	defer s.mailCooldownMu.Unlock()
+	if until, ok := s.mailCooldowns[key]; ok {
+		if until.After(now) {
+			return until.Sub(now)
+		}
+		delete(s.mailCooldowns, key)
+	}
+	return 0
+}
+
+func (s *Server) recordMailCooldown(key string, now time.Time, cooldown time.Duration) {
+	if key == "" || cooldown <= 0 {
+		return
+	}
+	s.mailCooldownMu.Lock()
+	defer s.mailCooldownMu.Unlock()
+	if s.mailCooldowns == nil {
+		s.mailCooldowns = make(map[string]time.Time)
+	}
+	if len(s.mailCooldowns) >= maxVerificationTrackEntries {
+		for k, until := range s.mailCooldowns {
+			if !until.After(now) {
+				delete(s.mailCooldowns, k)
+			}
+		}
+		for len(s.mailCooldowns) >= maxVerificationTrackEntries {
+			var oldestKey string
+			var oldestUntil time.Time
+			for k, until := range s.mailCooldowns {
+				if oldestKey == "" || until.Before(oldestUntil) {
+					oldestKey = k
+					oldestUntil = until
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(s.mailCooldowns, oldestKey)
+		}
+	}
+	s.mailCooldowns[key] = now.Add(cooldown)
+}
+
 func (s *Server) storeVerification(email string, record verificationRecord) {
+	now := time.Now()
 	s.verificationMu.Lock()
 	defer s.verificationMu.Unlock()
-	s.verifications[strings.ToLower(email)] = record
+	key := strings.ToLower(email)
+	if _, exists := s.verifications[key]; !exists && len(s.verifications) >= maxVerificationTrackEntries {
+		for k, v := range s.verifications {
+			if now.After(v.ExpiresAt) {
+				delete(s.verifications, k)
+			}
+		}
+		for len(s.verifications) >= maxVerificationTrackEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range s.verifications {
+				if oldestKey == "" || v.ExpiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.ExpiresAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(s.verifications, oldestKey)
+		}
+	}
+	s.verifications[key] = record
 }
 func (s *Server) takeVerification(email, code, kind string) (verificationRecord, bool) {
 	record, ok := s.readVerification(email, code, kind)
@@ -199,6 +318,13 @@ func (s *Server) takeVerification(email, code, kind string) (verificationRecord,
 }
 
 func (s *Server) readVerification(email, code, kind string) (verificationRecord, bool) {
+	return s.readVerificationWithLimit(email, code, kind, maxVerificationFailures)
+}
+
+func (s *Server) readVerificationWithLimit(email, code, kind string, maxFailures int) (verificationRecord, bool) {
+	if maxFailures <= 0 {
+		maxFailures = maxVerificationFailures
+	}
 	s.verificationMu.Lock()
 	defer s.verificationMu.Unlock()
 	key := strings.ToLower(email)
@@ -212,7 +338,7 @@ func (s *Server) readVerification(email, code, kind string) (verificationRecord,
 	}
 	if subtle.ConstantTimeCompare([]byte(record.Code), []byte(code)) != 1 {
 		record.FailedAttempts++
-		if record.FailedAttempts >= maxVerificationFailures {
+		if record.FailedAttempts >= maxFailures {
 			delete(s.verifications, key)
 		} else {
 			s.verifications[key] = record

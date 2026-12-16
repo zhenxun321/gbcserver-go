@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -207,14 +208,23 @@ type Server struct {
 	trustedProxyVer      uint64
 	trustedProxyInit     bool
 	trustedProxyCache    []netip.Prefix
+	securityPolicyMu     sync.RWMutex
+	securityPolicyVer    uint64
+	securityPolicyInit   bool
+	securityPolicyCache  securityPolicy
+	mailCooldownMu       sync.Mutex
+	mailCooldowns        map[string]time.Time
 	verificationMu       sync.Mutex
 	verifications        map[string]verificationRecord
 	statusHTTPClient     *http.Client
 	statusMu             sync.Mutex
 	statusCache          map[string]statusCacheEntry
-	statusRespMu         sync.RWMutex
-	statusRespJSON       []byte
-	statusRespExpiresAt  time.Time
+	statusRespMu            sync.RWMutex
+	statusRespJSON          []byte
+	statusRespExpiresAt     time.Time
+	minecraftItemsMu        sync.RWMutex
+	minecraftItemsJSON      []byte
+	minecraftItemsExpiresAt time.Time
 	statusMonitorStarted   bool
 	statusMonitorStartedAt int64
 	statusFlightMu       sync.Mutex
@@ -384,6 +394,7 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		adminFailures:        make(map[string]adminFailure),
 		webLoginFailures:     make(map[string]adminFailure),
 		adminTOTPEnrollments: make(map[string]adminTOTPEnrollment),
+		mailCooldowns:        make(map[string]time.Time),
 		verifications:        make(map[string]verificationRecord),
 		statusHTTPClient:     &http.Client{Transport: statusTransport},
 		statusCache:          make(map[string]statusCacheEntry),
@@ -429,6 +440,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/totp/confirm", s.handleAdminTOTPConfirm)
 	s.mux.HandleFunc("/api/admin/totp/disable", s.handleAdminTOTPDisable)
 	s.mux.HandleFunc("/api/admin/config", s.handleAdminConfig)
+	s.mux.HandleFunc("/api/admin/security/lockouts", s.handleAdminSecurityLockouts)
 	s.mux.HandleFunc("/api/admin/mail/preview", s.handleAdminMailPreview)
 	s.mux.HandleFunc("/api/admin/mail/test", s.handleAdminMailTest)
 	s.mux.HandleFunc("/api/admin/alert/webhook/test", s.handleAdminAlertWebhookTest)
@@ -1082,7 +1094,19 @@ func (s *Server) queryLeaderboardPayload(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	players := make([]map[string]any, 0)
+	type leaderboardPlayer struct {
+		Name            string `json:"name"`
+		Avatar          any    `json:"avatar"`
+		OnlineTime      int64  `json:"onlineTime"`
+		LastLogin       any    `json:"lastLogin"`
+		ConsecutiveDays int64  `json:"consecutiveDays"`
+		Points          int64  `json:"points"`
+	}
+	type leaderboardResponse struct {
+		Success bool                `json:"success"`
+		Players []leaderboardPlayer `json:"players"`
+	}
+	players := make([]leaderboardPlayer, 0, 32)
 	for rows.Next() {
 		var name string
 		var avatar, lastLogin sql.NullString
@@ -1094,12 +1118,19 @@ func (s *Server) queryLeaderboardPayload(ctx context.Context) ([]byte, error) {
 		if avatar.Valid {
 			avatarURL = "/avatars/" + filepath.Base(avatar.String)
 		}
-		players = append(players, map[string]any{"name": name, "avatar": avatarURL, "onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "consecutiveDays": consecutiveDays, "points": points})
+		players = append(players, leaderboardPlayer{
+			Name:            name,
+			Avatar:          avatarURL,
+			OnlineTime:      onlineTime,
+			LastLogin:       displayLastLogin(lastLogin, s.Config.SignTimezoneOffset),
+			ConsecutiveDays: consecutiveDays,
+			Points:          points,
+		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"success": true, "players": players})
+	return json.Marshal(leaderboardResponse{Success: true, Players: players})
 }
 
 func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Request) {
@@ -1266,11 +1297,12 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"success": false, "message": "用户名和密码不能为空"})
 		return
 	}
-	throttleEnabled := s.webLoginThrottleEnabled(request.Context())
-	hideEnum := s.hideLoginUserEnumeration(request.Context())
-	throttleKey := s.clientIP(request) + ":" + strings.ToLower(strings.TrimSpace(username))
+	pol := s.securityPolicy(request.Context())
+	throttleEnabled := pol.WebLoginThrottleEnabled
+	hideEnum := pol.HideLoginUserEnumeration
+	clientIP := s.clientIP(request)
 	if throttleEnabled {
-		if retryAfter := s.webLoginRetryAfter(throttleKey, time.Now()); retryAfter > 0 {
+		if retryAfter := s.webLoginRetryAfterForRequest(clientIP, username, time.Now()); retryAfter > 0 {
 			seconds := int(math.Ceil(retryAfter.Seconds()))
 			writer.Header().Set("Retry-After", strconv.Itoa(seconds))
 			writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("登录尝试次数过多，请在 %d 秒后再试", seconds)})
@@ -1279,7 +1311,7 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 	}
 	recordFailure := func(defaultMessage string) {
 		if throttleEnabled {
-			if blocked := s.recordWebLoginFailure(throttleKey, time.Now()); blocked > 0 {
+			if blocked := s.recordWebLoginFailureForRequest(clientIP, username, time.Now(), pol); blocked > 0 {
 				seconds := int(math.Ceil(blocked.Seconds()))
 				writer.Header().Set("Retry-After", strconv.Itoa(seconds))
 				writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("登录尝试次数过多，请在 %d 秒后再试", seconds)})
@@ -1297,6 +1329,8 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		Scan(&userID, &canonicalName, &passwordHash, &status, &email)
 	if errors.Is(err, sql.ErrNoRows) {
 		if hideEnum {
+			// 消除用户不存在时的耗时侧信道差异。
+			dummyBcryptCompare(password)
 			recordFailure("用户名或密码错误")
 		} else {
 			recordFailure("用户不存在")
@@ -1324,7 +1358,7 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	if throttleEnabled {
-		s.clearWebLoginFailures(throttleKey)
+		s.clearWebLoginFailuresForRequest(clientIP, username)
 	}
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -1334,7 +1368,7 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 	sessionID := base64.RawURLEncoding.EncodeToString(random[:])
 	loginAt := time.Now()
 	expireAt := loginAt.Add(s.Config.WebSessionTTL)
-	s.sessions.Put(sessionID, canonicalName, expireAt)
+	s.sessions.PutWithLimit(sessionID, canonicalName, expireAt, pol.MaxSessionsPerUser)
 	if _, err := s.DB.ExecContext(request.Context(),
 		"UPDATE users SET last_login = ?,updated_at = ? WHERE id = ?",
 		localSignTimestamp(loginAt, s.Config.SignTimezoneOffset), loginAt.UnixMilli(), userID); err != nil {
@@ -1384,13 +1418,22 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	}
 	var userID int64
 	var joinDate, userStatus string
-	var onlineTime int64
+	var onlineTime, points int64
 	var lastLogin sql.NullString
 	var avatar sql.NullString
+	var online, authorized int
+	now := time.Now().UnixMilli()
 	err := s.readDB().QueryRowContext(request.Context(), `
-		SELECT id,status,join_date,online_time_ms,last_login,avatar_filename
-		FROM users WHERE name_key = ? LIMIT 1`, strings.ToLower(username)).
-		Scan(&userID, &userStatus, &joinDate, &onlineTime, &lastLogin, &avatar)
+		SELECT u.id, u.status, u.join_date, u.online_time_ms, u.last_login, u.avatar_filename,
+		       COALESCE(sa.points, 0),
+		       COALESCE(CASE WHEN pos.lease_expires_at > ? THEN 1 ELSE 0 END, 0),
+		       COALESCE(CASE WHEN pos.authorized_until > ? AND (pos.lease_expires_at IS NULL OR pos.lease_expires_at <= ?) THEN 1 ELSE 0 END, 0)
+		FROM users u
+		LEFT JOIN sign_accounts sa ON sa.user_id = u.id
+		LEFT JOIN plugin_online_sessions pos ON pos.user_id = u.id AND pos.server_id = ?
+		WHERE u.name_key = ?
+		LIMIT 1`, now, now, now, s.Config.ServerID, strings.ToLower(username)).
+		Scan(&userID, &userStatus, &joinDate, &onlineTime, &lastLogin, &avatar, &points, &online, &authorized)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.sessions.DeleteUser(username)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
@@ -1403,22 +1446,6 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	if userStatus != "active" {
 		s.sessions.DeleteUser(username)
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
-		return
-	}
-	var points int64
-	if err := s.readDB().QueryRowContext(request.Context(), "SELECT points FROM sign_accounts WHERE user_id = ?", userID).Scan(&points); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	var online, authorized int
-	now := time.Now().UnixMilli()
-	if err := s.readDB().QueryRowContext(request.Context(), `
-		SELECT
-			COALESCE(SUM(CASE WHEN lease_expires_at > ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN authorized_until > ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?) THEN 1 ELSE 0 END), 0)
-		FROM plugin_online_sessions
-		WHERE server_id = ? AND user_id = ?`, now, now, now, s.Config.ServerID, userID).Scan(&online, &authorized); err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
 	serverStatus := "offline"
@@ -1558,7 +1585,7 @@ func parseLegacyParams(request *http.Request, bodyLimit int64, allowQuerySession
 	if request.Body != nil {
 		limited := http.MaxBytesReader(nil, request.Body, bodyLimit)
 		body, err := io.ReadAll(limited)
-		request.Body = io.NopCloser(strings.NewReader(string(body)))
+		request.Body = io.NopCloser(bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -1567,7 +1594,7 @@ func parseLegacyParams(request *http.Request, bodyLimit int64, allowQuerySession
 			switch {
 			case contentType == "application/json" || strings.HasSuffix(contentType, "+json"):
 				var bodyParams map[string]any
-				decoder := json.NewDecoder(strings.NewReader(string(body)))
+				decoder := json.NewDecoder(bytes.NewReader(body))
 				decoder.UseNumber()
 				if err := decoder.Decode(&bodyParams); err != nil {
 					return nil, err

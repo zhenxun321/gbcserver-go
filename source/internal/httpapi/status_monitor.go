@@ -177,6 +177,19 @@ func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
 			hostCounts[configured.Host]++
 		}
 	}
+	// 一次性通过只读连接加载全部端口映射，避免每个监控目标在写连接池上循环查询。
+	portMap := make(map[string]int, len(s.Config.StatusServers))
+	if rows, err := s.readDB().QueryContext(ctx, "SELECT key, port FROM ports"); err == nil {
+		for rows.Next() {
+			var k string
+			var p int
+			if scanErr := rows.Scan(&k, &p); scanErr == nil {
+				portMap[k] = p
+			}
+		}
+		rows.Close()
+	}
+
 	targets := make([]statusTarget, 0, len(s.Config.StatusServers))
 	for _, configured := range s.Config.StatusServers {
 		recordType, err := NormalizeStatusRecordType(configured.RecordType)
@@ -199,8 +212,12 @@ func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
 			continue
 		}
 		port := configured.DefaultPort
-		if err := s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Name).Scan(&port); err != nil && hostCounts[configured.Host] == 1 {
-			_ = s.DB.QueryRowContext(ctx, "SELECT port FROM ports WHERE key=?", configured.Host).Scan(&port)
+		if p, ok := portMap[configured.Name]; ok {
+			port = p
+		} else if hostCounts[configured.Host] == 1 {
+			if p, ok := portMap[configured.Host]; ok {
+				port = p
+			}
 		}
 		key := net.JoinHostPort(configured.Host, strconv.Itoa(port))
 		targets = append(targets, statusTarget{
@@ -574,7 +591,8 @@ func (s *Server) dispatchStatusAlert(ctx context.Context, event string, outageSt
 			log.Printf("状态 Webhook 告警编码失败: %v", err)
 			return
 		}
-		statusCode, err := sendStatusAlertWebhook(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType)
+		allowPrivate := s.securityPolicy(ctx).AllowPrivateAlertWebhook
+		statusCode, err := sendStatusAlertWebhookWithPolicy(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType, allowPrivate)
 		if err != nil {
 			log.Printf("状态 Webhook 告警发送失败: %v", err)
 			return
@@ -674,6 +692,10 @@ func buildStatusAlertWebhookPayload(event string, outageStartedAt, now time.Time
 }
 
 func sendStatusAlertWebhook(ctx context.Context, webhookURL, method, headersJSON, body, defaultContentType string) (int, error) {
+	return sendStatusAlertWebhookWithPolicy(ctx, webhookURL, method, headersJSON, body, defaultContentType, false)
+}
+
+func sendStatusAlertWebhookWithPolicy(ctx context.Context, webhookURL, method, headersJSON, body, defaultContentType string, allowPrivate bool) (int, error) {
 	normalizedMethod, err := validateStatusAlertWebhookMethod(method)
 	if err != nil {
 		return 0, err
@@ -698,7 +720,38 @@ func sendStatusAlertWebhook(ctx context.Context, webhookURL, method, headersJSON
 	if !hasContentType && defaultContentType != "" {
 		request.Header.Set("Content-Type", defaultContentType)
 	}
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
+			if allowPrivate {
+				return dialer.DialContext(dialCtx, network, address)
+			}
+			host, port, splitErr := net.SplitHostPort(address)
+			if splitErr != nil {
+				return nil, errors.New("Webhook 目标地址无效")
+			}
+			ips, lookupErr := net.DefaultResolver.LookupNetIP(dialCtx, "ip", host)
+			if lookupErr != nil || len(ips) == 0 {
+				return nil, errors.New("Webhook 目标主机解析失败")
+			}
+			for _, ip := range ips {
+				if isPrivateOrLocalIP(ip) {
+					return nil, errors.New("已拦截私网/本机 Webhook 目标（如需访问内网，请在后台安全防护中开启允许内网告警 Webhook）")
+				}
+			}
+			return dialer.DialContext(dialCtx, network, net.JoinHostPort(ips[0].String(), port))
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return 0, err
 	}
@@ -793,7 +846,8 @@ func (s *Server) handleAdminAlertWebhookTest(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试消息编码失败：" + err.Error()})
 		return
 	}
-	statusCode, err := sendStatusAlertWebhook(r.Context(), targetURL, normalizedMethod, normalizedHeaders, body, defaultContentType)
+	allowPrivate := s.securityPolicy(r.Context()).AllowPrivateAlertWebhook
+	statusCode, err := sendStatusAlertWebhookWithPolicy(r.Context(), targetURL, normalizedMethod, normalizedHeaders, body, defaultContentType, allowPrivate)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试 Webhook 发送失败：" + err.Error()})
 		return

@@ -28,6 +28,13 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
 	"strictLocalAdminSetup": {}, "trustedProxies": {},
+	"webLoginMaxFailures": {}, "webLoginFailureWindowSec": {}, "webLoginLockSec": {}, "webAccountMaxFailures": {},
+	"adminLoginMaxFailures": {}, "adminLoginFailureWindowSec": {}, "adminLoginLockSec": {}, "adminGlobalMaxFailures": {},
+	"verifyMaxFailures": {}, "verifyCodeTTLSec": {}, "mailSendCooldownSec": {},
+	"rateLimitAuthBurst": {}, "rateLimitMailBurst": {}, "rateLimitUploadBurst": {}, "rateLimitWindowSec": {},
+	"minPasswordLength": {}, "maxSessionsPerUser": {},
+	"hideVerificationEnumeration": {}, "allowPrivateAlertWebhook": {},
+	"ipBlacklist": {}, "ipWhitelist": {},
 	"updateCheckEnabled": {}, "updateCheckIntervalHours": {}, "updateCheckAPIBase": {},
 	"dbBackupEnabled": {}, "dbBackupIntervalHours": {}, "dbBackupKeepCount": {}, "dbBackupDir": {},
 	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
@@ -50,11 +57,32 @@ var statusMonitorConfigDefaults = map[string]string{
 	"webhookPath":              "/webhook/update-port",
 	"allowLegacyQuerySession":  "true",
 	"allowLegacyGetApi":        "false",
-	"webLoginThrottleEnabled":  "true",
-	"hideLoginUserEnumeration": "true",
-	"strictLocalAdminSetup":    "true",
-	"trustedProxies":           "",
-	"pluginAllowedCIDRs":       "",
+	"webLoginThrottleEnabled":     "true",
+	"webLoginMaxFailures":         "8",
+	"webLoginFailureWindowSec":    "600",
+	"webLoginLockSec":             "900",
+	"webAccountMaxFailures":       "16",
+	"adminLoginMaxFailures":       "5",
+	"adminLoginFailureWindowSec":  "600",
+	"adminLoginLockSec":           "1800",
+	"adminGlobalMaxFailures":      "20",
+	"verifyMaxFailures":           "5",
+	"verifyCodeTTLSec":            "600",
+	"mailSendCooldownSec":         "60",
+	"rateLimitAuthBurst":          "30",
+	"rateLimitMailBurst":          "10",
+	"rateLimitUploadBurst":        "6",
+	"rateLimitWindowSec":          "60",
+	"minPasswordLength":           "6",
+	"maxSessionsPerUser":          "5",
+	"hideLoginUserEnumeration":    "true",
+	"hideVerificationEnumeration": "true",
+	"allowPrivateAlertWebhook":    "false",
+	"strictLocalAdminSetup":       "true",
+	"trustedProxies":              "",
+	"ipBlacklist":                 "",
+	"ipWhitelist":                 "",
+	"pluginAllowedCIDRs":          "",
 	"updateCheckEnabled":       "true",
 	"updateCheckIntervalHours": "12",
 	"updateCheckAPIBase":       "",
@@ -320,7 +348,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("httpListenHost 必须是有效的 IP 字面值（例如 0.0.0.0 或 127.0.0.1）")
 		}
 		return ip.String(), nil
-	case "trustedProxies", "pluginAllowedCIDRs":
+	case "trustedProxies", "pluginAllowedCIDRs", "ipBlacklist", "ipWhitelist":
 		prefixes, err := ParseCIDRList(trimmed)
 		if err != nil {
 			return "", fmt.Errorf("%s 无效: %w", key, err)
@@ -384,7 +412,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 		}
 		return duration.String(), nil
 	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
-		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "strictLocalAdminSetup",
+		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "hideVerificationEnumeration", "allowPrivateAlertWebhook", "strictLocalAdminSetup",
 		"updateCheckEnabled", "dbBackupEnabled",
 		"statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
@@ -392,6 +420,66 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", fmt.Errorf("%s 必须是 true 或 false", key)
 		}
 		return strconv.FormatBool(parsed), nil
+	case "webLoginMaxFailures", "adminLoginMaxFailures":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 1 || v > 100 {
+			return "", fmt.Errorf("%s 必须是 1-100 之间的整数", key)
+		}
+		return strconv.Itoa(v), nil
+	case "webAccountMaxFailures", "adminGlobalMaxFailures":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 0 || v > 500 {
+			return "", fmt.Errorf("%s 必须是 0-500 之间的整数（0 表示关闭）", key)
+		}
+		return strconv.Itoa(v), nil
+	case "webLoginFailureWindowSec", "webLoginLockSec", "adminLoginFailureWindowSec", "adminLoginLockSec":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 30 || v > 86400 {
+			return "", fmt.Errorf("%s 必须是 30-86400 之间的整数秒", key)
+		}
+		return strconv.Itoa(v), nil
+	case "verifyMaxFailures":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 1 || v > 50 {
+			return "", errors.New("verifyMaxFailures 必须是 1-50 之间的整数")
+		}
+		return strconv.Itoa(v), nil
+	case "verifyCodeTTLSec":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 60 || v > 3600 {
+			return "", errors.New("verifyCodeTTLSec 必须是 60-3600 之间的整数秒")
+		}
+		return strconv.Itoa(v), nil
+	case "mailSendCooldownSec":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 0 || v > 3600 {
+			return "", errors.New("mailSendCooldownSec 必须是 0-3600 之间的整数秒（0 表示不限制）")
+		}
+		return strconv.Itoa(v), nil
+	case "rateLimitAuthBurst", "rateLimitMailBurst", "rateLimitUploadBurst":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 1 || v > 1000 {
+			return "", fmt.Errorf("%s 必须是 1-1000 之间的整数", key)
+		}
+		return strconv.Itoa(v), nil
+	case "rateLimitWindowSec":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 10 || v > 3600 {
+			return "", errors.New("rateLimitWindowSec 必须是 10-3600 之间的整数秒")
+		}
+		return strconv.Itoa(v), nil
+	case "minPasswordLength":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 4 || v > 72 {
+			return "", errors.New("minPasswordLength 必须是 4-72 之间的整数")
+		}
+		return strconv.Itoa(v), nil
+	case "maxSessionsPerUser":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 1 || v > 100 {
+			return "", errors.New("maxSessionsPerUser 必须是 1-100 之间的整数")
+		}
+		return strconv.Itoa(v), nil
 	case "updateCheckIntervalHours":
 		hours, err := strconv.Atoi(trimmed)
 		if err != nil || hours < 1 || hours > 168 {

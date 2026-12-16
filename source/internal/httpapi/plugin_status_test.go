@@ -39,6 +39,9 @@ func TestDispatchPluginAlertSendsEmailAndWebhookAndRespectsRecoveryToggle(t *tes
 		writer.WriteHeader(http.StatusNoContent)
 	}))
 	defer webhook.Close()
+	if err := server.configStore.Set(context.Background(), "allowPrivateAlertWebhook", "true"); err != nil {
+		t.Fatal(err)
+	}
 	server.Config.StatusAlertWebhookURL = webhook.URL
 
 	failedSince := time.Now().Add(-2 * time.Minute).Truncate(time.Second)

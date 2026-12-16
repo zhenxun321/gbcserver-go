@@ -144,6 +144,7 @@ CREATE TABLE status_samples (
 );
 CREATE INDEX idx_status_samples_server_time ON status_samples(server_key, checked_at DESC);
 CREATE INDEX idx_status_samples_checked_at ON status_samples(checked_at);
+CREATE INDEX idx_status_samples_key_checked_online ON status_samples(server_key, checked_at DESC, online);
 CREATE TABLE status_alert_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     outage_started_at INTEGER,
@@ -158,9 +159,9 @@ CREATE INDEX idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_ex
 
 const (
 	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
-	SchemaVersion = "0007_plugin_scope_all"
+	SchemaVersion = "0008_v110_perf_indexes"
 	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
-	SchemaUserVersion = 7
+	SchemaUserVersion = 8
 )
 
 type schemaMigrationStep struct {
@@ -206,6 +207,11 @@ var orderedSchemaMigrations = []schemaMigrationStep{
 		Version:     "0007_plugin_scope_all",
 		UserVersion: 7,
 		Apply:       applyMigration0007,
+	},
+	{
+		Version:     "0008_v110_perf_indexes",
+		UserVersion: 8,
+		Apply:       applyMigration0008,
 	},
 }
 
@@ -619,6 +625,25 @@ func applyMigration0007(ctx context.Context, tx *sql.Tx) error {
 		`CREATE INDEX IF NOT EXISTS idx_plugin_tokens_server_scope ON plugin_tokens(server_id, scope)`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyMigration0008(ctx context.Context, tx *sql.Tx) error {
+	// v1.1.0 性能优化索引：为状态监控 7 天在线率统计增加覆盖索引，为登录尝试定点清理增加联合索引。
+	if ok, err := tableExists(ctx, tx, "status_samples"); err != nil {
+		return err
+	} else if ok {
+		if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_status_samples_key_checked_online ON status_samples(server_key, checked_at DESC, online)"); err != nil {
+			return err
+		}
+	}
+	if ok, err := tableExists(ctx, tx, "plugin_login_attempts"); err != nil {
+		return err
+	} else if ok {
+		if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_plugin_login_attempts_server_user ON plugin_login_attempts(server_id, user_id)"); err != nil {
 			return err
 		}
 	}

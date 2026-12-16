@@ -50,8 +50,9 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"success": false, "message": "参数不完整"})
 		return
 	}
+	pol := s.securityPolicy(request.Context())
 	key := s.clientIP(request)
-	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
+	if retryAfter := s.adminRetryAfterWithPolicy(key, time.Now(), pol); retryAfter > 0 {
 		writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
 		writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", int(math.Ceil(retryAfter.Seconds())))})
 		return
@@ -72,7 +73,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 	validPassword := bcryptCompare(password, adminPasswordHash) == nil
 	validName := subtle.ConstantTimeCompare([]byte(name), []byte(adminUsername)) == 1
 	if !validName || !validPassword {
-		blocked := s.recordAdminFailure(key, time.Now())
+		blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
 		time.Sleep(150 * time.Millisecond)
 		if blocked > 0 {
 			writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(blocked.Seconds()))))
@@ -91,7 +92,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 	}
 	if adminTOTPSecret != "" && !s.consumeTOTPCode(request.Context(), adminTOTPSecret, totp, time.Now()) {
 		s.adminTOTPEnrollMu.Unlock()
-		blocked := s.recordAdminFailure(key, time.Now())
+		blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
 		time.Sleep(150 * time.Millisecond)
 		if blocked > 0 {
 			writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(blocked.Seconds()))))
@@ -101,7 +102,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "TOTP验证码错误"})
 		return
 	}
-	s.clearAdminFailures(key)
+	s.clearAdminFailuresAll(key)
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		s.adminTOTPEnrollMu.Unlock()
@@ -109,7 +110,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	sessionID := base64.RawURLEncoding.EncodeToString(random[:])
-	s.adminSessions.Put(sessionID, adminUsername, time.Now().Add(s.Config.AdminSessionTTL))
+	s.adminSessions.PutWithLimit(sessionID, adminUsername, time.Now().Add(s.Config.AdminSessionTTL), pol.MaxSessionsPerUser)
 	s.adminTOTPEnrollMu.Unlock()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "session": sessionID, "message": "管理员登录成功"})
 }
@@ -356,7 +357,16 @@ func (s *Server) adminGetUsers(writer http.ResponseWriter, ctx context.Context, 
 		return
 	}
 	defer rows.Close()
-	users := make([]map[string]any, 0)
+	type adminUserResp struct {
+		Name       string `json:"name"`
+		Email      string `json:"email"`
+		Status     string `json:"status"`
+		JoinDate   string `json:"joinDate"`
+		OnlineTime int64  `json:"onlineTime"`
+		LastLogin  any    `json:"lastLogin"`
+		AvatarPath any    `json:"avatarPath"`
+	}
+	users := make([]adminUserResp, 0, 32)
 	for rows.Next() {
 		var name, email, status, joinDate string
 		var onlineTime int64
@@ -369,7 +379,15 @@ func (s *Server) adminGetUsers(writer http.ResponseWriter, ctx context.Context, 
 		if avatar.Valid {
 			avatarURL = "/avatars/" + filepath.Base(avatar.String)
 		}
-		users = append(users, map[string]any{"name": name, "email": email, "status": status, "joinDate": joinDate, "onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "avatarPath": avatarURL})
+		users = append(users, adminUserResp{
+			Name:       name,
+			Email:      email,
+			Status:     status,
+			JoinDate:   joinDate,
+			OnlineTime: onlineTime,
+			LastLogin:  displayLastLogin(lastLogin, s.Config.SignTimezoneOffset),
+			AvatarPath: avatarURL,
+		})
 	}
 	resp := map[string]any{"success": true, "users": users}
 	if paginated {
@@ -463,8 +481,9 @@ func (s *Server) changePassword(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	if len(newPassword) < 6 || len(newPassword) > 72 {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "新密码长度必须为 6-72 字节"})
+	pol := s.securityPolicy(request.Context())
+	if len([]byte(newPassword)) < pol.MinPasswordLength || len([]byte(newPassword)) > 72 {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": fmt.Sprintf("新密码长度必须为 %d-72 字节", pol.MinPasswordLength)})
 		return
 	}
 	var userID int64
@@ -887,68 +906,113 @@ func (s *Server) adminGetCoupons(writer http.ResponseWriter, ctx context.Context
 		return
 	}
 
-	itemsByCode := make(map[string][]map[string]any, len(storedCoupons))
+	type couponItemResp struct {
+		ItemID string `json:"itemId"`
+		Amount int64  `json:"amount"`
+	}
+	type couponResp struct {
+		Code             string           `json:"code"`
+		Type             string           `json:"type"`
+		Items            []couponItemResp `json:"items"`
+		DesignatedPlayer any              `json:"designatedPlayer"`
+		ExpiresAt        string           `json:"expiresAt"`
+		OneTimeUse       bool             `json:"oneTimeUse"`
+		CreatedAt        string           `json:"createdAt"`
+		Used             bool             `json:"used"`
+		UsedBy           []string         `json:"usedBy"`
+	}
+
+	itemsByCode := make(map[string][]couponItemResp, len(storedCoupons))
 	usagesByCode := make(map[string][]string, len(storedCoupons))
 	if len(storedCoupons) > 0 {
-		// 批量读取全部关联明细与核销记录，消除 2N+1 查询瓶颈。
-		itemRows, itemErr := s.readDB().QueryContext(ctx, "SELECT coupon_code,item_id,amount FROM coupon_items ORDER BY coupon_code,position")
-		if itemErr != nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-			return
-		}
-		for itemRows.Next() {
-			var couponCode, itemID string
-			var amount int64
-			if scanErr := itemRows.Scan(&couponCode, &itemID, &amount); scanErr != nil {
+		// 按当前结果集分批 IN 查询关联明细与核销记录，避免分页时扫描整张子表。
+		const inBatchSize = 200
+		for start := 0; start < len(storedCoupons); start += inBatchSize {
+			end := start + inBatchSize
+			if end > len(storedCoupons) {
+				end = len(storedCoupons)
+			}
+			chunk := storedCoupons[start:end]
+			placeholders := strings.Repeat("?,", len(chunk))
+			placeholders = placeholders[:len(placeholders)-1]
+			codeArgs := make([]any, len(chunk))
+			for i, c := range chunk {
+				codeArgs[i] = c.code
+			}
+
+			itemRows, itemErr := s.readDB().QueryContext(ctx,
+				"SELECT coupon_code,item_id,amount FROM coupon_items WHERE coupon_code IN ("+placeholders+") ORDER BY coupon_code,position",
+				codeArgs...)
+			if itemErr != nil {
+				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
+				return
+			}
+			for itemRows.Next() {
+				var couponCode, itemID string
+				var amount int64
+				if scanErr := itemRows.Scan(&couponCode, &itemID, &amount); scanErr != nil {
+					itemRows.Close()
+					writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
+					return
+				}
+				key := strings.ToUpper(couponCode)
+				itemsByCode[key] = append(itemsByCode[key], couponItemResp{ItemID: itemID, Amount: amount})
+			}
+			if rowsErr := itemRows.Err(); rowsErr != nil {
 				itemRows.Close()
 				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 				return
 			}
-			key := strings.ToUpper(couponCode)
-			itemsByCode[key] = append(itemsByCode[key], map[string]any{"itemId": itemID, "amount": amount})
-		}
-		if rowsErr := itemRows.Err(); rowsErr != nil {
 			itemRows.Close()
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-			return
-		}
-		itemRows.Close()
 
-		usageRows, usageErr := s.readDB().QueryContext(ctx, "SELECT coupon_code,username FROM coupon_usages ORDER BY coupon_code,used_at")
-		if usageErr != nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-			return
-		}
-		for usageRows.Next() {
-			var couponCode, username string
-			if scanErr := usageRows.Scan(&couponCode, &username); scanErr != nil {
+			usageRows, usageErr := s.readDB().QueryContext(ctx,
+				"SELECT coupon_code,username FROM coupon_usages WHERE coupon_code IN ("+placeholders+") ORDER BY coupon_code,used_at",
+				codeArgs...)
+			if usageErr != nil {
+				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
+				return
+			}
+			for usageRows.Next() {
+				var couponCode, username string
+				if scanErr := usageRows.Scan(&couponCode, &username); scanErr != nil {
+					usageRows.Close()
+					writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
+					return
+				}
+				key := strings.ToUpper(couponCode)
+				usagesByCode[key] = append(usagesByCode[key], username)
+			}
+			if rowsErr := usageRows.Err(); rowsErr != nil {
 				usageRows.Close()
 				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 				return
 			}
-			key := strings.ToUpper(couponCode)
-			usagesByCode[key] = append(usagesByCode[key], username)
-		}
-		if rowsErr := usageRows.Err(); rowsErr != nil {
 			usageRows.Close()
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-			return
 		}
-		usageRows.Close()
 	}
 
-	coupons := make([]map[string]any, 0, len(storedCoupons))
+	coupons := make([]couponResp, 0, len(storedCoupons))
 	for _, coupon := range storedCoupons {
 		key := strings.ToUpper(coupon.code)
 		items := itemsByCode[key]
 		if items == nil {
-			items = make([]map[string]any, 0)
+			items = make([]couponItemResp, 0)
 		}
 		usedBy := usagesByCode[key]
 		if usedBy == nil {
 			usedBy = make([]string, 0)
 		}
-		coupons = append(coupons, map[string]any{"code": coupon.code, "type": coupon.kind, "items": items, "designatedPlayer": nullStringValue(coupon.designated), "expiresAt": coupon.expires, "oneTimeUse": coupon.oneTime == 1, "createdAt": coupon.created, "used": coupon.used == 1, "usedBy": usedBy})
+		coupons = append(coupons, couponResp{
+			Code:             coupon.code,
+			Type:             coupon.kind,
+			Items:            items,
+			DesignatedPlayer: nullStringValue(coupon.designated),
+			ExpiresAt:        coupon.expires,
+			OneTimeUse:       coupon.oneTime == 1,
+			CreatedAt:        coupon.created,
+			Used:             coupon.used == 1,
+			UsedBy:           usedBy,
+		})
 	}
 	writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
 	writer.Header().Set("Pragma", "no-cache")

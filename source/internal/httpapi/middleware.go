@@ -71,12 +71,24 @@ func (l *ipRateLimiter) Allow(category, remoteIP string) (bool, time.Duration) {
 	if l == nil || l.disabled {
 		return true, 0
 	}
-	maxTokens := l.limitForCategory(category)
+	return l.AllowWithLimits(category, remoteIP, l.limitForCategory(category), l.window)
+}
+
+func (l *ipRateLimiter) AllowWithLimits(category, remoteIP string, maxTokens int, window time.Duration) (bool, time.Duration) {
+	if l == nil || l.disabled {
+		return true, 0
+	}
 	if maxTokens <= 0 {
 		return true, 0
 	}
+	if window <= 0 {
+		window = l.window
+		if window <= 0 {
+			window = defaultRateLimitWindow
+		}
+	}
 	now := l.now()
-	refillRate := float64(maxTokens) / l.window.Seconds()
+	refillRate := float64(maxTokens) / window.Seconds()
 	key := category + ":" + remoteIP
 
 	l.mu.Lock()
@@ -85,7 +97,7 @@ func (l *ipRateLimiter) Allow(category, remoteIP string) (bool, time.Duration) {
 	bucket, ok := l.buckets[key]
 	if !ok {
 		if len(l.buckets) >= maxRateLimitBuckets {
-			staleAfter := l.window * 2
+			staleAfter := window * 2
 			if staleAfter < 2*time.Minute {
 				staleAfter = 2 * time.Minute
 			}
@@ -94,13 +106,20 @@ func (l *ipRateLimiter) Allow(category, remoteIP string) (bool, time.Duration) {
 					delete(l.buckets, k)
 				}
 			}
-			if len(l.buckets) >= maxRateLimitBuckets {
-				for k := range l.buckets {
-					delete(l.buckets, k)
-					if len(l.buckets) < maxRateLimitBuckets {
-						break
+			// 仍满时优先驱逐最久未访问（oldest lastSeen）条目，避免泛洪随机“洗白”活跃攻击 IP 的限流桶。
+			for len(l.buckets) >= maxRateLimitBuckets {
+				var oldestKey string
+				var oldestSeen time.Time
+				for k, b := range l.buckets {
+					if oldestKey == "" || b.lastSeen.Before(oldestSeen) {
+						oldestKey = k
+						oldestSeen = b.lastSeen
 					}
 				}
+				if oldestKey == "" {
+					break
+				}
+				delete(l.buckets, oldestKey)
 			}
 		}
 		l.buckets[key] = &rateLimitBucket{
@@ -115,6 +134,8 @@ func (l *ipRateLimiter) Allow(category, remoteIP string) (bool, time.Duration) {
 	if elapsed > 0 {
 		bucket.tokens = math.Min(float64(maxTokens), bucket.tokens+elapsed*refillRate)
 		bucket.lastRefill = now
+	} else if bucket.tokens > float64(maxTokens) {
+		bucket.tokens = float64(maxTokens)
 	}
 	bucket.lastSeen = now
 	if bucket.tokens >= 1 {
@@ -198,6 +219,8 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+const gzipMinLength = 200
+
 var gzipWriterPool = sync.Pool{
 	New: func() any {
 		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
@@ -207,9 +230,13 @@ var gzipWriterPool = sync.Pool{
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gz          *gzip.Writer
-	decided     bool
-	compressing bool
+	gz           *gzip.Writer
+	buf          []byte
+	statusCode   int
+	wroteHeader  bool
+	decided      bool
+	compressing  bool
+	headerBypass bool
 }
 
 func shouldCompressContentType(ct string) bool {
@@ -232,46 +259,110 @@ func shouldCompressContentType(ct string) bool {
 	}
 }
 
-func (g *gzipResponseWriter) decide(statusCode int, sniff []byte) {
-	if g.decided {
-		return
-	}
-	g.decided = true
+func (g *gzipResponseWriter) cannotCompress(statusCode int, sniff []byte) bool {
 	if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified || statusCode == http.StatusPartialContent || (statusCode >= 100 && statusCode < 200) {
-		return
+		return true
 	}
 	headers := g.ResponseWriter.Header()
 	if headers.Get("Content-Encoding") != "" || headers.Get("Content-Range") != "" {
-		return
+		return true
 	}
 	ct := headers.Get("Content-Type")
 	if ct == "" && len(sniff) > 0 {
 		ct = http.DetectContentType(sniff)
 		headers.Set("Content-Type", ct)
 	}
-	if !shouldCompressContentType(ct) {
+	return ct != "" && !shouldCompressContentType(ct)
+}
+
+func (g *gzipResponseWriter) startPlain(code int) {
+	g.decided = true
+	g.compressing = false
+	if code == 0 {
+		code = http.StatusOK
+	}
+	if !g.wroteHeader {
+		g.wroteHeader = true
+		g.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (g *gzipResponseWriter) startGzip(code int, sniff []byte) {
+	if g.decided {
 		return
 	}
+	if code == 0 {
+		code = http.StatusOK
+	}
+	if g.cannotCompress(code, sniff) {
+		g.startPlain(code)
+		return
+	}
+	headers := g.ResponseWriter.Header()
 	headers.Del("Content-Length")
 	headers.Set("Content-Encoding", "gzip")
 	headers.Add("Vary", "Accept-Encoding")
 	gz := gzipWriterPool.Get().(*gzip.Writer)
 	gz.Reset(g.ResponseWriter)
 	g.gz = gz
+	g.decided = true
 	g.compressing = true
+	if !g.wroteHeader {
+		g.wroteHeader = true
+		g.ResponseWriter.WriteHeader(code)
+	}
 }
 
 func (g *gzipResponseWriter) WriteHeader(code int) {
-	if !g.decided {
-		g.decide(code, nil)
+	if g.wroteHeader {
+		return
 	}
-	g.ResponseWriter.WriteHeader(code)
+	g.statusCode = code
+	if g.cannotCompress(code, nil) {
+		g.startPlain(code)
+	}
 }
 
 func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if !g.decided {
-		g.decide(http.StatusOK, p)
-		g.ResponseWriter.WriteHeader(http.StatusOK)
+		code := g.statusCode
+		if code == 0 {
+			code = http.StatusOK
+		}
+		if g.cannotCompress(code, p) {
+			g.startPlain(code)
+			if len(g.buf) > 0 {
+				_, _ = g.ResponseWriter.Write(g.buf)
+				g.buf = nil
+			}
+			return g.ResponseWriter.Write(p)
+		}
+		if len(g.buf) == 0 && len(p) >= gzipMinLength {
+			g.startGzip(code, p)
+		} else {
+			g.buf = append(g.buf, p...)
+			if len(g.buf) >= gzipMinLength {
+				g.startGzip(code, g.buf)
+				if g.compressing && g.gz != nil {
+					_, err := g.gz.Write(g.buf)
+					g.buf = nil
+					if err != nil {
+						return 0, err
+					}
+					return len(p), nil
+				}
+				_, err := g.ResponseWriter.Write(g.buf)
+				g.buf = nil
+				if err != nil {
+					return 0, err
+				}
+				return len(p), nil
+			}
+			return len(p), nil
+		}
 	}
 	if g.compressing && g.gz != nil {
 		return g.gz.Write(p)
@@ -280,6 +371,13 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) {
 }
 
 func (g *gzipResponseWriter) Flush() {
+	if !g.decided {
+		g.startPlain(g.statusCode)
+		if len(g.buf) > 0 {
+			_, _ = g.ResponseWriter.Write(g.buf)
+			g.buf = nil
+		}
+	}
 	if g.compressing && g.gz != nil {
 		_ = g.gz.Flush()
 	}
@@ -289,6 +387,16 @@ func (g *gzipResponseWriter) Flush() {
 }
 
 func (g *gzipResponseWriter) Close() {
+	if !g.decided {
+		if g.statusCode != 0 || len(g.buf) > 0 {
+			g.startPlain(g.statusCode)
+			if len(g.buf) > 0 {
+				_, _ = g.ResponseWriter.Write(g.buf)
+				g.buf = nil
+			}
+		}
+		return
+	}
 	if g.gz != nil {
 		_ = g.gz.Close()
 		g.gz.Reset(io.Discard)
@@ -323,11 +431,30 @@ func (s *Server) gzipMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) buildHandler(base http.Handler) http.Handler {
 	wrapped := s.rateLimitMiddleware(base)
+	wrapped = s.ipAccessControlMiddleware(wrapped)
 	wrapped = s.securityHeadersMiddleware(wrapped)
 	wrapped = s.gzipMiddleware(wrapped)
 	wrapped = s.recoverMiddleware(wrapped)
 	wrapped = s.accessLogMiddleware(wrapped)
 	return wrapped
+}
+
+func (s *Server) ipAccessControlMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		_, blacklisted := s.ipAccessStatus(r.Context(), s.clientIP(r))
+		if blacklisted {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"success": false,
+				"message": "访问被拒绝",
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
@@ -355,6 +482,9 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		headers.Set("X-Frame-Options", "SAMEORIGIN")
 		headers.Set("Referrer-Policy", "same-origin")
 		headers.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if r.TLS != nil {
+			headers.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -364,6 +494,9 @@ func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
 		started := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
+		if s.Config.AccessLogFunc == nil && (r.URL.Path == "/healthz" || isQuietStaticAccessLogPath(r.URL.Path)) && recorder.status < http.StatusBadRequest {
+			return
+		}
 		entry := AccessLogEntry{
 			Method:   r.Method,
 			Path:     r.URL.Path,
@@ -374,9 +507,6 @@ func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
 		}
 		if s.Config.AccessLogFunc != nil {
 			s.Config.AccessLogFunc(entry)
-			return
-		}
-		if (entry.Path == "/healthz" || isQuietStaticAccessLogPath(entry.Path)) && entry.Status < http.StatusBadRequest {
 			return
 		}
 		log.Printf("[HTTP] %s %s status=%d bytes=%d duration=%s remote=%s",
@@ -399,7 +529,7 @@ func isQuietStaticAccessLogPath(path string) bool {
 
 func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if category := rateLimitCategoryForRequest(r); category != "" {
+		if category := s.rateLimitCategoryForRequest(r); category != "" {
 			if !s.allowRateLimit(w, r, category) {
 				return
 			}
@@ -408,9 +538,12 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func rateLimitCategoryForRequest(r *http.Request) string {
+func (s *Server) rateLimitCategoryForRequest(r *http.Request) string {
 	if r.Method != http.MethodPost {
 		return ""
+	}
+	if s.Config.WebhookPath != "" && r.URL.Path == s.Config.WebhookPath {
+		return "auth"
 	}
 	switch r.URL.Path {
 	case "/api/webLogin", "/api/adminLogin", "/api/admin/setup",
@@ -418,6 +551,8 @@ func rateLimitCategoryForRequest(r *http.Request) string {
 		return "auth"
 	case "/api/admin/mail/test", "/api/admin/alert/webhook/test":
 		return "mail"
+	case "/api/uploadAvatar", "/api/uploadItemImage":
+		return "upload"
 	default:
 		return ""
 	}
@@ -427,7 +562,7 @@ func (s *Server) enforceLegacyRateLimit(w http.ResponseWriter, r *http.Request, 
 	switch method {
 	case "regist", "repasswd":
 		return s.allowRateLimit(w, r, "mail")
-	case "verifyRegist", "verifyCode", "login":
+	case "verifyRegist", "verifyCode", "login", "changePassword":
 		return s.allowRateLimit(w, r, "auth")
 	default:
 		return true
@@ -435,7 +570,23 @@ func (s *Server) enforceLegacyRateLimit(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) allowRateLimit(w http.ResponseWriter, r *http.Request, category string) bool {
-	allowed, retryAfter := s.rateLimiter.Allow(category, s.clientIP(r))
+	ip := s.clientIP(r)
+	if whitelisted, _ := s.ipAccessStatus(r.Context(), ip); whitelisted {
+		return true
+	}
+	pol := s.securityPolicy(r.Context())
+	var maxTokens int
+	switch category {
+	case "auth":
+		maxTokens = pol.RateLimitAuthBurst
+	case "mail":
+		maxTokens = pol.RateLimitMailBurst
+	case "upload":
+		maxTokens = pol.RateLimitUploadBurst
+	default:
+		return true
+	}
+	allowed, retryAfter := s.rateLimiter.AllowWithLimits(category, ip, maxTokens, pol.RateLimitWindow)
 	if allowed {
 		return true
 	}

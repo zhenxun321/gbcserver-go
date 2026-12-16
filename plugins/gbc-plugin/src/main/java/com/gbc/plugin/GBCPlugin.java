@@ -71,6 +71,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     private static final int MAX_COUPON_RESPONSE_BYTES = 64 * 1024;
     private static final int MAX_COUPON_AUTOMATIC_RETRIES = 3;
     private static final long UPGRADE_WARNING_COOLDOWN_MS = 30L * 60L * 1000L;
+    private static final long PENDING_PRUNE_INTERVAL_MS = 30L * 1000L;
 
     private URI apiBase;
     private String pluginToken;
@@ -87,6 +88,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     private final Set<UUID> deliveringPlayers = ConcurrentHashMap.newKeySet();
     private final Object stateLock = new Object();
     private final AtomicLong lastUpgradeWarningAt = new AtomicLong(0L);
+    private final AtomicLong lastPendingPruneAt = new AtomicLong(0L);
     private File deliveryLedgerFile;
     private FileConfiguration deliveryLedger;
 
@@ -198,10 +200,14 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
         try {
             final long now = System.currentTimeMillis();
-            Iterator<Map.Entry<UUID, PendingLogin>> iterator = pendingLoginAttempts.entrySet().iterator();
-            while (iterator.hasNext()) {
-                if (iterator.next().getValue().expiresAt <= now) {
-                    iterator.remove();
+            final long prevPrune = lastPendingPruneAt.get();
+            if ((pendingLoginAttempts.size() > 64 || now - prevPrune >= PENDING_PRUNE_INTERVAL_MS)
+                    && lastPendingPruneAt.compareAndSet(prevPrune, now)) {
+                Iterator<Map.Entry<UUID, PendingLogin>> iterator = pendingLoginAttempts.entrySet().iterator();
+                while (iterator.hasNext()) {
+                    if (iterator.next().getValue().expiresAt <= now) {
+                        iterator.remove();
+                    }
                 }
             }
             String encodedName = URLEncoder.encode(event.getName(), "UTF-8").replace("+", "%20");
@@ -960,12 +966,19 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             InputStream stream = statusCode >= 200 && statusCode < 300
                     ? connection.getInputStream()
                     : connection.getErrorStream();
-            String body = stream == null ? "" : readBody(stream, maxBytes);
+            String body = "";
+            if (stream != null) {
+                try (InputStream in = stream) {
+                    body = readBody(in, maxBytes);
+                }
+            }
             return new HttpResult(statusCode, body);
-        } finally {
+        } catch (IOException ex) {
+            // 仅在发生 I/O 异常时主动断开连接；正常响应读尽并关闭流即可交由 JVM KeepAliveCache 复用长连接。
             if (connection != null) {
                 connection.disconnect();
             }
+            throw ex;
         }
     }
 

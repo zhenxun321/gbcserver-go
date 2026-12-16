@@ -87,7 +87,8 @@ func (s *Server) DispatchPluginAlert(ctx context.Context, event plugin.AlertEven
 			log.Printf("插件监听 Webhook 告警编码失败: %v", err)
 			return
 		}
-		statusCode, err := sendStatusAlertWebhook(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType)
+		allowPrivate := s.securityPolicy(ctx).AllowPrivateAlertWebhook
+		statusCode, err := sendStatusAlertWebhookWithPolicy(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType, allowPrivate)
 		if err != nil {
 			log.Printf("插件监听 Webhook 告警发送失败: %v", err)
 			return

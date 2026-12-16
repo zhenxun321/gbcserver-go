@@ -102,23 +102,16 @@ func (s *SQLiteService) Check(ctx context.Context, serverID, username string) (C
 	}
 	nowTime := s.now()
 	now := nowTime.UnixMilli()
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return CheckResult{}, err
-	}
-	defer tx.Rollback()
+	// 先通过只读连接校验授权，未授权或禁用账号直接返回，避免无谓抢占写锁。
 	var userID int64
 	var status string
-	err = tx.QueryRowContext(ctx, `
+	err := s.readDB().QueryRowContext(ctx, `
 		SELECT u.id, u.status
 		FROM users u
 		JOIN plugin_online_sessions s ON s.user_id = u.id
 		WHERE u.name_key = ? AND s.server_id = ? AND s.authorized_until > ?
 		LIMIT 1`, strings.ToLower(username), serverID, now).Scan(&userID, &status)
 	if errors.Is(err, sql.ErrNoRows) {
-		if err := tx.Commit(); err != nil {
-			return CheckResult{}, err
-		}
 		return CheckResult{Allowed: false, Reason: "not_authorized"}, nil
 	}
 	if err != nil {
@@ -127,17 +120,25 @@ func (s *SQLiteService) Check(ctx context.Context, serverID, username string) (C
 	if status != "active" {
 		return CheckResult{Allowed: false, Reason: accountReason(status)}, nil
 	}
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM plugin_login_attempts WHERE expires_at <= ? OR (server_id = ? AND user_id = ? AND confirmed_at IS NULL)",
-		now, serverID, userID); err != nil {
-		return CheckResult{}, err
-	}
+
 	secret := make([]byte, 18)
 	if _, err := rand.Read(secret); err != nil {
 		return CheckResult{}, err
 	}
 	attemptID := base64.RawURLEncoding.EncodeToString(secret)
 	expiresAt := nowTime.Add(LoginAttemptTTL)
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	defer tx.Rollback()
+	// 全局过期清理由后台 ExpireSessionLeases 统一执行，登录热路径仅定向清理当前玩家未确认的旧尝试。
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM plugin_login_attempts WHERE server_id = ? AND user_id = ? AND confirmed_at IS NULL",
+		serverID, userID); err != nil {
+		return CheckResult{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO plugin_login_attempts(attempt_id,server_id,user_id,expires_at,confirmed_at,created_at)
 		VALUES(?,?,?,?,NULL,?)`, attemptID, serverID, userID, expiresAt.UnixMilli(), now); err != nil {
@@ -172,14 +173,15 @@ func (s *SQLiteService) Join(ctx context.Context, serverID, username, attemptID 
 	var expiresAt int64
 	var confirmedAt sql.NullInt64
 	var authorizedUntil int64
+	var previousLoginAt, previousLeaseExpiry sql.NullInt64
 	err = tx.QueryRowContext(ctx, `
-		SELECT a.user_id,u.status,a.expires_at,a.confirmed_at,s.authorized_until
+		SELECT a.user_id,u.status,a.expires_at,a.confirmed_at,s.authorized_until,s.login_at,s.lease_expires_at
 		FROM plugin_login_attempts a
 		JOIN users u ON u.id = a.user_id
 		JOIN plugin_online_sessions s ON s.user_id = u.id AND s.server_id = a.server_id
 		WHERE a.attempt_id = ? AND a.server_id = ? AND u.name_key = ?
 		LIMIT 1`, attemptID, serverID, strings.ToLower(username)).
-		Scan(&userID, &status, &expiresAt, &confirmedAt, &authorizedUntil)
+		Scan(&userID, &status, &expiresAt, &confirmedAt, &authorizedUntil, &previousLoginAt, &previousLeaseExpiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return JoinResult{Confirmed: false, Reason: "login_attempt_invalid"}, nil
 	}
@@ -193,31 +195,13 @@ func (s *SQLiteService) Join(ctx context.Context, serverID, username, attemptID 
 		return JoinResult{Confirmed: false, Reason: "login_attempt_invalid"}, nil
 	}
 	if confirmedAt.Valid {
-		var loginAt, leaseExpiresAt sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			"SELECT login_at,lease_expires_at FROM plugin_online_sessions WHERE server_id = ? AND user_id = ?",
-			serverID, userID).Scan(&loginAt, &leaseExpiresAt)
-		if err == nil {
-			if !loginAt.Valid || (leaseExpiresAt.Valid && leaseExpiresAt.Int64 <= now) {
-				return JoinResult{Confirmed: false, Reason: "login_attempt_invalid"}, nil
-			}
-			if err := tx.Commit(); err != nil {
-				return JoinResult{}, err
-			}
-			return JoinResult{Confirmed: true, AlreadyOpen: true, Reason: "already_open"}, nil
+		if !previousLoginAt.Valid || (previousLeaseExpiry.Valid && previousLeaseExpiry.Int64 <= now) {
+			return JoinResult{Confirmed: false, Reason: "login_attempt_invalid"}, nil
 		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := tx.Commit(); err != nil {
 			return JoinResult{}, err
 		}
-		return JoinResult{Confirmed: false, Reason: "login_attempt_invalid"}, nil
-	}
-	var previousLoginAt, previousLeaseExpiry sql.NullInt64
-	err = tx.QueryRowContext(ctx, `
-		SELECT login_at,lease_expires_at FROM plugin_online_sessions
-		WHERE server_id = ? AND user_id = ?`, serverID, userID).
-		Scan(&previousLoginAt, &previousLeaseExpiry)
-	if err != nil {
-		return JoinResult{}, err
+		return JoinResult{Confirmed: true, AlreadyOpen: true, Reason: "already_open"}, nil
 	}
 	if previousLoginAt.Valid {
 		endAt := now

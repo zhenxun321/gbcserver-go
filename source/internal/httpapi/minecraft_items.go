@@ -100,6 +100,35 @@ func (s *Server) loadBuiltinMinecraftItems() []string {
 	return normalizeMinecraftItemList(items)
 }
 
+func (s *Server) invalidateMinecraftItemsCache() {
+	s.minecraftItemsMu.Lock()
+	s.minecraftItemsJSON = nil
+	s.minecraftItemsExpiresAt = time.Time{}
+	s.minecraftItemsMu.Unlock()
+}
+
+func (s *Server) cachedMinecraftItemsJSON(ctx context.Context) ([]byte, error) {
+	now := time.Now()
+	s.minecraftItemsMu.RLock()
+	if len(s.minecraftItemsJSON) > 0 && now.Before(s.minecraftItemsExpiresAt) {
+		cached := s.minecraftItemsJSON
+		s.minecraftItemsMu.RUnlock()
+		return cached, nil
+	}
+	s.minecraftItemsMu.RUnlock()
+
+	payload := s.buildMinecraftItemsPayload(ctx)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	s.minecraftItemsMu.Lock()
+	s.minecraftItemsJSON = encoded
+	s.minecraftItemsExpiresAt = time.Now().Add(15 * time.Second)
+	s.minecraftItemsMu.Unlock()
+	return encoded, nil
+}
+
 func (s *Server) loadStoredMinecraftCatalog(ctx context.Context) (storedMinecraftItemCatalog, bool) {
 	raw, exists, err := s.configStore.Get(ctx, configKeyMinecraftItemsCatalog)
 	if err != nil || !exists || strings.TrimSpace(raw) == "" {
@@ -107,10 +136,6 @@ func (s *Server) loadStoredMinecraftCatalog(ctx context.Context) (storedMinecraf
 	}
 	var catalog storedMinecraftItemCatalog
 	if err := json.Unmarshal([]byte(raw), &catalog); err != nil || len(catalog.Items) == 0 {
-		return storedMinecraftItemCatalog{}, false
-	}
-	catalog.Items = normalizeMinecraftItemList(catalog.Items)
-	if len(catalog.Items) == 0 {
 		return storedMinecraftItemCatalog{}, false
 	}
 	return catalog, true
@@ -151,8 +176,7 @@ func (s *Server) buildMinecraftItemsPayload(ctx context.Context) map[string]any 
 
 	seen := make(map[string]struct{}, len(baseItems)+len(customItems)+32)
 	merged := make([]string, 0, len(baseItems)+len(customItems)+32)
-	addItem := func(raw string) {
-		id := normalizeMinecraftItemID(raw)
+	addNormalized := func(id string) {
 		if id == "" {
 			return
 		}
@@ -162,11 +186,20 @@ func (s *Server) buildMinecraftItemsPayload(ctx context.Context) map[string]any 
 		seen[id] = struct{}{}
 		merged = append(merged, id)
 	}
-	for _, id := range baseItems {
-		addItem(id)
+	addItem := func(raw string) {
+		addNormalized(normalizeMinecraftItemID(raw))
+	}
+	if hasSynced {
+		for _, raw := range baseItems {
+			addItem(raw)
+		}
+	} else {
+		for _, id := range baseItems {
+			addNormalized(id)
+		}
 	}
 	for _, id := range customItems {
-		addItem(id)
+		addNormalized(id)
 	}
 
 	// 聚合商城与兑换码中已使用的物品 ID，并带回商城中文名作为搜索提示。
@@ -231,7 +264,14 @@ func (s *Server) handleAdminMinecraftItems(w http.ResponseWriter, r *http.Reques
 	if !s.requireAdminAuth(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.buildMinecraftItemsPayload(r.Context()))
+	payload, err := s.cachedMinecraftItemsJSON(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "生成物品库失败"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
 }
 
 func (s *Server) handleAdminMinecraftItemsSync(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +344,7 @@ func (s *Server) handleAdminMinecraftItemsSync(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存物品库失败"})
 		return
 	}
+	s.invalidateMinecraftItemsCache()
 	payload := s.buildMinecraftItemsPayload(r.Context())
 	payload["message"] = fmt.Sprintf("物品库已同步，共 %d 项", len(catalog.Items))
 	writeJSON(w, http.StatusOK, payload)
@@ -364,6 +405,7 @@ func (s *Server) handleAdminMinecraftItemsCustom(w http.ResponseWriter, r *http.
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存自定义物品失败"})
 		return
 	}
+	s.invalidateMinecraftItemsCache()
 	payload := s.buildMinecraftItemsPayload(r.Context())
 	payload["itemId"] = itemID
 	writeJSON(w, http.StatusOK, payload)
