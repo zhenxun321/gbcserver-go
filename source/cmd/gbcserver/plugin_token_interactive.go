@@ -70,23 +70,9 @@ func runInteractivePluginToken(args []string) int {
 }
 
 func issueInteractivePluginToken(reader *bufio.Reader, ctx context.Context, tokens *plugin.TokenStore, serverID, whitelistListen, couponListen string) error {
-	cliPrintln("\n1. 统一插件 (GBCPlugin，推荐)\n2. 白名单插件（旧插件兼容）\n3. 兑换插件（旧插件兼容）")
-	choice, err := readInteractiveLine(reader, "选择插件：")
-	if err != nil {
-		return err
-	}
-	var scope plugin.Scope
+	cliPrintln("\n当前仅支持统一插件 GBCPlugin（scope=all，自 v1.0.9 起不再提供旧双插件）。")
+	scope := plugin.ScopeAll
 	listen := whitelistListen
-	if choice == "1" {
-		scope = plugin.ScopeAll
-	} else if choice == "2" {
-		scope = plugin.ScopeWhitelist
-	} else if choice == "3" {
-		scope = plugin.ScopeCouponRedeem
-		listen = couponListen
-	} else {
-		return fmt.Errorf("未签发令牌：插件选项无效")
-	}
 	defaultHost, err := interactivePluginHost(listen)
 	if err != nil {
 		return err

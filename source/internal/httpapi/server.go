@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gbcserver/source/internal/plugin"
@@ -194,6 +195,7 @@ type Server struct {
 	adminSessions        *sessionStore
 	plugins              *plugin.SQLiteService
 	adminSetupMu         sync.Mutex
+	adminConfigMu        sync.RWMutex
 	failureMu            sync.Mutex
 	adminFailures        map[string]adminFailure
 	webFailureMu         sync.Mutex
@@ -218,11 +220,14 @@ type Server struct {
 	statusFlightMu       sync.Mutex
 	statusFlights        map[string]*statusFlightCall
 	leaderboardMu        sync.Mutex
+	leaderboardGen       uint64
 	leaderboardCache     map[string]leaderboardCacheEntry
 	leaderboardFlights   map[string]*leaderboardFlightCall
 	shopCacheMu          sync.RWMutex
+	shopCacheGen         uint64
 	shopCacheItemsJSON   []byte
 	shopCacheExpiresAt   time.Time
+	shopItemSeq          atomic.Int64
 	cleanupMu            sync.Mutex
 	cleanupStarted       bool
 	updateMu             sync.Mutex
@@ -231,9 +236,10 @@ type Server struct {
 	backupMu             sync.Mutex
 	backupOpMu           sync.Mutex
 	backupStarted        bool
-	backupLastRunAt      int64
-	backupLastFile       string
-	backupLastError      string
+	backupLastRunAt       int64
+	backupLastFile        string
+	backupLastError       string
+	minecraftItemsBaseURL string
 }
 
 type leaderboardCacheEntry struct {
@@ -434,6 +440,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/backups/create", s.handleAdminBackupsCreate)
 	s.mux.HandleFunc("/api/admin/backups/download", s.handleAdminBackupsDownload)
 	s.mux.HandleFunc("/api/admin/backups/delete", s.handleAdminBackupsDelete)
+	s.mux.HandleFunc("/api/admin/minecraft-items", s.handleAdminMinecraftItems)
+	s.mux.HandleFunc("/api/admin/minecraft-items/sync", s.handleAdminMinecraftItemsSync)
+	s.mux.HandleFunc("/api/admin/minecraft-items/custom", s.handleAdminMinecraftItemsCustom)
 	s.mux.HandleFunc("/api/userInfo", s.handleUserInfo)
 	s.mux.HandleFunc("/api/sign", s.handleSign)
 	s.mux.HandleFunc("/api/signHistory", s.handleSignHistory)
@@ -1001,6 +1010,7 @@ const leaderboardCacheTTL = 20 * time.Second
 
 func (s *Server) invalidateLeaderboardCache() {
 	s.leaderboardMu.Lock()
+	s.leaderboardGen++
 	if s.leaderboardCache != nil {
 		clear(s.leaderboardCache)
 	}
@@ -1026,6 +1036,7 @@ func (s *Server) cachedLeaderboardPayload(ctx context.Context) ([]byte, error) {
 			return nil, ctx.Err()
 		}
 	}
+	gen := s.leaderboardGen
 	flight := &leaderboardFlightCall{done: make(chan struct{})}
 	if s.leaderboardFlights == nil {
 		s.leaderboardFlights = make(map[string]*leaderboardFlightCall)
@@ -1033,12 +1044,14 @@ func (s *Server) cachedLeaderboardPayload(ctx context.Context) ([]byte, error) {
 	s.leaderboardFlights[cacheKey] = flight
 	s.leaderboardMu.Unlock()
 
-	payload, err := s.queryLeaderboardPayload(ctx)
+	queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	payload, err := s.queryLeaderboardPayload(queryCtx)
 	flight.payload = payload
 	flight.err = err
 
 	s.leaderboardMu.Lock()
-	if err == nil {
+	if err == nil && s.leaderboardGen == gen {
 		if s.leaderboardCache == nil {
 			s.leaderboardCache = make(map[string]leaderboardCacheEntry)
 		}
@@ -1051,6 +1064,9 @@ func (s *Server) cachedLeaderboardPayload(ctx context.Context) ([]byte, error) {
 	close(flight.done)
 	s.leaderboardMu.Unlock()
 
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return payload, err
 }
 
@@ -1291,20 +1307,20 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
-	if status == "banned" {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "账号已被封禁"})
-		return
-	}
-	if status == "inactive" {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "账号未激活"})
-		return
-	}
 	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
 		if hideEnum {
 			recordFailure("用户名或密码错误")
 		} else {
 			recordFailure("密码错误")
 		}
+		return
+	}
+	if status == "banned" {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "账号已被封禁"})
+		return
+	}
+	if status == "inactive" {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "账号未激活"})
 		return
 	}
 	if throttleEnabled {
@@ -1429,6 +1445,7 @@ func (s *Server) invalidateShopItemsCache() {
 		return
 	}
 	s.shopCacheMu.Lock()
+	s.shopCacheGen++
 	s.shopCacheItemsJSON = nil
 	s.shopCacheExpiresAt = time.Time{}
 	s.shopCacheMu.Unlock()
@@ -1442,6 +1459,7 @@ func (s *Server) getShopItemsJSON(ctx context.Context) (json.RawMessage, error) 
 		s.shopCacheMu.RUnlock()
 		return json.RawMessage(cached), nil
 	}
+	gen := s.shopCacheGen
 	s.shopCacheMu.RUnlock()
 
 	rows, err := s.readDB().QueryContext(ctx, `
@@ -1478,8 +1496,10 @@ func (s *Server) getShopItemsJSON(ctx context.Context) (json.RawMessage, error) 
 		return nil, err
 	}
 	s.shopCacheMu.Lock()
-	s.shopCacheItemsJSON = encoded
-	s.shopCacheExpiresAt = time.Now().Add(shopItemsCacheTTL)
+	if s.shopCacheGen == gen {
+		s.shopCacheItemsJSON = encoded
+		s.shopCacheExpiresAt = time.Now().Add(shopItemsCacheTTL)
+	}
 	s.shopCacheMu.Unlock()
 	return json.RawMessage(encoded), nil
 }

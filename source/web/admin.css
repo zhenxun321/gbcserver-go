@@ -1244,3 +1244,166 @@ body.admin-page {
     word-break: break-word;
 }
 
+/* 统一 Minecraft 物品库状态栏与联想选择器 */
+.mc-catalog-bar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line, rgba(148, 163, 184, 0.28));
+    background: var(--surface-soft, rgba(148, 163, 184, 0.08));
+    font-size: 12.5px;
+    color: var(--muted, #64748b);
+}
+
+.mc-catalog-status {
+    min-width: 0;
+    line-height: 1.45;
+}
+
+.mc-catalog-sync-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.4));
+    background: var(--surface, #ffffff);
+    color: var(--ink-strong, #0f172a);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    white-space: nowrap;
+}
+
+.mc-catalog-sync-btn:hover:not(:disabled) {
+    border-color: var(--accent, #2563eb);
+    color: var(--accent, #2563eb);
+}
+
+.mc-catalog-sync-btn:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+
+.mc-catalog-sync-btn.is-syncing i {
+    animation: mc-spin 0.9s linear infinite;
+}
+
+@keyframes mc-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.mc-item-picker-popover {
+    position: fixed;
+    z-index: 2500;
+    display: none;
+    flex-direction: column;
+    max-height: 290px;
+    border-radius: 12px;
+    border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.35));
+    background: var(--surface, #ffffff);
+    color: var(--ink-strong, #0f172a);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+    overflow: hidden;
+}
+
+.mc-item-picker-popover.is-open {
+    display: flex;
+}
+
+.mc-picker-list {
+    overflow-y: auto;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.mc-picker-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1.35;
+}
+
+.mc-picker-item:hover,
+.mc-picker-item.is-active {
+    background: rgba(37, 99, 235, 0.12);
+}
+
+.mc-picker-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.mc-picker-id {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 12.5px;
+    font-weight: 600;
+    word-break: break-all;
+}
+
+.mc-picker-sub {
+    font-size: 11.5px;
+    color: var(--muted, #64748b);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mc-picker-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.mc-picker-badge {
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    background: rgba(37, 99, 235, 0.14);
+    color: var(--accent, #2563eb);
+}
+
+.mc-picker-badge.is-custom {
+    background: rgba(16, 185, 129, 0.16);
+    color: #059669;
+}
+
+.mc-picker-add-custom {
+    border-top: 1px solid var(--line, rgba(148, 163, 184, 0.25));
+    margin-top: 2px;
+    padding-top: 8px;
+    color: var(--accent, #2563eb);
+    font-weight: 600;
+}
+
+.mc-picker-empty {
+    padding: 12px 10px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--muted, #64748b);
+}
+

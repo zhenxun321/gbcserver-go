@@ -152,7 +152,7 @@ func (s *Server) handleAdminTOTPBegin(w http.ResponseWriter, r *http.Request) {
 
 	username, _, _ := s.configStore.Get(r.Context(), "adminUsername")
 	if strings.TrimSpace(username) == "" {
-		username = s.Config.AdminUsername
+		_, username, _, _ = s.fallbackAdminConfig()
 	}
 	label := url.PathEscape("Gbcserver-Go:" + username)
 	query := url.Values{
@@ -234,7 +234,9 @@ func (s *Server) handleAdminTOTPConfirm(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存双重验证设置失败"})
 		return
 	}
-	s.Config.AdminTOTPSecret = enrollment.Secret
+	s.updateFallbackAdminConfig(func(cfg *Config) {
+		cfg.AdminTOTPSecret = enrollment.Secret
+	})
 	delete(s.adminTOTPEnrollments, sessionID)
 	clear(s.adminTOTPEnrollments)
 	s.adminSessions.DeleteExcept(sessionID)
@@ -263,8 +265,6 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
 		return
 	}
-	s.adminTOTPEnrollMu.Lock()
-	defer s.adminTOTPEnrollMu.Unlock()
 	secret, err := s.adminTOTPSecret(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取双重验证状态失败"})
@@ -280,28 +280,46 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if strings.TrimSpace(passwordHash) == "" {
-		passwordHash = s.Config.AdminPasswordHash
+		_, _, passwordHash, _ = s.fallbackAdminConfig()
 	}
 	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(input.Password)) != nil || !verifyTOTP(input.Code, secret, time.Now()) {
 		s.rejectAdminTOTPCode(w, r, key, "管理员密码或当前验证码错误")
 		return
 	}
+	s.adminTOTPEnrollMu.Lock()
+	currentSecret, err := s.adminTOTPSecret(r.Context())
+	if err != nil {
+		s.adminTOTPEnrollMu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取双重验证状态失败"})
+		return
+	}
+	if currentSecret == "" {
+		s.adminTOTPEnrollMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"success": false, "message": "双重验证尚未启用"})
+		return
+	}
 	if _, ok := s.adminSessions.Get(sessionID); !ok {
+		s.adminTOTPEnrollMu.Unlock()
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效或已过期"})
 		return
 	}
-	if !s.consumeTOTPCode(r.Context(), secret, input.Code, time.Now()) {
+	if !s.consumeTOTPCode(r.Context(), currentSecret, input.Code, time.Now()) {
+		s.adminTOTPEnrollMu.Unlock()
 		s.rejectAdminTOTPCode(w, r, key, "管理员密码或当前验证码错误")
 		return
 	}
 	if err := s.configStore.Set(r.Context(), "adminTOTPSecret", ""); err != nil {
+		s.adminTOTPEnrollMu.Unlock()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存双重验证设置失败"})
 		return
 	}
-	s.Config.AdminTOTPSecret = ""
+	s.updateFallbackAdminConfig(func(cfg *Config) {
+		cfg.AdminTOTPSecret = ""
+	})
 	delete(s.adminTOTPEnrollments, sessionID)
 	clear(s.adminTOTPEnrollments)
 	s.adminSessions.DeleteExcept(sessionID)
+	s.adminTOTPEnrollMu.Unlock()
 	s.clearAdminFailures(key)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "enabled": false, "message": "双重验证已关闭"})
 }

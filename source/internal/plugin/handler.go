@@ -29,6 +29,11 @@ type CouponService interface {
 	UseCoupon(ctx context.Context, serverID, username, code, requestID string) (CouponResult, error)
 }
 
+// ItemCatalogService 接收 Minecraft 插件上报的服务端实时物品列表。
+type ItemCatalogService interface {
+	SyncItemCatalog(ctx context.Context, serverID, serverVersion string, items []string) (int, error)
+}
+
 type CheckResult struct {
 	Allowed        bool
 	Reason         string
@@ -68,6 +73,7 @@ type Handler struct {
 	Tokens                *TokenStore
 	Whitelist             WhitelistService
 	Coupons               CouponService
+	Items                 ItemCatalogService
 	ExpectedServerID      string
 	AllowedPrefixes       []netip.Prefix
 	MaxBodyBytes          int64
@@ -93,12 +99,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleLogout(w, r)
 	case r.URL.Path == "/api":
 		h.handleCoupon(w, r)
+	case r.URL.Path == "/items/sync":
+		h.handleItemsSync(w, r)
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "not found"})
 	}
 }
 
-// NewWhitelistHTTPHandler 为内网插件主端口暴露白名单路由，并同时挂载 /api 供统一插件 GBCPlugin 单端口访问。
+// NewWhitelistHTTPHandler 为内网插件主端口暴露白名单路由，并同时挂载 /api 与 /items/sync 供统一插件 GBCPlugin 单端口访问。
 func NewWhitelistHTTPHandler(handler *Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/heartbeat", handler.handleHeartbeat)
@@ -106,16 +114,18 @@ func NewWhitelistHTTPHandler(handler *Handler) http.Handler {
 	mux.HandleFunc("/check/", handler.handleCheck)
 	mux.HandleFunc("/logout/", handler.handleLogout)
 	mux.HandleFunc("/api", handler.handleCoupon)
+	mux.HandleFunc("/items/sync", handler.handleItemsSync)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"allowed": false, "reason": "not_found"})
 	})
 	return mux
 }
 
-// NewCouponHTTPHandler 为内网兑换 listener 仅暴露 useCoupon（保留用于兼容旧版独立 CouponPlugin）。
+// NewCouponHTTPHandler 为内网兑换 listener 暴露 useCoupon 与物品列表同步接口（兼容旧版独立 CouponPlugin）。
 func NewCouponHTTPHandler(handler *Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api", handler.handleCoupon)
+	mux.HandleFunc("/items/sync", handler.handleItemsSync)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "not_found"})
 	})
@@ -123,7 +133,6 @@ func NewCouponHTTPHandler(handler *Handler) http.Handler {
 }
 
 func (h *Handler) handleCheck(w http.ResponseWriter, r *http.Request) {
-	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"allowed": false, "reason": "method_not_allowed"})
 		return
@@ -136,6 +145,7 @@ func (h *Handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.inspectPluginVersion(w, r)
 	username, ok := pathUsername(r.URL.Path, "/check/")
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"allowed": false, "reason": "invalid_username"})
@@ -161,7 +171,6 @@ func (h *Handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleJoin(w http.ResponseWriter, r *http.Request) {
-	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
 		return
@@ -174,6 +183,7 @@ func (h *Handler) handleJoin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.inspectPluginVersion(w, r)
 	username, ok := pathUsername(r.URL.Path, "/join/")
 	attemptID := strings.TrimSpace(r.Header.Get("X-Login-Attempt-ID"))
 	if !ok || attemptID == "" || len(attemptID) > 128 || strings.ContainsAny(attemptID, "\r\n") {
@@ -197,7 +207,6 @@ func (h *Handler) handleJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
-	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
 		return
@@ -210,6 +219,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.inspectPluginVersion(w, r)
 	mediaType, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaErr != nil || !strings.EqualFold(mediaType, "application/json") {
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "reason": "unsupported_media_type"})
@@ -262,7 +272,6 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
-	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
 		return
@@ -275,6 +284,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.inspectPluginVersion(w, r)
 	username, ok := pathUsername(r.URL.Path, "/logout/")
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "reason": "invalid_username"})
@@ -293,7 +303,6 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCoupon(w http.ResponseWriter, r *http.Request) {
-	h.inspectPluginVersion(w, r)
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "message": "method_not_allowed"})
 		return
@@ -311,6 +320,7 @@ func (h *Handler) handleCoupon(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.inspectPluginVersion(w, r)
 	if !h.allowCouponRequest(principal.ServerID) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": "rate_limited"})
 		return
@@ -411,6 +421,95 @@ type couponRequest struct {
 
 type heartbeatRequest struct {
 	Players []string `json:"players"`
+}
+
+type itemCatalogSyncRequest struct {
+	ServerVersion string   `json:"serverVersion"`
+	Items         []string `json:"items"`
+}
+
+func (h *Handler) handleItemsSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
+		return
+	}
+	if !h.allowedSource(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "reason": "source_not_allowed"})
+		return
+	}
+	mediaType, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaErr != nil || !strings.EqualFold(mediaType, "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "reason": "unsupported_media_type"})
+		return
+	}
+	principal, ok := h.authenticateAnyScope(w, r, ScopeCouponRedeem, ScopeWhitelist)
+	if !ok {
+		return
+	}
+	h.inspectPluginVersion(w, r)
+	if h.Items == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "reason": "service_unavailable"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024)
+	var request itemCatalogSyncRequest
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&request); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "reason": "request_too_large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "reason": "invalid_request"})
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "reason": "invalid_request"})
+		return
+	}
+	if len(request.Items) == 0 || len(request.Items) > 20000 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "reason": "invalid_items"})
+		return
+	}
+	count, err := h.Items.SyncItemCatalog(r.Context(), principal.ServerID, request.ServerVersion, request.Items)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "reason": "service_unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": count})
+}
+
+func (h *Handler) authenticateAnyScope(w http.ResponseWriter, r *http.Request, scopes ...Scope) (Principal, bool) {
+	if h.Tokens == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "reason": "service_unavailable"})
+		return Principal{}, false
+	}
+	var lastErr error
+	for _, scope := range scopes {
+		principal, err := h.Tokens.AuthenticateRequest(r.Context(), r, scope)
+		if err == nil {
+			if expected := strings.TrimSpace(h.ExpectedServerID); expected != "" && principal.ServerID != expected {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "reason": "server_id_mismatch"})
+				return Principal{}, false
+			}
+			return principal, true
+		}
+		lastErr = err
+		if !errors.Is(err, ErrScopeForbidden) {
+			break
+		}
+	}
+	if errors.Is(lastErr, ErrScopeForbidden) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "reason": "permission_denied"})
+		return Principal{}, false
+	}
+	if errors.Is(lastErr, ErrMissingToken) || errors.Is(lastErr, ErrInvalidToken) || errors.Is(lastErr, ErrRevokedToken) || errors.Is(lastErr, ErrExpiredToken) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "reason": "authentication_failed"})
+		return Principal{}, false
+	}
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "reason": "service_unavailable"})
+	return Principal{}, false
 }
 
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, scope Scope, endpoint string) (Principal, bool) {

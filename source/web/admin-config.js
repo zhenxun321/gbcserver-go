@@ -52,7 +52,7 @@
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.8';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.0.9';
     if (linkEl) {
       if (update.releaseUrl) {
         linkEl.href = update.releaseUrl;
@@ -1017,8 +1017,8 @@
       deleteBtn.className = 'admin-button danger';
       deleteBtn.textContent = '删除';
       deleteBtn.addEventListener('click', async () => {
-        const confirmed = typeof window.showAdminConfirm === 'function'
-          ? await window.showAdminConfirm({ title: '删除数据库备份', message: `确定永久删除备份文件 ${item.filename}？`, confirmText: '删除', tone: 'danger' })
+        const confirmed = typeof window.confirmAdminAction === 'function'
+          ? await window.confirmAdminAction({ title: '删除数据库备份', message: `确定永久删除备份文件 ${item.filename}？`, confirmText: '删除', tone: 'danger' })
           : window.confirm(`确定永久删除备份文件 ${item.filename}？`);
         if (!confirmed) return;
         deleteBtn.disabled = true;

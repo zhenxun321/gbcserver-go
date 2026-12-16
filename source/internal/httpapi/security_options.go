@@ -218,10 +218,11 @@ func (s *Server) clientIP(r *http.Request) string {
 	}
 	parts := strings.Split(xff, ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		candidateText := strings.Trim(strings.TrimSpace(parts[i]), "[]")
+		candidateText := strings.TrimSpace(parts[i])
 		if host, _, splitErr := net.SplitHostPort(candidateText); splitErr == nil {
-			candidateText = strings.Trim(host, "[]")
+			candidateText = host
 		}
+		candidateText = strings.Trim(candidateText, "[]")
 		candidate, parseErr := netip.ParseAddr(candidateText)
 		if parseErr != nil {
 			return peerAddr.String()

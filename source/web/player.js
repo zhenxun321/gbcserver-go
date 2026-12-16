@@ -664,8 +664,6 @@
             document.addEventListener('keydown', (e) => {
                 if (e.key === 'Escape') {
                     closeModal();
-                    closeItemModal();
-                    closeGenerateCouponModal();
                     closeCouponModal();
                 }
                 if (e.key === 'Tab') {
@@ -858,10 +856,13 @@
                         body: JSON.stringify({ method: 'verifyRegist', email, code })
                     });
                     // 后端 verifyRegist 返回 JSON：{success,message}
-                    const result = await response.json().catch(async () => ({
-                        success: false,
-                        message: await response.text()
-                    }));
+                    const rawText = await response.text();
+                    let result;
+                    try {
+                        result = rawText ? JSON.parse(rawText) : { success: false, message: '' };
+                    } catch {
+                        result = { success: false, message: rawText };
+                    }
 
                     if (result && result.success) {
                         showNotification(result.message || '注册成功！');

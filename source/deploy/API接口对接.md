@@ -1,6 +1,6 @@
 # GBC Server API 对接说明
 
-本文档描述 Go 服务当前提供的网页接口、兼容 `/api` 分发器以及 WhiteListSync、CouponPlugin 使用的插件接口。Web 默认绑定 `0.0.0.0:80`，证书有效时还会并行绑定 `0.0.0.0:443`；白名单和兑换插件 listener 默认绑定 loopback。`0.0.0.0` 只用于服务端监听，客户端应连接服务器实际 IP 或域名。Web 可从所有网卡访问，请用防火墙控制来源，并优先通过 HTTPS 访问。
+本文档描述 Go 服务当前提供的网页接口、兼容 `/api` 分发器以及统一插件 `GBCPlugin` 使用的内网插件接口（自 `v1.0.9` 起不再提供旧版双插件 `WhiteListSync` / `CouponPlugin`，且不再受支持）。Web 默认绑定 `0.0.0.0:80`，证书有效时还会并行绑定 `0.0.0.0:443`；插件 listener 默认绑定 loopback。`0.0.0.0` 只用于服务端监听，客户端应连接服务器实际 IP 或域名。Web 可从所有网卡访问，请用防火墙控制来源，并优先通过 HTTPS 访问。
 
 ## 服务地址与通用规则
 
@@ -8,8 +8,7 @@
 | --- | --- | --- |
 | Web/API HTTP | `0.0.0.0:80` | 网页静态资源、账户、商城、管理接口和健康检查。 |
 | Web/API HTTPS | `0.0.0.0:443`（证书有效时） | 与 HTTP 同时启动，使用 data 中的 TLS 证书。 |
-| 白名单 listener | `127.0.0.1:18094` | Minecraft 插件内网登录校验、入服确认、在线心跳与登出。 |
-| 兑换 listener | `127.0.0.1:18095` | 游戏服通过内网 HTTP 直接调用 CouponPlugin 的 `/api` 兑换接口。 |
+| 统一插件 listener（`GBCPlugin`） | `127.0.0.1:18094` | `GBCPlugin` 单端口内网接口：白名单登录校验、入服确认、在线心跳、登出、`/api` 兑换码与 `/items/sync` 物品库同步。 |
 
 实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 默认绑定 `0.0.0.0`（可在管理端改为 `webListenHost`，如反代后改为 `127.0.0.1`），支持 `httpPort=0` 关闭明文 HTTP、`redirectHTTPS` 308 跳转与 HTTPS HTTP/2 多路复用；白名单与兑换 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网（可选配置 `pluginAllowedCIDRs` 进一步限定来源网段），不信任 `X-Forwarded-For`。插件 listener 采用非阻塞后台启动与每 15 秒独立重试，不经公网反向代理。
 
@@ -155,17 +154,20 @@ Content-Type: application/json
 
 English: Heartbeat reports online names without a valid account or online authorization in `rejectedPlayers`. The whitelist plugin should remove those players from the game server.
 
-## CouponPlugin 兑换接口
+## GBCPlugin 兑换接口
 
-CouponPlugin 直接连接 Go 程序的内网兑换 listener，例如 `http://10.20.0.5:18095/api`；游戏服和 Go 服务同机时使用 `http://127.0.0.1:18095/api`。地址只允许 loopback、RFC1918、IPv6 ULA 或 link-local IP 字面地址，协议使用 HTTP。白名单与兑换插件都通过内网直连，不配置来源网段，也不需要公网反向代理。跨机器部署时只需配置服务端私网监听地址，并在主机防火墙中限制游戏服来源。
+`GBCPlugin` 通过统一内网插件端口（默认 `http://127.0.0.1:18094/api`，跨机器时使用服务端私网 IP 如 `http://10.20.0.5:18094/api`）调用兑换接口，并可在启动时通过 `POST /items/sync` 自动上报服务端可用物品列表。地址只允许 loopback、RFC1918、IPv6 ULA 或 link-local IP 字面地址，协议使用 HTTP，不经公网反向代理。跨机器部署时只需配置服务端私网监听地址，并在主机防火墙中限制游戏服来源。
 
-请求必须是 `POST`，并携带 `coupon.redeem` scope Bearer token。token 用 `plugin-token issue --server-id <与serverID配置相同的服务ID> --scope coupon.redeem` 签发；它与白名单 token 共用 `server_id`，但必须分开保存。JSON 示例：
+请求必须是 `POST`，并携带 `all` scope Bearer token（用 `plugin-token issue --server-id <与serverID配置相同的服务ID> --scope all` 或在管理员网页签发）。JSON 示例：
 
 ```http
 POST /api HTTP/1.1
-Authorization: Bearer <coupon.redeem-token>
+Authorization: Bearer <all-scope-token>
 Content-Type: application/json
 X-Request-ID: <稳定且唯一的请求ID>
+X-GBC-Plugin-Name: GBCPlugin
+X-GBC-Plugin-Version: 1.0.0
+X-GBC-Plugin-Protocol: 2
 ```
 
 ```json

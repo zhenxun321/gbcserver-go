@@ -5,7 +5,7 @@
   <p><a href="README.md">简体中文</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">Downloads and changelogs</a></p>
 </div>
 
-Gbcserver-Go provides player login, check-ins, a points shop, server status, and administrator settings for Minecraft Java servers. Separate Paper/Leaves plugins provide whitelist synchronization and coupon redemption.
+Gbcserver-Go provides player login, check-ins, a points shop, server status, and administrator settings for Minecraft Java servers. The unified `GBCPlugin` provides whitelist synchronization, coupon redemption, and live item catalog sync.
 
 ![Player login page](source/web/images/readme-login.png)
 
@@ -17,7 +17,7 @@ Gbcserver-Go provides player login, check-ins, a points shop, server status, and
 - Status alerts via email and customizable webhooks (custom method, headers, outage/recovery templates, and one-click testing)
 - Runtime settings, administrator accounts (with optional TOTP 2FA), plugin access token management, and GitHub release update checks
 - Online SQLite auto-backup (`VACUUM INTO` + ZIP archiving) with scheduled retention and Admin UI download/delete controls
-- Whitelist and coupon features through separate Paper/Leaves plugins, with non-blocking plugin listener startup, background retry, and outage/recovery alerting
+- Whitelist, coupon redemption, and automatic item catalog sync through the unified `GBCPlugin` (Spigot/Paper/Purpur/Leaves/Folia; legacy dual plugins are no longer provided or supported since v1.0.9), with non-blocking plugin listener startup, background retry, and outage/recovery alerting
 - High-load pure-Go architecture (zero CGO, 23 native cross-platform targets) with SQLite read/write pool separation, in-memory config snapshots, pre-encoded JSON caches, pooled Gzip, and HTTPS HTTP/2
 
 ## Install

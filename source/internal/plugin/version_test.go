@@ -100,17 +100,17 @@ func TestPluginVersionHeadersNonBlocking(t *testing.T) {
 	}
 	mux := NewWhitelistHTTPHandler(h)
 
-	// Case A: 旧双插件（无版本头） -> 兼容放行 + recommended
+	// Case A: 旧双插件（无版本头，已不受支持） -> 标记强制升级提示 true
 	reqLegacy := httptest.NewRequest(http.MethodPost, "/check/Bob", nil)
 	reqLegacy.RemoteAddr = "127.0.0.1:45678"
 	reqLegacy.Header.Set("Authorization", "Bearer "+allToken.Secret)
 	recLegacy := httptest.NewRecorder()
 	mux.ServeHTTP(recLegacy, reqLegacy)
 	if recLegacy.Code != http.StatusOK {
-		t.Fatalf("旧双插件请求应放行，实际 %d", recLegacy.Code)
+		t.Fatalf("未携带版本头请求应返回 200，实际 %d", recLegacy.Code)
 	}
-	if got := recLegacy.Header().Get(HeaderPluginUpgradeRequired); got != "recommended" {
-		t.Fatalf("旧双插件应返回 recommended，实际 %q", got)
+	if got := recLegacy.Header().Get(HeaderPluginUpgradeRequired); got != "true" {
+		t.Fatalf("旧双插件应返回 true 升级标记，实际 %q", got)
 	}
 
 	// Case B: 低协议版本（protocol=1 < min=2） -> 仅告警不阻断 + true

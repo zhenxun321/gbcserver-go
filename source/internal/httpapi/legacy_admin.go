@@ -58,11 +58,12 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 	}
 	adminUsername, _, _ := s.configStore.Get(request.Context(), "adminUsername")
 	adminPasswordHash, _, _ := s.configStore.Get(request.Context(), "adminPasswordHash")
+	_, fallbackUsername, fallbackHash, _ := s.fallbackAdminConfig()
 	if strings.TrimSpace(adminUsername) == "" {
-		adminUsername = s.Config.AdminUsername
+		adminUsername = fallbackUsername
 	}
 	if strings.TrimSpace(adminPasswordHash) == "" {
-		adminPasswordHash = s.Config.AdminPasswordHash
+		adminPasswordHash = fallbackHash
 	}
 	if adminUsername == "" || adminPasswordHash == "" {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "管理员配置缺失，请配置环境变量"})
@@ -429,8 +430,14 @@ func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context
 }
 
 func (s *Server) adminUpdateEmail(writer http.ResponseWriter, ctx context.Context, name, email string) {
+	trimmedEmail := strings.TrimSpace(email)
+	if !emailPattern.MatchString(trimmedEmail) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "邮箱格式不正确"})
+		return
+	}
+	emailKey := strings.ToLower(trimmedEmail)
 	var exists int
-	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email_key=? AND name_key<>?", strings.ToLower(strings.TrimSpace(email)), strings.ToLower(name)).Scan(&exists); err != nil {
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email_key=? AND name_key<>?", emailKey, strings.ToLower(name)).Scan(&exists); err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新邮箱失败"})
 		return
 	}
@@ -438,7 +445,7 @@ func (s *Server) adminUpdateEmail(writer http.ResponseWriter, ctx context.Contex
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "该邮箱已被其他用户使用"})
 		return
 	}
-	result, err := s.DB.ExecContext(ctx, "UPDATE users SET email=?,email_key=?,updated_at=? WHERE name_key=?", email, strings.ToLower(strings.TrimSpace(email)), time.Now().UnixMilli(), strings.ToLower(name))
+	result, err := s.DB.ExecContext(ctx, "UPDATE users SET email=?,email_key=?,updated_at=? WHERE name_key=?", trimmedEmail, emailKey, time.Now().UnixMilli(), strings.ToLower(name))
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新邮箱失败"})
 		return
@@ -454,6 +461,10 @@ func (s *Server) adminUpdateEmail(writer http.ResponseWriter, ctx context.Contex
 func (s *Server) changePassword(writer http.ResponseWriter, request *http.Request, sessionUser, requestedUser, oldPassword, newPassword string) {
 	if requestedUser == "" || !strings.EqualFold(requestedUser, sessionUser) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
+		return
+	}
+	if len(newPassword) < 6 || len(newPassword) > 72 {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "新密码长度必须为 6-72 字节"})
 		return
 	}
 	var userID int64
@@ -530,7 +541,7 @@ func (s *Server) adminAddShopItem(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "库存(stock)不合法"})
 		return
 	}
-	id := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	id := s.nextShopItemID()
 	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
 	image, validImage := normalizeShopImageForWrite(item.Image)
 	if !validImage {
@@ -697,23 +708,29 @@ func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request,
 		return
 	}
 	now := time.Now()
-	var currentPoints int64
-	if err := tx.QueryRowContext(request.Context(), "SELECT points FROM sign_accounts WHERE user_id=?", userID).Scan(&currentPoints); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-		return
-	}
-	if currentPoints < cost {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
-		return
-	}
-	pointsResult, err := tx.ExecContext(request.Context(), "UPDATE sign_accounts SET points=points-?,updated_at=? WHERE user_id=? AND points>=?", cost, now.UnixMilli(), userID, cost)
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-		return
-	}
-	if affected, _ := pointsResult.RowsAffected(); affected == 0 {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
-		return
+	if cost > 0 {
+		var currentPoints int64
+		if err := tx.QueryRowContext(request.Context(), "SELECT points FROM sign_accounts WHERE user_id=?", userID).Scan(&currentPoints); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
+				return
+			}
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
+			return
+		}
+		if currentPoints < cost {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
+			return
+		}
+		pointsResult, err := tx.ExecContext(request.Context(), "UPDATE sign_accounts SET points=points-?,updated_at=? WHERE user_id=? AND points>=?", cost, now.UnixMilli(), userID, cost)
+		if err != nil {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
+			return
+		}
+		if affected, _ := pointsResult.RowsAffected(); affected == 0 {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
+			return
+		}
 	}
 	if stock.Valid {
 		stockResult, err := tx.ExecContext(request.Context(), "UPDATE shop_items SET stock=stock-1 WHERE id=? AND stock>0", itemID)
@@ -820,7 +837,7 @@ func (s *Server) adminGenerateCoupon(writer http.ResponseWriter, request *http.R
 		if err != nil {
 			break
 		}
-		_, err = tx.ExecContext(request.Context(), "INSERT INTO coupon_items(coupon_code,position,item_id,amount) VALUES(?,?,?,?)", code, index, item.ItemID, item.Amount)
+		_, err = tx.ExecContext(request.Context(), "INSERT INTO coupon_items(coupon_code,position,item_id,amount) VALUES(?,?,?,?)", code, index, strings.TrimSpace(item.ItemID), item.Amount)
 	}
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "生成兑换码失败"})
@@ -991,10 +1008,25 @@ func positiveOrDefault(value any, fallback int64) int64 {
 }
 
 func nullableText(value string) any {
-	if strings.TrimSpace(value) == "" {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return nil
 	}
-	return value
+	return trimmed
+}
+
+func (s *Server) nextShopItemID() string {
+	now := time.Now().UnixMilli()
+	for {
+		prev := s.shopItemSeq.Load()
+		next := now
+		if next <= prev {
+			next = prev + 1
+		}
+		if s.shopItemSeq.CompareAndSwap(prev, next) {
+			return strconv.FormatInt(next, 10)
+		}
+	}
 }
 
 func boolInt(value bool) int {

@@ -84,6 +84,8 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
     private final Map<UUID, PendingLogin> pendingLoginAttempts = new ConcurrentHashMap<>();
     private final Set<UUID> pendingCouponRequests = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> deliveringPlayers = ConcurrentHashMap.newKeySet();
+    private final Object stateLock = new Object();
     private final AtomicLong lastUpgradeWarningAt = new AtomicLong(0L);
     private File deliveryLedgerFile;
     private FileConfiguration deliveryLedger;
@@ -163,6 +165,10 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             runSyncTimer(this::scheduleHeartbeat, periodTicks, periodTicks);
         }
 
+        if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
+            syncItemCatalogAsync();
+        }
+
         getLogger().info("GBCPlugin v" + pluginVersion + " (protocol " + PLUGIN_PROTOCOL_VERSION + ") 已启用"
                 + " [whitelist=" + whitelistEnabled + ", coupon=" + couponEnabled + "]。");
     }
@@ -171,6 +177,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     public void onDisable() {
         pendingLoginAttempts.clear();
         pendingCouponRequests.clear();
+        deliveringPlayers.clear();
         getLogger().info("GBCPlugin 已停用。");
     }
 
@@ -317,6 +324,50 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         } catch (IOException | RuntimeException exception) {
             getLogger().warning("上报玩家 " + playerName + " 离线状态失败。");
         }
+    }
+
+    private void syncItemCatalogAsync() {
+        final String serverVersion = getServer().getVersion();
+        runAsync(() -> {
+            try {
+                JSONArray items = collectServerItemIds();
+                if (items.length() == 0) {
+                    return;
+                }
+                URI endpoint = apiBase.resolve("/items/sync");
+                String payload = new JSONObject()
+                        .put("serverVersion", serverVersion)
+                        .put("items", items)
+                        .toString();
+                HttpResult response = postJson(endpoint, null, null, payload, Math.max(requestTimeoutMillis, 5000), MAX_WHITELIST_RESPONSE_BYTES);
+                if (response.statusCode == 200) {
+                    getLogger().info("已向 Gbcserver-Go 同步服务端物品库，共 " + items.length() + " 项。");
+                } else {
+                    getLogger().warning("同步服务端物品库未获确认，HTTP " + response.statusCode + "。");
+                }
+            } catch (Exception exception) {
+                getLogger().warning("同步服务端物品库失败（不影响插件运行）: " + exception.getMessage());
+            }
+        });
+    }
+
+    private JSONArray collectServerItemIds() {
+        JSONArray items = new JSONArray();
+        for (Material material : Material.values()) {
+            if (material == null || material == Material.AIR || material.name().startsWith("LEGACY_") || !isItemMaterial(material)) {
+                continue;
+            }
+            String itemId;
+            try {
+                itemId = material.getKey().toString();
+            } catch (Throwable ignored) {
+                itemId = "minecraft:" + material.name().toLowerCase(Locale.ROOT);
+            }
+            if (!isBlank(itemId)) {
+                items.put(itemId);
+            }
+        }
+        return items;
     }
 
     private void scheduleHeartbeat() {
@@ -562,12 +613,12 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         List<ItemStack> preparedItems = new ArrayList<>();
         int receivedAmount = 0;
         for (ItemReward reward : rewards) {
-            ItemStack itemStack = createItemStack(reward.itemId, reward.amount);
-            if (itemStack == null) {
+            List<ItemStack> itemStacks = createItemStacks(reward.itemId, reward.amount);
+            if (itemStacks == null || itemStacks.isEmpty()) {
                 player.sendMessage("Coupon rewards contain an invalid item. The receipt is kept for retry after the item configuration is fixed.");
                 return false;
             }
-            preparedItems.add(itemStack);
+            preparedItems.addAll(itemStacks);
             receivedAmount += reward.amount;
         }
 
@@ -579,7 +630,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         }
         player.saveData();
 
-        player.sendMessage("Coupon reward delivered: " + preparedItems.size()
+        player.sendMessage("Coupon reward delivered: " + rewards.size()
                 + " item type(s), " + receivedAmount + " item(s).");
         if (!isBlank(couponCode)) {
             player.sendMessage("Code: " + couponCode);
@@ -589,58 +640,77 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
     private boolean savePendingDelivery(UUID playerId, String playerName, String requestId,
                                         String redemptionPath, List<ItemReward> rewards) {
-        String path = pendingDeliveryPath(playerId, requestId);
-        deliveryLedger.set(path + ".player-name", playerName);
-        deliveryLedger.set(path + ".redemption-path", redemptionPath);
-        List<Map<String, Object>> serialized = new ArrayList<>();
-        for (ItemReward reward : rewards) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("itemId", reward.itemId);
-            entry.put("amount", reward.amount);
-            serialized.add(entry);
+        synchronized (stateLock) {
+            String path = pendingDeliveryPath(playerId, requestId);
+            deliveryLedger.set(path + ".player-name", playerName);
+            deliveryLedger.set(path + ".redemption-path", redemptionPath);
+            List<Map<String, Object>> serialized = new ArrayList<>();
+            for (ItemReward reward : rewards) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("itemId", reward.itemId);
+                entry.put("amount", reward.amount);
+                serialized.add(entry);
+            }
+            deliveryLedger.set(path + ".items", serialized);
+            if (persistDeliveryLedger()) {
+                return true;
+            }
+            deliveryLedger.set(path, null);
+            return false;
         }
-        deliveryLedger.set(path + ".items", serialized);
-        if (persistDeliveryLedger()) {
-            return true;
-        }
-        deliveryLedger.set(path, null);
-        return false;
     }
 
     private boolean hasPendingDeliveries(UUID playerId) {
-        if (deliveryLedger == null) {
-            return false;
+        synchronized (stateLock) {
+            if (deliveryLedger == null) {
+                return false;
+            }
+            ConfigurationSection section = deliveryLedger.getConfigurationSection("pending-deliveries." + playerId);
+            return section != null && !section.getKeys(false).isEmpty();
         }
-        ConfigurationSection section = deliveryLedger.getConfigurationSection("pending-deliveries." + playerId);
-        return section != null && !section.getKeys(false).isEmpty();
     }
 
     private void deliverPendingForPlayer(Player player) {
-        if (deliveryLedger == null) {
-            return;
-        }
         UUID playerId = player.getUniqueId();
-        ConfigurationSection section = deliveryLedger.getConfigurationSection("pending-deliveries." + playerId);
-        if (section == null) {
+        if (!deliveringPlayers.add(playerId)) {
             return;
         }
+        try {
+            List<String> requestIds;
+            synchronized (stateLock) {
+                if (deliveryLedger == null) {
+                    return;
+                }
+                ConfigurationSection section = deliveryLedger.getConfigurationSection("pending-deliveries." + playerId);
+                if (section == null) {
+                    return;
+                }
+                requestIds = new ArrayList<>(section.getKeys(false));
+            }
 
-        for (String requestId : new ArrayList<>(section.getKeys(false))) {
-            String path = pendingDeliveryPath(playerId, requestId);
-            ConfigurationSection receipt = deliveryLedger.getConfigurationSection(path);
-            if (receipt == null) {
-                continue;
-            }
-            List<ItemReward> rewards = readPendingRewards(receipt.getMapList("items"));
-            if (!deliverRewards(player, rewards, null)) {
-                getLogger().warning("Pending coupon reward remains queued for player " + player.getName() + ".");
-                continue;
-            }
+            for (String requestId : requestIds) {
+                String path = pendingDeliveryPath(playerId, requestId);
+                List<ItemReward> rewards;
+                String redemptionPath;
+                synchronized (stateLock) {
+                    ConfigurationSection receipt = deliveryLedger.getConfigurationSection(path);
+                    if (receipt == null) {
+                        continue;
+                    }
+                    rewards = readPendingRewards(receipt.getMapList("items"));
+                    redemptionPath = receipt.getString("redemption-path", "");
+                }
+                if (!deliverRewards(player, rewards, null)) {
+                    getLogger().warning("Pending coupon reward remains queued for player " + player.getName() + ".");
+                    continue;
+                }
 
-            String redemptionPath = receipt.getString("redemption-path", "");
-            if (!finalizeDeliveredReceipt(path, redemptionPath)) {
-                getLogger().warning("Delivered coupon receipt could not be finalized; it remains queued and may be delivered again after restart.");
+                if (!finalizeDeliveredReceipt(path, redemptionPath)) {
+                    getLogger().warning("Delivered coupon receipt could not be finalized; it remains queued and may be delivered again after restart.");
+                }
             }
+        } finally {
+            deliveringPlayers.remove(playerId);
         }
     }
 
@@ -665,47 +735,49 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     }
 
     private boolean finalizeDeliveredReceipt(String path, String redemptionPath) {
-        String previousRequestId = "";
-        String usernamePath = "";
-        String previousPlayerName = "";
-        if (!isBlank(redemptionPath)) {
-            previousRequestId = getConfig().getString(redemptionPath, "");
-            usernamePath = pendingRequestUsernamePath(redemptionPath);
-            previousPlayerName = isBlank(usernamePath) ? "" : getConfig().getString(usernamePath, "");
-            if (!isBlank(previousRequestId) || !isBlank(previousPlayerName)) {
-                getConfig().set(redemptionPath, null);
-                if (!isBlank(usernamePath)) {
-                    getConfig().set(usernamePath, null);
-                }
-                if (!persistConfig()) {
-                    getConfig().set(redemptionPath, isBlank(previousRequestId) ? null : previousRequestId);
+        synchronized (stateLock) {
+            String previousRequestId = "";
+            String usernamePath = "";
+            String previousPlayerName = "";
+            if (!isBlank(redemptionPath)) {
+                previousRequestId = getConfig().getString(redemptionPath, "");
+                usernamePath = pendingRequestUsernamePath(redemptionPath);
+                previousPlayerName = isBlank(usernamePath) ? "" : getConfig().getString(usernamePath, "");
+                if (!isBlank(previousRequestId) || !isBlank(previousPlayerName)) {
+                    getConfig().set(redemptionPath, null);
                     if (!isBlank(usernamePath)) {
-                        getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
+                        getConfig().set(usernamePath, null);
                     }
-                    return false;
+                    if (!persistConfig()) {
+                        getConfig().set(redemptionPath, isBlank(previousRequestId) ? null : previousRequestId);
+                        if (!isBlank(usernamePath)) {
+                            getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
+                        }
+                        return false;
+                    }
                 }
             }
-        }
 
-        ConfigurationSection receipt = deliveryLedger.getConfigurationSection(path);
-        Map<String, Object> savedReceipt = receipt == null
-                ? null
-                : new LinkedHashMap<>(receipt.getValues(false));
-        deliveryLedger.set(path, null);
-        if (persistDeliveryLedger()) {
-            return true;
-        }
-        if (savedReceipt != null) {
-            deliveryLedger.set(path, savedReceipt);
-        }
-        if (!isBlank(redemptionPath) && (!isBlank(previousRequestId) || !isBlank(previousPlayerName))) {
-            getConfig().set(redemptionPath, isBlank(previousRequestId) ? null : previousRequestId);
-            if (!isBlank(usernamePath)) {
-                getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
+            ConfigurationSection receipt = deliveryLedger.getConfigurationSection(path);
+            Map<String, Object> savedReceipt = receipt == null
+                    ? null
+                    : new LinkedHashMap<>(receipt.getValues(false));
+            deliveryLedger.set(path, null);
+            if (persistDeliveryLedger()) {
+                return true;
             }
-            persistConfig();
+            if (savedReceipt != null) {
+                deliveryLedger.set(path, savedReceipt);
+            }
+            if (!isBlank(redemptionPath) && (!isBlank(previousRequestId) || !isBlank(previousPlayerName))) {
+                getConfig().set(redemptionPath, isBlank(previousRequestId) ? null : previousRequestId);
+                if (!isBlank(usernamePath)) {
+                    getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
+                }
+                persistConfig();
+            }
+            return false;
         }
-        return false;
     }
 
     private boolean persistConfig() {
@@ -760,7 +832,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         }
     }
 
-    private ItemStack createItemStack(String itemId, int amount) {
+    private List<ItemStack> createItemStacks(String itemId, int amount) {
         if (isBlank(itemId) || amount < 1 || amount > maxItemAmount) {
             getLogger().warning("Invalid coupon reward: " + itemId + " x" + amount);
             return null;
@@ -776,7 +848,15 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             getLogger().warning("Unknown coupon item ID: " + itemId);
             return null;
         }
-        return new ItemStack(material, amount);
+        int maxStackSize = Math.max(1, material.getMaxStackSize());
+        List<ItemStack> stacks = new ArrayList<>();
+        int remaining = amount;
+        while (remaining > 0) {
+            int stackAmount = Math.min(remaining, maxStackSize);
+            stacks.add(new ItemStack(material, stackAmount));
+            remaining -= stackAmount;
+        }
+        return stacks;
     }
 
     private boolean isItemMaterial(Material material) {
@@ -788,26 +868,30 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     }
 
     private PendingRequest getOrCreatePendingRequest(UUID playerId, String currentPlayerName, String couponCode) {
-        String requestPath = pendingRequestPath(playerId, couponCode);
-        String usernamePath = pendingRequestUsernamePath(requestPath);
-        String previousRequestId = getConfig().getString(requestPath, "").trim();
-        String previousPlayerName = getConfig().getString(usernamePath, "").trim();
-        String requestId = isBlank(previousRequestId) ? UUID.randomUUID().toString() : previousRequestId;
-        String playerName = isBlank(previousPlayerName) ? currentPlayerName : previousPlayerName;
-        getConfig().set(requestPath, requestId);
-        getConfig().set(usernamePath, playerName);
-        if (!persistConfig()) {
-            getConfig().set(requestPath, isBlank(previousRequestId) ? null : previousRequestId);
-            getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
-            return new PendingRequest("", "");
+        synchronized (stateLock) {
+            String requestPath = pendingRequestPath(playerId, couponCode);
+            String usernamePath = pendingRequestUsernamePath(requestPath);
+            String previousRequestId = getConfig().getString(requestPath, "").trim();
+            String previousPlayerName = getConfig().getString(usernamePath, "").trim();
+            String requestId = isBlank(previousRequestId) ? UUID.randomUUID().toString() : previousRequestId;
+            String playerName = isBlank(previousPlayerName) ? currentPlayerName : previousPlayerName;
+            getConfig().set(requestPath, requestId);
+            getConfig().set(usernamePath, playerName);
+            if (!persistConfig()) {
+                getConfig().set(requestPath, isBlank(previousRequestId) ? null : previousRequestId);
+                getConfig().set(usernamePath, isBlank(previousPlayerName) ? null : previousPlayerName);
+                return new PendingRequest("", "");
+            }
+            return new PendingRequest(requestId, playerName);
         }
-        return new PendingRequest(requestId, playerName);
     }
 
     private void clearPendingRequestPath(String path) {
-        getConfig().set(path, null);
-        getConfig().set(pendingRequestUsernamePath(path), null);
-        persistConfig();
+        synchronized (stateLock) {
+            getConfig().set(path, null);
+            getConfig().set(pendingRequestUsernamePath(path), null);
+            persistConfig();
+        }
     }
 
     private String pendingRequestPath(UUID playerId, String couponCode) {

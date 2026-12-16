@@ -171,6 +171,7 @@ func ServeWithReady(ctx context.Context, db *sql.DB, config ListenerConfig, read
 		Tokens:           tokens,
 		Whitelist:        service,
 		Coupons:          service,
+		Items:            service,
 		ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
 		AllowedPrefixes:  allowedPrefixes,
 	}
@@ -265,6 +266,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 		Tokens:           tokens,
 		Whitelist:        service,
 		Coupons:          service,
+		Items:            service,
 		ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
 		AllowedPrefixes:  allowedPrefixes,
 	}

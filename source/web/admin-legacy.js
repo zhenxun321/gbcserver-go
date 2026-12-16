@@ -10,7 +10,13 @@
             let latestShopItems = [];
             let latestShopCoupons = [];
             let latestMinecraftItems = [];
+            let latestMinecraftCustomSet = new Set();
+            let latestMinecraftShopNameMap = new Map();
+            let latestMinecraftCatalogMeta = { source: 'builtin', sourceDetail: '内置静态列表', updatedAt: '', count: 0 };
             let minecraftItemsPromise = null;
+            let activeMcPickerInput = null;
+            let activeMcPickerIndex = -1;
+            let activeMcPickerOptions = [];
             let currentPage = 'user-center';
             let itemImageUploadPromise = null;
             
@@ -343,12 +349,15 @@
                 }
                 updateItemImagePreview(document.getElementById('item-image').value);
                 setItemImageUploadStatus(item ? '当前图片已保存，可选择新文件替换' : '未选择图片，保存时使用默认图片');
+                loadMinecraftItems();
+                attachMinecraftItemPicker(document.getElementById('item-id'));
 
                 openDialog('item-modal', '#item-name');
             }
 
             // 关闭商品弹窗
             function closeItemModal() {
+                closeMinecraftItemPicker();
                 closeDialog('item-modal');
                 currentEditingItem = null;
             }
@@ -357,7 +366,8 @@
             // 保存商品
             async function saveShopItem() {
                 const name = document.getElementById('item-name').value.trim();
-                const itemId = document.getElementById('item-id').value.trim();
+                const rawItemId = document.getElementById('item-id').value.trim();
+                const itemId = normalizeCouponItemId(rawItemId);
                 const amount = parseInt(document.getElementById('item-amount').value, 10) || 1;
                 const points = parseInt(document.getElementById('item-points').value, 10);
                 const stockRaw = document.getElementById('item-stock').value;
@@ -371,10 +381,15 @@
                     image = document.getElementById('item-image').value.trim();
                 }
 
-                if (!name || !itemId || !Number.isFinite(points)) {
+                if (!name || !rawItemId || !Number.isFinite(points)) {
                     showNotification('请填写必填字段（名称/物品ID/积分）', 'error');
                     return;
                 }
+                if (!itemId) {
+                    showNotification('请输入有效的MC物品ID（例如 minecraft:diamond）', 'error');
+                    return;
+                }
+                document.getElementById('item-id').value = itemId;
                 if (!Number.isFinite(amount) || amount <= 0) {
                     showNotification('物品数量不合法', 'error');
                     return;
@@ -411,6 +426,7 @@
                         showNotification(`商品${currentEditingItem ? '更新' : '添加'}成功`);
                         closeItemModal();
                         await refreshShop({ silent: true });
+                        loadMinecraftItems({ force: true });
                     } else {
                         showNotification(`操作失败: ${data.message || '未知错误'}`, 'error');
                     }
@@ -488,66 +504,450 @@
                 return normalized.startsWith('minecraft:') ? `${shortName} (${normalized})` : normalized;
             }
 
-            function populateMinecraftItemOptions() {
-                const datalist = document.getElementById('minecraft-item-options');
-                if (!datalist) return;
-                datalist.innerHTML = '';
-                latestMinecraftItems.forEach(itemId => {
-                    const option = document.createElement('option');
-                    option.value = itemId;
-                    option.label = getMinecraftItemLabel(itemId);
-                    datalist.appendChild(option);
+            function applyMinecraftCatalogPayload(data) {
+                const seen = new Set();
+                latestMinecraftItems = (Array.isArray(data?.items) ? data.items : [])
+                    .map(normalizeCouponItemId)
+                    .filter(itemId => {
+                        if (!itemId || seen.has(itemId)) return false;
+                        seen.add(itemId);
+                        return true;
+                    })
+                    .sort((a, b) => a.localeCompare(b));
+
+                latestMinecraftCustomSet = new Set(
+                    (Array.isArray(data?.customItems) ? data.customItems : [])
+                        .map(normalizeCouponItemId)
+                        .filter(Boolean)
+                );
+
+                latestMinecraftShopNameMap = new Map();
+                (Array.isArray(data?.shopItems) ? data.shopItems : []).forEach(entry => {
+                    const id = normalizeCouponItemId(entry?.itemId);
+                    const name = String(entry?.name || '').trim();
+                    if (!id || !name) return;
+                    const names = latestMinecraftShopNameMap.get(id) || [];
+                    if (!names.includes(name)) {
+                        names.push(name);
+                        latestMinecraftShopNameMap.set(id, names);
+                    }
+                });
+
+                latestMinecraftCatalogMeta = {
+                    source: String(data?.meta?.source || 'builtin'),
+                    sourceDetail: String(data?.meta?.sourceDetail || '内置静态列表'),
+                    updatedAt: String(data?.meta?.updatedAt || ''),
+                    count: latestMinecraftItems.length
+                };
+                updateMinecraftCatalogBars();
+                if (activeMcPickerInput) {
+                    renderMinecraftItemPicker(activeMcPickerInput);
+                }
+                return latestMinecraftItems;
+            }
+
+            function formatMinecraftCatalogStatus() {
+                const count = latestMinecraftItems.length;
+                if (!count) return '物品库尚未加载，可直接输入物品 ID 或点击同步';
+                const source = latestMinecraftCatalogMeta.source;
+                const detail = latestMinecraftCatalogMeta.sourceDetail;
+                let sourceLabel = '内置列表';
+                if (source === 'plugin') {
+                    sourceLabel = detail ? `插件实时同步 (${detail})` : '插件实时同步';
+                } else if (source === 'online') {
+                    sourceLabel = detail ? `在线同步 (${detail})` : '在线同步';
+                } else if (source === 'manual') {
+                    sourceLabel = detail ? `手动导入 (${detail})` : '手动导入';
+                }
+                const customCount = latestMinecraftCustomSet.size;
+                const customSuffix = customCount > 0 ? ` · 含 ${customCount} 项自定义` : '';
+                return `物品库：${count} 项 · ${sourceLabel}${customSuffix}`;
+            }
+
+            function updateMinecraftCatalogBars() {
+                const text = formatMinecraftCatalogStatus();
+                document.querySelectorAll('[data-mc-catalog-status]').forEach(el => {
+                    el.textContent = text;
                 });
             }
 
-            async function loadMinecraftItems() {
-                if (latestMinecraftItems.length) return latestMinecraftItems;
-                if (minecraftItemsPromise) return minecraftItemsPromise;
+            async function loadMinecraftItems({ force = false } = {}) {
+                if (!force && latestMinecraftItems.length) {
+                    updateMinecraftCatalogBars();
+                    return latestMinecraftItems;
+                }
+                if (!force && minecraftItemsPromise) return minecraftItemsPromise;
 
-                minecraftItemsPromise = fetch('/minecraft-items.json', { cache: 'force-cache' })
-                    .then(response => {
-                        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                        return response.json();
-                    })
-                    .then(items => {
-                        const seen = new Set();
-                        latestMinecraftItems = (Array.isArray(items) ? items : [])
-                            .map(normalizeCouponItemId)
-                            .filter(itemId => {
-                                if (!itemId || seen.has(itemId)) return false;
-                                seen.add(itemId);
-                                return true;
-                            })
-                            .sort((a, b) => a.localeCompare(b));
-                        populateMinecraftItemOptions();
-                        return latestMinecraftItems;
-                    })
-                    .catch(error => {
-                        console.warn('加载MC物品列表失败:', error);
-                        latestMinecraftItems = [];
-                        populateMinecraftItemOptions();
-                        return [];
-                    })
-                    .finally(() => {
-                        minecraftItemsPromise = null;
+                const session = getAdminSession();
+                const loader = (async () => {
+                    if (session) {
+                        try {
+                            const response = await fetch('/api/admin/minecraft-items', {
+                                cache: 'no-store',
+                                headers: { 'X-Admin-Session': session }
+                            });
+                            if (response.ok) {
+                                const data = await response.json();
+                                if (data && data.success) {
+                                    return applyMinecraftCatalogPayload(data);
+                                }
+                            }
+                        } catch (error) {
+                            console.warn('动态加载MC物品库失败，回退内置列表:', error);
+                        }
+                    }
+                    try {
+                        const fallbackResp = await fetch('/minecraft-items.json', { cache: 'no-cache' });
+                        if (!fallbackResp.ok) throw new Error(`HTTP ${fallbackResp.status}`);
+                        const fallbackItems = await fallbackResp.json();
+                        return applyMinecraftCatalogPayload({
+                            items: fallbackItems,
+                            meta: { source: 'builtin', sourceDetail: '内置静态列表' }
+                        });
+                    } catch (error) {
+                        console.warn('加载内置MC物品列表失败:', error);
+                        return applyMinecraftCatalogPayload({ items: [], meta: { source: 'builtin', sourceDetail: '加载失败' } });
+                    }
+                })().finally(() => {
+                    minecraftItemsPromise = null;
+                });
+
+                minecraftItemsPromise = loader;
+                return loader;
+            }
+
+            async function syncMinecraftItemsCatalog(triggerBtn) {
+                const session = getAdminSession();
+                if (!session) {
+                    showNotification('管理员会话已过期，请重新登录', 'error');
+                    return;
+                }
+                const buttons = Array.from(document.querySelectorAll('.mc-catalog-sync-btn'));
+                buttons.forEach(btn => {
+                    btn.disabled = true;
+                    btn.classList.add('is-syncing');
+                });
+                try {
+                    const response = await fetch('/api/admin/minecraft-items/sync', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-Admin-Session': session
+                        },
+                        body: '{}'
                     });
+                    const data = await response.json().catch(() => ({}));
+                    if (response.ok && data.success) {
+                        applyMinecraftCatalogPayload(data);
+                        showNotification(data.message || `物品库已同步，共 ${latestMinecraftItems.length} 项`);
+                    } else {
+                        showNotification(data.message || '同步物品库失败', 'error');
+                    }
+                } catch (error) {
+                    console.error('同步物品库失败:', error);
+                    showNotification('同步物品库请求失败，请检查网络或使用插件自动同步', 'error');
+                } finally {
+                    buttons.forEach(btn => {
+                        btn.disabled = false;
+                        btn.classList.remove('is-syncing');
+                    });
+                }
+            }
 
-                return minecraftItemsPromise;
+            async function addCustomMinecraftItem(itemId) {
+                const normalized = normalizeCouponItemId(itemId);
+                const session = getAdminSession();
+                if (!normalized || !session) return;
+                try {
+                    const response = await fetch('/api/admin/minecraft-items/custom', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-Admin-Session': session
+                        },
+                        body: JSON.stringify({ action: 'add', itemId: normalized })
+                    });
+                    const data = await response.json().catch(() => ({}));
+                    if (response.ok && data.success) {
+                        applyMinecraftCatalogPayload(data);
+                        showNotification(`已将 ${normalized} 加入自定义物品库`);
+                    }
+                } catch (error) {
+                    console.warn('保存自定义物品ID失败:', error);
+                }
+            }
+
+            function ensureMinecraftItemPickerPopover() {
+                let popover = document.getElementById('mc-item-picker-popover');
+                if (popover) return popover;
+                popover = document.createElement('div');
+                popover.id = 'mc-item-picker-popover';
+                popover.className = 'mc-item-picker-popover';
+                popover.setAttribute('role', 'listbox');
+                popover.addEventListener('mousedown', (e) => {
+                    // 阻止点击下拉项时输入框提前失焦关闭浮层
+                    e.preventDefault();
+                });
+                document.body.appendChild(popover);
+
+                window.addEventListener('resize', () => {
+                    if (activeMcPickerInput) positionMinecraftItemPicker(activeMcPickerInput);
+                });
+                window.addEventListener('scroll', () => {
+                    if (activeMcPickerInput) positionMinecraftItemPicker(activeMcPickerInput);
+                }, true);
+                document.addEventListener('mousedown', (e) => {
+                    if (!activeMcPickerInput) return;
+                    if (e.target === activeMcPickerInput || popover.contains(e.target)) return;
+                    closeMinecraftItemPicker();
+                });
+                return popover;
+            }
+
+            function positionMinecraftItemPicker(input) {
+                const popover = document.getElementById('mc-item-picker-popover');
+                if (!popover || !input) return;
+                const rect = input.getBoundingClientRect();
+                const viewportH = window.innerHeight || document.documentElement.clientHeight;
+                const viewportW = window.innerWidth || document.documentElement.clientWidth;
+                const width = Math.max(rect.width, 280);
+                const left = Math.max(8, Math.min(rect.left, viewportW - width - 8));
+                const spaceBelow = viewportH - rect.bottom - 12;
+                const maxH = Math.min(290, Math.max(150, spaceBelow));
+
+                popover.style.width = `${width}px`;
+                popover.style.left = `${left}px`;
+                if (spaceBelow < 180 && rect.top > spaceBelow) {
+                    popover.style.top = 'auto';
+                    popover.style.bottom = `${viewportH - rect.top + 6}px`;
+                    popover.style.maxHeight = `${Math.min(290, rect.top - 16)}px`;
+                } else {
+                    popover.style.bottom = 'auto';
+                    popover.style.top = `${rect.bottom + 6}px`;
+                    popover.style.maxHeight = `${maxH}px`;
+                }
+            }
+
+            function closeMinecraftItemPicker() {
+                const popover = document.getElementById('mc-item-picker-popover');
+                if (popover) popover.classList.remove('is-open');
+                activeMcPickerInput = null;
+                activeMcPickerIndex = -1;
+                activeMcPickerOptions = [];
+            }
+
+            function searchMinecraftItems(rawQuery) {
+                const query = String(rawQuery || '').trim().toLowerCase();
+                const underscoreQuery = query.replace(/\s+/g, '_');
+                const matches = [];
+
+                for (let i = 0; i < latestMinecraftItems.length; i++) {
+                    const itemId = latestMinecraftItems[i];
+                    const shortId = itemId.replace(/^minecraft:/, '');
+                    const shopNames = latestMinecraftShopNameMap.get(itemId) || [];
+                    const shopText = shopNames.join(' ').toLowerCase();
+
+                    if (!query) {
+                        const boost = shopNames.length > 0 ? 0 : (latestMinecraftCustomSet.has(itemId) ? 1 : 2);
+                        matches.push({ itemId, shortId, shopNames, score: boost });
+                        continue;
+                    }
+
+                    let score = 99;
+                    if (itemId === underscoreQuery || shortId === underscoreQuery) {
+                        score = 0;
+                    } else if (shortId.startsWith(underscoreQuery) || itemId.startsWith(underscoreQuery)) {
+                        score = 1;
+                    } else if (shopText && shopText.includes(query)) {
+                        score = 2;
+                    } else if (shortId.includes(underscoreQuery) || itemId.includes(underscoreQuery)) {
+                        score = 3;
+                    } else {
+                        continue;
+                    }
+                    if (shopNames.length > 0 && score > 0) {
+                        score -= 0.25;
+                    }
+                    matches.push({ itemId, shortId, shopNames, score });
+                }
+
+                matches.sort((a, b) => a.score - b.score || a.itemId.localeCompare(b.itemId));
+                return matches.slice(0, 40);
+            }
+
+            function selectMinecraftPickerOption(input, option) {
+                if (!input || !option) return;
+                input.value = option.itemId;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+                if (option.isAddCustom) {
+                    addCustomMinecraftItem(option.itemId);
+                }
+                closeMinecraftItemPicker();
+            }
+
+            function renderMinecraftItemPicker(input) {
+                const popover = ensureMinecraftItemPickerPopover();
+                const rawQuery = input.value;
+                const normalizedQuery = normalizeCouponItemId(rawQuery);
+                const matches = searchMinecraftItems(rawQuery);
+                const options = matches.map(m => ({
+                    itemId: m.itemId,
+                    shortId: m.shortId,
+                    shopNames: m.shopNames,
+                    isCustom: latestMinecraftCustomSet.has(m.itemId),
+                    isAddCustom: false
+                }));
+
+                const exactExists = normalizedQuery && latestMinecraftItems.includes(normalizedQuery);
+                if (normalizedQuery && !exactExists) {
+                    options.push({
+                        itemId: normalizedQuery,
+                        shortId: normalizedQuery.replace(/^minecraft:/, ''),
+                        shopNames: [],
+                        isCustom: true,
+                        isAddCustom: true
+                    });
+                }
+
+                activeMcPickerInput = input;
+                activeMcPickerOptions = options;
+                activeMcPickerIndex = options.length > 0 ? 0 : -1;
+
+                popover.innerHTML = '';
+                const list = document.createElement('div');
+                list.className = 'mc-picker-list';
+
+                if (options.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'mc-picker-empty';
+                    empty.textContent = latestMinecraftItems.length
+                        ? '未找到匹配物品，可直接输入合法物品 ID（如 namespace:item_id）'
+                        : '物品库加载中…';
+                    list.appendChild(empty);
+                } else {
+                    options.forEach((opt, idx) => {
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'mc-picker-item' + (idx === activeMcPickerIndex ? ' is-active' : '') + (opt.isAddCustom ? ' mc-picker-add-custom' : '');
+                        btn.setAttribute('role', 'option');
+
+                        const main = document.createElement('span');
+                        main.className = 'mc-picker-main';
+                        const idEl = document.createElement('span');
+                        idEl.className = 'mc-picker-id';
+                        idEl.textContent = opt.isAddCustom ? `+ 使用并记住自定义 ID: ${opt.itemId}` : opt.itemId;
+                        main.appendChild(idEl);
+
+                        if (!opt.isAddCustom) {
+                            const sub = document.createElement('span');
+                            sub.className = 'mc-picker-sub';
+                            sub.textContent = opt.shopNames.length
+                                ? `商城：${opt.shopNames.join(' / ')}`
+                                : opt.shortId.replace(/_/g, ' ');
+                            main.appendChild(sub);
+                        }
+                        btn.appendChild(main);
+
+                        const badges = document.createElement('span');
+                        badges.className = 'mc-picker-badges';
+                        if (opt.shopNames.length) {
+                            const b = document.createElement('span');
+                            b.className = 'mc-picker-badge';
+                            b.textContent = '商城';
+                            badges.appendChild(b);
+                        }
+                        if (opt.isCustom && !opt.isAddCustom) {
+                            const b = document.createElement('span');
+                            b.className = 'mc-picker-badge is-custom';
+                            b.textContent = '自定义';
+                            badges.appendChild(b);
+                        }
+                        if (badges.childElementCount > 0) {
+                            btn.appendChild(badges);
+                        }
+
+                        btn.addEventListener('mouseenter', () => {
+                            activeMcPickerIndex = idx;
+                            updateMinecraftPickerActiveClass(list);
+                        });
+                        btn.addEventListener('click', () => selectMinecraftPickerOption(input, opt));
+                        list.appendChild(btn);
+                    });
+                }
+
+                popover.appendChild(list);
+                positionMinecraftItemPicker(input);
+                popover.classList.add('is-open');
+            }
+
+            function updateMinecraftPickerActiveClass(listEl) {
+                if (!listEl) return;
+                const nodes = listEl.querySelectorAll('.mc-picker-item');
+                nodes.forEach((node, idx) => {
+                    const active = idx === activeMcPickerIndex;
+                    node.classList.toggle('is-active', active);
+                    if (active) node.scrollIntoView({ block: 'nearest' });
+                });
+            }
+
+            function attachMinecraftItemPicker(input) {
+                if (!input || input.dataset.mcPickerBound === '1') return input;
+                input.dataset.mcPickerBound = '1';
+                input.autocomplete = 'off';
+                input.removeAttribute('list');
+
+                const openPicker = () => {
+                    loadMinecraftItems();
+                    renderMinecraftItemPicker(input);
+                };
+
+                input.addEventListener('focus', openPicker);
+                input.addEventListener('click', openPicker);
+                input.addEventListener('input', () => renderMinecraftItemPicker(input));
+                input.addEventListener('keydown', (e) => {
+                    if (activeMcPickerInput !== input || !activeMcPickerOptions.length) return;
+                    const listEl = document.querySelector('#mc-item-picker-popover .mc-picker-list');
+                    if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        activeMcPickerIndex = (activeMcPickerIndex + 1) % activeMcPickerOptions.length;
+                        updateMinecraftPickerActiveClass(listEl);
+                    } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        activeMcPickerIndex = (activeMcPickerIndex - 1 + activeMcPickerOptions.length) % activeMcPickerOptions.length;
+                        updateMinecraftPickerActiveClass(listEl);
+                    } else if (e.key === 'Enter' && activeMcPickerIndex >= 0) {
+                        e.preventDefault();
+                        selectMinecraftPickerOption(input, activeMcPickerOptions[activeMcPickerIndex]);
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closeMinecraftItemPicker();
+                    }
+                });
+                input.addEventListener('blur', () => {
+                    const normalized = normalizeCouponItemId(input.value);
+                    if (normalized) input.value = normalized;
+                    if (activeMcPickerInput === input) {
+                        setTimeout(() => {
+                            if (activeMcPickerInput === input && document.activeElement !== input) {
+                                closeMinecraftItemPicker();
+                            }
+                        }, 120);
+                    }
+                });
+                return input;
             }
 
             function createMinecraftItemInput(initialValue = '') {
                 const input = document.createElement('input');
                 input.type = 'text';
                 input.className = 'bundle-item-id input';
-                input.title = '输入或选择MC物品ID';
+                input.title = '输入或搜索MC物品ID / 商城商品名';
                 input.placeholder = ' ';
                 input.autocomplete = 'off';
-                input.setAttribute('list', 'minecraft-item-options');
                 input.value = normalizeCouponItemId(initialValue) || String(initialValue || '').trim();
-                input.addEventListener('change', () => {
-                    const normalized = normalizeCouponItemId(input.value);
-                    if (normalized) input.value = normalized;
-                });
+                attachMinecraftItemPicker(input);
                 return input;
             }
 
@@ -1037,6 +1437,7 @@
                 document.getElementById('coupon-item-id').value = '';
                 document.getElementById('coupon-item-amount').value = 1;
                 loadMinecraftItems();
+                attachMinecraftItemPicker(document.getElementById('coupon-item-id'));
 
                 const bundleContainer = document.getElementById('bundle-items-container');
                 if (bundleContainer) {
@@ -1049,6 +1450,7 @@
 
             // 关闭兑换码生成弹窗
             function closeGenerateCouponModal() {
+                closeMinecraftItemPicker();
                 closeDialog('generate-coupon-modal');
             }
 
@@ -1160,6 +1562,7 @@
 
                         // 刷新兑换码列表
                         await refreshShop({ silent: true });
+                        loadMinecraftItems({ force: true });
                     } else {
                         showNotification(data.message, 'error');
                     }

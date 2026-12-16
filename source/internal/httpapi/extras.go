@@ -140,6 +140,9 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "商品图片数据不合法或过大"})
 			return
 		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
 			file, _, err = r.FormFile("image")
@@ -659,18 +662,21 @@ func (s *Server) probeStatusFallback(ctx context.Context, host string, port int,
 		api := api
 		go func() {
 			data, err := s.fetchStatusAPI(fallbackCtx, api, host, port, omitPortForSRV)
-			if err == nil {
-				select {
-				case results <- data:
-				case <-fallbackCtx.Done():
-				}
+			if err != nil {
+				data = nil
+			}
+			select {
+			case results <- data:
+			case <-fallbackCtx.Done():
 			}
 		}()
 	}
 	for range apis {
 		select {
 		case result := <-results:
-			return result
+			if result != nil {
+				return result
+			}
 		case <-fallbackCtx.Done():
 			return nil
 		}

@@ -337,10 +337,14 @@
                                         <option value="bundle">礼包（多个物品）</option>
                                     </select>
                                 </div>
+                                <div class="mc-catalog-bar" data-mc-catalog-bar>
+                                    <span class="mc-catalog-status" data-mc-catalog-status>物品库加载中…</span>
+                                    <button class="mc-catalog-sync-btn" onclick="syncMinecraftItemsCatalog(this)" type="button"><i aria-hidden="true" class="fas fa-rotate"></i> <span>同步物品库</span></button>
+                                </div>
                                 <div class="input-group" id="coupon-item-group" style="display:none">
                                     <label>物品</label>
                                     <div class="bundle-item">
-                                        <div class="group bundle-field select-field"><input autocomplete="off" class="bundle-item-id input" id="coupon-item-id" list="minecraft-item-options" placeholder=" " title="输入或选择MC物品ID" type="text"><span class="highlight"></span><span class="bar"></span><label for="coupon-item-id">MC物品ID</label></div>
+                                        <div class="group bundle-field select-field"><input autocomplete="off" class="bundle-item-id input" data-mc-item-picker="true" id="coupon-item-id" placeholder=" " title="输入或搜索MC物品ID / 商城商品名" type="text"><span class="highlight"></span><span class="bar"></span><label for="coupon-item-id">MC物品ID</label></div>
                                         <div class="group bundle-field"><input class="bundle-item-amount input" id="coupon-item-amount" min="1" placeholder=" " title="数量" type="number" value="1"><span class="highlight"></span><span class="bar"></span><label for="coupon-item-amount">数量</label></div>
                                     </div>
                                 </div>
@@ -348,7 +352,7 @@
                                     <label>礼包物品</label>
                                     <div id="bundle-items-container">
                                         <div class="bundle-item">
-                                            <div class="group bundle-field select-field"><input autocomplete="off" class="bundle-item-id input" list="minecraft-item-options" placeholder=" " title="输入或选择MC物品ID" type="text"><span class="highlight"></span><span class="bar"></span><label>MC物品ID</label>
+                                            <div class="group bundle-field select-field"><input autocomplete="off" class="bundle-item-id input" data-mc-item-picker="true" placeholder=" " title="输入或搜索MC物品ID / 商城商品名" type="text"><span class="highlight"></span><span class="bar"></span><label>MC物品ID</label>
                                             </div>
                                             <div class="group bundle-field"><input class="bundle-item-amount input" min="1" placeholder=" " title="数量" type="number" value="1"><span class="highlight"></span><span class="bar"></span><label>数量</label>
                                             </div><button class="bundle-remove" onclick="removeBundleItem(this)" aria-label="移除此物品" title="移除此物品" type="button"><i aria-hidden="true" class="fas fa-trash-can"></i></button>
@@ -356,7 +360,6 @@
                                     </div>
                                     <button class="server-button small" onclick="addBundleItem()" type="button"><i aria-hidden="true" class="fas fa-plus"></i> 添加物品</button>
                                 </div>
-                                <datalist id="minecraft-item-options"></datalist>
                                 <div class="group"><input class="input" id="coupon-expires" required type="date"><span class="highlight"></span><span class="bar"></span><label for="coupon-expires">过期时间</label></div>
                                 <div class="group"><input class="input" id="coupon-designated" placeholder=" " title="玩家用户名" type="text"><span class="highlight"></span><span class="bar"></span><label for="coupon-designated">指定玩家（可选）</label></div>
                                 <div class="input-group">
@@ -406,8 +409,12 @@
                                 <h2 id="item-modal-title">添加商品</h2>
                             </div>
                             <div class="modal-body">
+                                <div class="mc-catalog-bar" data-mc-catalog-bar>
+                                    <span class="mc-catalog-status" data-mc-catalog-status>物品库加载中…</span>
+                                    <button class="mc-catalog-sync-btn" onclick="syncMinecraftItemsCatalog(this)" type="button"><i aria-hidden="true" class="fas fa-rotate"></i> <span>同步物品库</span></button>
+                                </div>
                                 <div class="group item-field-half"><input class="input" id="item-name" placeholder=" " title="输入商品名称" type="text"><span class="highlight"></span><span class="bar"></span><label for="item-name">商品名称</label></div>
-                                <div class="group item-field-half"><input class="input" id="item-id" placeholder=" " title="例如: minecraft:diamond" type="text"><span class="highlight"></span><span class="bar"></span><label for="item-id">物品ID</label></div>
+                                <div class="group item-field-half"><input autocomplete="off" class="input" data-mc-item-picker="true" id="item-id" placeholder=" " title="输入或搜索MC物品ID（例如: minecraft:diamond）" type="text"><span class="highlight"></span><span class="bar"></span><label for="item-id">物品ID</label></div>
                                 <div class="group item-field-number"><input class="input" id="item-amount" min="1" placeholder=" " title="输入物品数量" type="number" value="1"><span class="highlight"></span><span class="bar"></span><label for="item-amount">物品数量</label></div>
                                 <div class="group item-field-number"><input class="input" id="item-points" placeholder=" " title="输入积分值" type="number"><span class="highlight"></span><span class="bar"></span><label for="item-points">所需积分</label></div>
                                 <div class="group item-field-number item-field-stock"><input class="input" id="item-stock" placeholder=" " title="输入库存数量" type="number"><span class="highlight"></span><span class="bar"></span><label for="item-stock">库存数量</label></div>
@@ -809,7 +816,7 @@
           <div class="admin-field wide">
             <label>GitHub 新版本检测（仅检测，不自动升级）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.8（尚未检测）</span>
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.0.9（尚未检测）</span>
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
             </div>
@@ -869,9 +876,7 @@
                         <div class="admin-field">
                             <label for="plugin-token-scope">插件权限</label>
                             <select id="plugin-token-scope">
-                                <option value="all">统一插件（白名单 + 兑换码）</option>
-                                <option value="whitelist">白名单（旧插件兼容）</option>
-                                <option value="coupon.redeem">兑换码（旧插件兼容）</option>
+                                <option value="all">统一插件 GBCPlugin（白名单 + 兑换码）</option>
                             </select>
                         </div>
                         <div class="admin-field">

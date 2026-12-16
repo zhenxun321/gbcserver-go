@@ -69,14 +69,27 @@ var statusMonitorConfigDefaults = map[string]string{
 	"statusAlertRecoveryEnabled": "true",
 }
 
+func (s *Server) fallbackAdminConfig() (adminPath, username, passwordHash, totpSecret string) {
+	s.adminConfigMu.RLock()
+	defer s.adminConfigMu.RUnlock()
+	return s.Config.AdminPath, s.Config.AdminUsername, s.Config.AdminPasswordHash, s.Config.AdminTOTPSecret
+}
+
+func (s *Server) updateFallbackAdminConfig(fn func(cfg *Config)) {
+	s.adminConfigMu.Lock()
+	defer s.adminConfigMu.Unlock()
+	fn(&s.Config)
+}
+
 func (s *Server) adminConfigured() bool {
 	username, _, _ := s.configStore.Get(context.Background(), "adminUsername")
 	hash, _, _ := s.configStore.Get(context.Background(), "adminPasswordHash")
+	_, fallbackUsername, fallbackHash, _ := s.fallbackAdminConfig()
 	if strings.TrimSpace(username) == "" {
-		username = s.Config.AdminUsername
+		username = fallbackUsername
 	}
 	if strings.TrimSpace(hash) == "" {
-		hash = s.Config.AdminPasswordHash
+		hash = fallbackHash
 	}
 	return strings.TrimSpace(username) != "" && strings.TrimSpace(hash) != ""
 }
@@ -89,13 +102,15 @@ func (s *Server) adminTOTPSecret(ctx context.Context) (string, error) {
 	if exists {
 		return strings.TrimSpace(secret), nil
 	}
-	return strings.TrimSpace(s.Config.AdminTOTPSecret), nil
+	_, _, _, fallbackSecret := s.fallbackAdminConfig()
+	return strings.TrimSpace(fallbackSecret), nil
 }
 
 func (s *Server) configuredAdminPath(ctx context.Context) string {
 	adminPath, _, err := s.configStore.Get(ctx, "adminPath")
 	if err != nil || strings.TrimSpace(adminPath) == "" {
-		adminPath = s.Config.AdminPath
+		fallbackPath, _, _, _ := s.fallbackAdminConfig()
+		adminPath = fallbackPath
 	}
 	adminPath = path.Clean("/" + strings.TrimSpace(adminPath))
 	if adminPath == "/" {
@@ -177,10 +192,13 @@ func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.Config.AdminUsername, s.Config.AdminPasswordHash = input.Username, string(hash)
-	if input.TOTPSecret != "" {
-		s.Config.AdminTOTPSecret = initialValues["adminTOTPSecret"]
-	}
+	s.updateFallbackAdminConfig(func(cfg *Config) {
+		cfg.AdminUsername = input.Username
+		cfg.AdminPasswordHash = string(hash)
+		if input.TOTPSecret != "" {
+			cfg.AdminTOTPSecret = initialValues["adminTOTPSecret"]
+		}
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "管理员初始化完成"})
 }
 
@@ -252,7 +270,8 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 	if configured, ok := allCfg["adminPasswordHash"]; ok {
 		result["adminPasswordConfigured"] = strings.TrimSpace(configured) != ""
 	} else {
-		result["adminPasswordConfigured"] = strings.TrimSpace(s.Config.AdminPasswordHash) != ""
+		_, _, fallbackHash, _ := s.fallbackAdminConfig()
+		result["adminPasswordConfigured"] = strings.TrimSpace(fallbackHash) != ""
 	}
 	totpSecret, err := s.adminTOTPSecret(ctx)
 	if err != nil {
@@ -735,18 +754,20 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reloadRequired = len(updates) > 0
-		if value, ok := updates["adminPath"]; ok {
-			s.Config.AdminPath = value
-		}
-		if value, ok := updates["adminUsername"]; ok {
-			s.Config.AdminUsername = value
-		}
-		if value, ok := updates["adminPasswordHash"]; ok {
-			s.Config.AdminPasswordHash = value
-		}
-		if value, ok := updates["adminTOTPSecret"]; ok {
-			s.Config.AdminTOTPSecret = value
-		}
+		s.updateFallbackAdminConfig(func(cfg *Config) {
+			if value, ok := updates["adminPath"]; ok {
+				cfg.AdminPath = value
+			}
+			if value, ok := updates["adminUsername"]; ok {
+				cfg.AdminUsername = value
+			}
+			if value, ok := updates["adminPasswordHash"]; ok {
+				cfg.AdminPasswordHash = value
+			}
+			if value, ok := updates["adminTOTPSecret"]; ok {
+				cfg.AdminTOTPSecret = value
+			}
+		})
 	}
 	config, err := s.adminConfigSnapshot(r.Context())
 	if err != nil {

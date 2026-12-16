@@ -237,11 +237,11 @@ func (g *gzipResponseWriter) decide(statusCode int, sniff []byte) {
 		return
 	}
 	g.decided = true
-	if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified || (statusCode >= 100 && statusCode < 200) {
+	if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified || statusCode == http.StatusPartialContent || (statusCode >= 100 && statusCode < 200) {
 		return
 	}
 	headers := g.ResponseWriter.Header()
-	if headers.Get("Content-Encoding") != "" {
+	if headers.Get("Content-Encoding") != "" || headers.Get("Content-Range") != "" {
 		return
 	}
 	ct := headers.Get("Content-Type")

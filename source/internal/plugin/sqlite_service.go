@@ -10,8 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
+
+	"gbcserver/source/internal/store"
 )
 
 // SQLiteService 将白名单在线状态和兑换码事务落在规范化 SQLite 中。
@@ -657,8 +661,14 @@ func (s *SQLiteService) consumeCoupon(ctx context.Context, tx *sql.Tx, username,
 		return couponDenied("兑换码没有可发放物品"), nil
 	}
 	if oneTimeUse {
-		if _, err := tx.ExecContext(ctx, "UPDATE coupons SET used = 1 WHERE code = ? AND used = 0", code); err != nil {
+		result, err := tx.ExecContext(ctx, "UPDATE coupons SET used = 1 WHERE code = ? AND used = 0", code)
+		if err != nil {
 			return CouponResult{}, err
+		}
+		if affected, err := result.RowsAffected(); err != nil {
+			return CouponResult{}, err
+		} else if affected == 0 {
+			return couponDenied("兑换码已被使用"), nil
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -692,5 +702,69 @@ type couponResultSnapshot struct {
 	Items    []CouponReward `json:"items"`
 }
 
+var pluginItemIDPattern = regexp.MustCompile(`^[a-z0-9_.-]+(?::[a-z0-9_.-]+)?$`)
+
+type syncedItemCatalogPayload struct {
+	Items        []string `json:"items"`
+	Source       string   `json:"source"`
+	SourceDetail string   `json:"sourceDetail"`
+	ServerID     string   `json:"serverId,omitempty"`
+	UpdatedAt    string   `json:"updatedAt"`
+}
+
+// SyncItemCatalog 将 Minecraft 插件上报的服务端实时物品 ID 列表规范化后持久化到 app_config。
+func (s *SQLiteService) SyncItemCatalog(ctx context.Context, serverID, serverVersion string, items []string) (int, error) {
+	if s == nil || s.DB == nil {
+		return 0, errors.New("plugin SQLite service 未初始化")
+	}
+	seen := make(map[string]struct{}, len(items))
+	normalized := make([]string, 0, len(items))
+	for _, raw := range items {
+		cleaned := strings.ToLower(strings.TrimSpace(raw))
+		cleaned = strings.Join(strings.Fields(cleaned), "_")
+		if cleaned == "" || strings.Count(cleaned, ":") > 1 || !pluginItemIDPattern.MatchString(cleaned) {
+			continue
+		}
+		if !strings.Contains(cleaned, ":") {
+			cleaned = "minecraft:" + cleaned
+		}
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		normalized = append(normalized, cleaned)
+	}
+	if len(normalized) == 0 {
+		return 0, errors.New("没有有效的物品 ID")
+	}
+	sort.Strings(normalized)
+	detail := strings.TrimSpace(serverVersion)
+	if len(detail) > 96 {
+		detail = detail[:96]
+	}
+	if detail == "" {
+		detail = strings.TrimSpace(serverID)
+	}
+	if detail == "" {
+		detail = "Minecraft 插件"
+	}
+	payload, err := json.Marshal(syncedItemCatalogPayload{
+		Items:        normalized,
+		Source:       "plugin",
+		SourceDetail: detail,
+		ServerID:     strings.TrimSpace(serverID),
+		UpdatedAt:    s.now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return 0, err
+	}
+	cfgStore := store.NewConfigStore(s.DB, s.ReadDB)
+	if err := cfgStore.Set(ctx, "minecraftItemsCatalog", string(payload)); err != nil {
+		return 0, err
+	}
+	return len(normalized), nil
+}
+
 var _ WhitelistService = (*SQLiteService)(nil)
 var _ CouponService = (*SQLiteService)(nil)
+var _ ItemCatalogService = (*SQLiteService)(nil)
