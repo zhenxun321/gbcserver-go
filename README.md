@@ -22,7 +22,37 @@ Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases) 下载对应平台的 ZIP 并解压。ZIP 内的主程序名为 `gbcserver.exe`（Windows）或 `gbcserver`（Linux）：
+### 一键自动安装（推荐，支持交互式向导与无人值守）
+
+在终端中运行以下命令即可启动**交互式安装向导**（逐步引导选择版本、下载代理、安装/数据目录、HTTP 端口、启动或 `systemd` 服务方式，支持升级与卸载；一路回车即按默认完成）：
+
+Linux / macOS / BSD：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.sh | sh
+```
+
+无人值守（附加 `-y` / `--yes` 跳过交互，适合自动化脚本）：
+
+```sh
+# 无人值守：设为 8080 端口并后台启动
+curl -fsSL https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.sh | sh -s -- --yes --port 8080 --start
+
+# 无人值守：Linux root 安装为 systemd 系统服务并立即启动
+curl -fsSL https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.sh | sudo sh -s -- --yes --systemd
+```
+
+Windows PowerShell（支持 5.1 与 7+，默认进入交互式向导）：
+
+```powershell
+irm https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.ps1 | iex
+```
+
+如需在 Windows 上无人值守安装，可先设置环境变量（例如 `$env:GBC_NONINTERACTIVE='1'; $env:GBC_HTTP_PORT='8080'; $env:GBC_START='1'`），或下载 `install.ps1` 后运行 `.\install.ps1 -Yes ...`（`.\install.ps1 -Help` 查看全部选项）。
+
+### 手动安装
+
+也可直接从 [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases) 下载对应平台的 ZIP 并解压。ZIP 内的主程序名为 `gbcserver.exe`（Windows）或 `gbcserver`（Linux）：
 
 ```powershell
 .\gbcserver.exe start --tray

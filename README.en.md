@@ -22,7 +22,37 @@ Gbcserver-Go provides player login, check-ins, a points shop, server status, and
 
 ## Install
 
-Download and extract the ZIP for your platform from [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases). The executable inside the ZIP is named `gbcserver.exe` on Windows and `gbcserver` on Linux:
+### Quick auto-install (recommended, interactive & unattended)
+
+Run the command below in a terminal to launch the **interactive installation wizard** (guides you through version, mirror, install/data directories, HTTP port, startup/systemd mode, and upgrade/uninstall; press Enter to accept defaults):
+
+Linux / macOS / BSD:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.sh | sh
+```
+
+Unattended mode (pass `-y` / `--yes` to skip prompts):
+
+```sh
+# Unattended: set HTTP port to 8080 and start in the background
+curl -fsSL https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.sh | sh -s -- --yes --port 8080 --start
+
+# Unattended: install and start as a Linux systemd service (root)
+curl -fsSL https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.sh | sudo sh -s -- --yes --systemd
+```
+
+Windows PowerShell (5.1 & 7+, interactive wizard by default):
+
+```powershell
+irm https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.ps1 | iex
+```
+
+For unattended Windows installs via `irm | iex`, set environment variables beforehand (e.g., `$env:GBC_NONINTERACTIVE='1'; $env:GBC_HTTP_PORT='8080'; $env:GBC_START='1'`), or download `install.ps1` and run `.\install.ps1 -Yes ...` (`.\install.ps1 -Help` for all options).
+
+### Manual install
+
+Alternatively, download and extract the ZIP for your platform from [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases). The executable inside the ZIP is named `gbcserver.exe` on Windows and `gbcserver` on Linux:
 
 ```powershell
 .\gbcserver.exe start --tray
