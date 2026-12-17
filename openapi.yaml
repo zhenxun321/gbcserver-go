@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: GBC Server API
-  version: 1.0.7
+  version: 1.1.1
   description: >-
-    GBC Server v1.0.7 HTTP 契约。除 GET /healthz 与静态资源外，所有 Web/Admin API
+    GBC Server v1.1.1 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
     默认采用 POST-only 模式（allowLegacyGetAPI=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
-    Web（支持 HTTP/2）、内网白名单和内网兑换使用独立 listener；插件 listener
-    使用内网 HTTP 并采用非阻塞后台重试，仅供受信私网连接。管理员页面入口可由管理员配置，不属于 API 路径。
+    Web（支持 HTTP/2）与内网统一插件端口（默认 127.0.0.1:18094，默认关闭旧版独立 18095 couponListen）使用独立 listener；
+    统一插件 GBCPlugin 通过内网 HTTP 接入并采用握手就绪机制（/handshake 与 /heartbeat 动态心跳超时），仅供受信私网连接。
+    管理员页面入口可由管理员配置，不属于 API 路径。
 servers:
   - url: http://localhost:80
     description: Web/API listener（默认为 0.0.0.0:80）
@@ -15,6 +16,7 @@ tags:
   - name: Player
   - name: Admin
   - name: Legacy
+  - name: Plugin Unified
   - name: Plugin Whitelist
   - name: Plugin Coupons
 paths:
@@ -33,9 +35,10 @@ paths:
                   status: { type: string, const: ok }
         '503': { description: 数据库不可用 }
   /api/publicConfig:
-    get:
+    post:
       tags: [Web]
       summary: 读取公开开关与上传限制 / Read public feature switches and upload limits
+      description: 默认 POST-only；开启 allowLegacyGetAPI=true 时兼容 GET。
       responses:
         '200':
           description: '不含密钥的公开配置与上传限制。English: Public configuration and upload limits without secrets.'
@@ -77,18 +80,18 @@ paths:
   /api/adminLogin:
     post:
       tags: [Admin]
-      summary: 管理员账户、密码和 TOTP 登录
+      summary: 管理员账户、密码和可选 TOTP 登录
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [name, passwd, totp]
+              required: [name, passwd]
               properties:
                 name: { type: string }
                 passwd: { type: string, format: password }
-                totp: { type: string, minLength: 6, maxLength: 8 }
+                totp: { type: string, minLength: 6, maxLength: 8, description: 仅在已启用双重验证时需要 }
       responses:
         '200':
           description: 登录结果及独立管理员会话
@@ -102,9 +105,9 @@ paths:
                       session: { type: string }
         '429': { description: 来源 IP 登录尝试被限流 }
   /api/admin/status:
-    get:
+    post:
       tags: [Admin]
-      summary: 查询管理员初始化状态
+      summary: 查询管理员初始化状态（开启 allowLegacyGetAPI=true 时兼容 GET）
       description: 不返回管理员安全入口路径。
       responses:
         '200':
@@ -117,6 +120,161 @@ paths:
                 properties:
                   success: { type: boolean, const: true }
                   initialized: { type: boolean }
+  /api/admin/totp/begin:
+    post:
+      tags: [Admin]
+      summary: 发起管理员 TOTP 绑定或换绑
+      description: 密钥暂存于当前管理员会话，确认验证码前不落库；换绑已有密钥时需提供 currentCode。
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                secret: { type: string, description: 可选自定义 Base32 密钥；留空随机生成 }
+                currentCode: { type: string, description: 换绑已有 TOTP 时必填的当前验证码 }
+      responses:
+        '200': { description: 返回待确认密钥与本地生成的二维码 data URL }
+        '400': { description: 请求或密钥格式无效 }
+        '401': { description: 管理员会话无效或当前验证码错误 }
+        '429': { description: 失败次数过多被限流 }
+  /api/admin/totp/confirm:
+    post:
+      tags: [Admin]
+      summary: 确认并持久化管理员 TOTP 绑定
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, description: 新绑定密钥生成的 6 位验证码 }
+      responses:
+        '200': { description: 启用或换绑成功 }
+        '401': { description: 会话无效或验证码错误 }
+  /api/admin/totp/disable:
+    post:
+      tags: [Admin]
+      summary: 关闭管理员 TOTP 双重验证
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code]
+              properties:
+                password: { type: string, format: password }
+                code: { type: string }
+      responses:
+        '200': { description: 已关闭双重验证 }
+        '401': { description: 密码或验证码错误 }
+  /api/admin/security/lockouts:
+    post:
+      tags: [Admin]
+      summary: 查询或解除当前登录失败锁定列表（开启 allowLegacyGetAPI=true 时兼容 GET 查询）
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action: { type: string, enum: [list, unlock], description: 省略或 list 查询当前锁定；unlock 解除指定或全部锁定 }
+                scope: { type: string, enum: [web, admin, all], description: 解除范围（web 玩家端、admin 管理端或全部） }
+                key: { type: string, description: 指定解除的锁定键；留空则清空对应 scope 全部锁定 }
+      responses:
+        '200': { description: 返回当前有效锁定列表（unlock 时附带 unlocked 数量） }
+        '401': { description: 管理员会话无效 }
+  /api/admin/mail/preview:
+    post:
+      tags: [Admin]
+      summary: 预览指定场景的邮件模板渲染结果
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scene]
+              properties:
+                scene: { type: string, enum: [register, reset, statusOutage, statusRecovery] }
+                template: { type: object, additionalProperties: true, description: 可选草稿模板；省略时使用已保存模板 }
+      responses:
+        '200': { description: 返回渲染后的主题、HTML 与纯文本 }
+        '401': { description: 管理员会话无效 }
+  /api/admin/mail/test:
+    post:
+      tags: [Admin]
+      summary: 发送指定场景的测试邮件
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to, scene]
+              properties:
+                to: { type: string, format: email }
+                scene: { type: string, enum: [register, reset, statusOutage, statusRecovery] }
+                template: { type: object, additionalProperties: true }
+      responses:
+        '200': { description: 测试邮件发送结果 }
+        '401': { description: 管理员会话无效 }
+  /api/admin/minecraft-items:
+    get:
+      tags: [Admin]
+      summary: 获取管理员可用的 Minecraft 物品库（含插件同步/在线同步/内置库与自定义物品）
+      security: [{ AdminSession: [] }]
+      responses:
+        '200': { description: 返回合并后的 items、customItems、shopItems 与 meta 元数据 }
+        '401': { description: 管理员会话无效 }
+  /api/admin/minecraft-items/sync:
+    post:
+      tags: [Admin]
+      summary: 手动导入物品列表或在线同步最新 Minecraft 物品库
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                items: { type: array, maxItems: 20000, items: { type: string }, description: 传入时作为手动导入列表；省略时在线拉取最新物品库 }
+                sourceDetail: { type: string }
+      responses:
+        '200': { description: 同步成功并返回最新物品库 }
+        '401': { description: 管理员会话无效 }
+        '502': { description: 在线拉取物品库失败 }
+  /api/admin/minecraft-items/custom:
+    post:
+      tags: [Admin]
+      summary: 添加或移除自定义 Minecraft 物品 ID（最多 2000 项）
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemId]
+              properties:
+                action: { type: string, enum: [add, remove], default: add }
+                itemId: { type: string }
+      responses:
+        '200': { description: 更新成功并返回最新物品库 }
+        '400': { description: 物品 ID 不合法或超过上限 }
+        '401': { description: 管理员会话无效 }
   /api/admin/setup:
     post:
       tags: [Admin]
@@ -172,10 +330,13 @@ paths:
                 adminUsername: { type: string, minLength: 1 }
                 adminPassword: { type: string, format: password, minLength: 8, maxLength: 72 }
                 adminTOTPSecret: { type: string }
-                whitelistListen: { type: string, example: '127.0.0.1:18094' }
-                couponListen: { type: string, example: '127.0.0.1:18095' }
+                whitelistListen: { type: string, example: '127.0.0.1:18094', description: 统一内网插件监听地址（GBCPlugin 默认接入端口） }
+                couponListen: { type: string, example: '', description: 历史独立兑换插件监听地址（v1.1.1 起默认留空关闭；统一由 whitelistListen 18094 提供） }
                 bodyLimitBytes: { type: string }
-                serverID: { type: string, description: 白名单和兑换 token 共用的稳定游戏服标识；须与两种 token 的 server_id 一致 }
+                serverID: { type: string, description: 统一插件 token 共用的稳定游戏服标识；须与 token 的 server_id 一致 }
+                logMaxSizeMB: { type: string, example: '10', description: 'gbcserver.log 单文件体积上限（MB，范围 1-500，默认 10，保存即热生效）。' }
+                logMaxBackups: { type: string, example: '5', description: '历史轮转日志保留份数（范围 0-100，默认 5，保存即热生效）。' }
+                logMaxAgeDays: { type: string, example: '14', description: '历史日志自动清理天数（范围 1-365，默认 14，保存即热生效）。' }
                 shopEnabled: { type: string, enum: ['true', 'false'], description: '是否启用积分商城（默认 true）。English: Enables the points shop; defaults to true.' }
                 portWebhookEnabled: { type: string, enum: ['true', 'false'], description: '是否启用线路端口更新 Webhook（默认 false）。English: Enables the port update webhook; defaults to false.' }
                 webhookPath: { type: string, description: '线路端口更新 Webhook 路径（默认 /webhook/update-port）。English: Port update webhook path; defaults to /webhook/update-port.' }
@@ -683,14 +844,52 @@ paths:
         '200': { description: 入服状态 }
         '403': { description: 登录尝试无效、server_id 不匹配或来源不允许 }
         '503': { description: 白名单服务不可用 }
+  /handshake:
+    servers:
+      - url: http://localhost:18094
+        description: 统一内网插件 listener（GBCPlugin）
+    post:
+      tags: [Plugin Unified]
+      summary: MC 插件握手就绪与元数据上报
+      description: 严格校验 Content-Type: application/json 并拒绝尾随 JSON；将插件守护状态由“监听中 · 等待 MC 握手”切换为就绪，并登记动态心跳超时基准 max(90s, 3×heartbeatIntervalSeconds)。
+      security:
+        - PluginToken: []
+        - WhitelistToken: []
+        - CouponToken: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                serverVersion: { type: string }
+                pluginVersion: { type: string }
+                heartbeatIntervalSeconds: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 握手成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  serverId: { type: string }
+                  protocol: { type: integer }
+        '400': { description: JSON 格式无效或含尾随内容 }
+        '403': { description: 来源不允许、权限不足或 server_id 不匹配 }
+        '415': { description: Content-Type 非 application/json }
   /heartbeat:
     servers:
       - url: http://localhost:18094
-        description: 内网白名单 listener
+        description: 统一内网插件 listener（GBCPlugin）
     post:
       tags: [Plugin Whitelist]
-      summary: 更新在线玩家租约
-      security: [{ WhitelistToken: [] }]
+      summary: 更新在线玩家租约并续期 MC 握手保活
+      security:
+        - PluginToken: []
+        - WhitelistToken: []
       requestBody:
         required: true
         content:
@@ -703,6 +902,8 @@ paths:
                   type: array
                   maxItems: 5000
                   items: { type: string }
+                serverVersion: { type: string, description: 可选，用于 Go 服务端重载后自动恢复服务端版本元数据 }
+                heartbeatIntervalSeconds: { type: integer, minimum: 1, description: 可选，用于动态计算心跳超时阈值 }
       responses:
         '200': { description: 心跳和被拒绝玩家列表 }
         '403': { description: 来源不允许或 server_id 不匹配 }
@@ -710,11 +911,13 @@ paths:
   /logout/{username}:
     servers:
       - url: http://localhost:18094
-        description: 内网白名单 listener
+        description: 统一内网插件 listener（GBCPlugin）
     post:
       tags: [Plugin Whitelist]
       summary: 结束玩家在线租约
-      security: [{ WhitelistToken: [] }]
+      security:
+        - PluginToken: []
+        - WhitelistToken: []
       parameters:
         - name: username
           in: path
@@ -724,6 +927,46 @@ paths:
         '200': { description: 登出结果 }
         '403': { description: 来源不允许或 server_id 不匹配 }
         '503': { description: 白名单服务不可用 }
+  /items/sync:
+    servers:
+      - url: http://localhost:18094
+        description: 统一内网插件 listener（GBCPlugin）
+    post:
+      tags: [Plugin Unified]
+      summary: 同步游戏服可用 Minecraft 物品库
+      description: 请求体上限 2 MiB，物品数量限制 1–20000 项。
+      security:
+        - PluginToken: []
+        - WhitelistToken: []
+        - CouponToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                serverVersion: { type: string }
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 20000
+                  items: { type: string }
+      responses:
+        '200':
+          description: 物品库同步成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  count: { type: integer }
+        '400': { description: 请求无效或物品列表为空/超限 }
+        '403': { description: 来源不允许或 server_id 不匹配 }
+        '413': { description: 请求体超过 2 MiB }
+        '503': { description: 服务不可用 }
 components:
   securitySchemes:
     WebSession:
@@ -736,16 +979,21 @@ components:
       in: header
       name: X-Admin-Session
       description: 独立管理员 session；不能代替玩家 session。
+    PluginToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: 统一插件 GBCPlugin 使用的每服独立 all scope Bearer Token（推荐）。
     WhitelistToken:
       type: http
       scheme: bearer
       bearerFormat: opaque
-      description: 每个游戏服独立的 whitelist scope token。
+      description: 兼容保留的 whitelist scope token。
     CouponToken:
       type: http
       scheme: bearer
       bearerFormat: opaque
-      description: 与白名单隔离的 coupon.redeem scope token。
+      description: 兼容保留的 coupon.redeem scope token。
   parameters:
     Username:
       name: username

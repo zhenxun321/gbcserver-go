@@ -5,6 +5,6 @@ $executable = Join-Path $PSScriptRoot 'gbcserver.exe'
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
     $executable = Join-Path $PSScriptRoot 'bin/gbcserver.exe'
 }
-$dataDirectory = Join-Path $PSScriptRoot 'data'
+$dataDirectory = Join-Path $PSScriptRoot 'gbcserver'
 & $executable web-serve --data-dir $dataDirectory @args
 exit $LASTEXITCODE

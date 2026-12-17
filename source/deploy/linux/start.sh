@@ -1,5 +1,5 @@
 #!/bin/sh
-# 一体启动 Web/API、白名单 listener 和兑换 listener；插件 JAR 仍由 Leaves/Paper 加载。
+# 一体启动 Web/API 与统一插件 listener（默认 18094）；插件 JAR 仍由 Spigot/Paper/Purpur/Leaves/Folia 加载。
 set -eu
 package_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 executable="$package_dir/gbcserver"

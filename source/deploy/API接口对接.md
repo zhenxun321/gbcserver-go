@@ -8,13 +8,13 @@
 | --- | --- | --- |
 | Web/API HTTP | `0.0.0.0:80` | 网页静态资源、账户、商城、管理接口和健康检查。 |
 | Web/API HTTPS | `0.0.0.0:443`（证书有效时） | 与 HTTP 同时启动，使用 data 中的 TLS 证书。 |
-| 统一插件 listener（`GBCPlugin`） | `127.0.0.1:18094` | `GBCPlugin` 单端口内网接口：白名单登录校验、入服确认、在线心跳、登出、`/api` 兑换码与 `/items/sync` 物品库同步。 |
+| 统一插件 listener（`GBCPlugin`） | `127.0.0.1:18094` | `GBCPlugin` 单端口内网接口：`/handshake` 握手就绪、白名单登录校验、入服确认、在线心跳、登出、`/api` 兑换码与 `/items/sync` 物品库同步（默认已停用旧版独立 `18095` `couponListen` 端口）。 |
 
-实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 默认绑定 `0.0.0.0`（可在管理端改为 `webListenHost`，如反代后改为 `127.0.0.1`），支持 `httpPort=0` 关闭明文 HTTP、`redirectHTTPS` 308 跳转与 HTTPS HTTP/2 多路复用；白名单与兑换 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网（可选配置 `pluginAllowedCIDRs` 进一步限定来源网段），不信任 `X-Forwarded-For`。插件 listener 采用非阻塞后台启动与每 15 秒独立重试，不经公网反向代理。
+实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 默认绑定 `0.0.0.0`（可在管理端改为 `webListenHost`，如反代后改为 `127.0.0.1`），支持 `httpPort=0` 关闭明文 HTTP、`redirectHTTPS` 308 跳转与 HTTPS HTTP/2 多路复用；内网插件 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网（可选配置 `pluginAllowedCIDRs` 进一步限定来源网段），不信任 `X-Forwarded-For`。插件端口绑定后进入「监听中 · 等待 MC 握手」状态，需与 `GBCPlugin` 完成 `/handshake` 或 `/heartbeat` 握手保活后才标记为就绪；支持动态心跳超时 `max(90s, 3×heartbeatIntervalSeconds)`，不经公网反向代理。
 
-> **请求方法说明（默认全面 POST）**：除 `GET /healthz`、静态资源与页面外，其余所有 Web/API 与管理端接口默认仅接受 `POST`（`allowLegacyGetAPI=false`），同时支持旧版 `GET`/`PUT`/`DELETE` 仅在管理端显式开启 `allowLegacyGetAPI=true` 时生效。Session 默认仅通过 `X-Web-Session` / `X-Admin-Session` 请求头传递（`allowLegacyQuerySession=false`）。
+> **请求方法说明（默认全面 POST）**：除 `GET /healthz`、`GET /api/admin/minecraft-items`、静态资源与页面外，其余所有 Web/API 与管理端接口默认仅接受 `POST`（`allowLegacyGetAPI=false`），同时支持旧版 `GET`/`PUT`/`DELETE` 仅在管理端显式开启 `allowLegacyGetAPI=true` 时生效。Session 默认仅通过 `X-Web-Session` / `X-Admin-Session` 请求头传递（`allowLegacyQuerySession=false`）。
 >
-> **English:** Except for `GET /healthz` and static pages/assets, all Web and Admin API endpoints default to `POST`-only (`allowLegacyGetAPI=false`); legacy `GET`/`PUT`/`DELETE` methods require explicitly enabling `allowLegacyGetAPI=true`. Sessions are sent via `X-Web-Session` / `X-Admin-Session` headers by default (`allowLegacyQuerySession=false`).
+> **English:** Except for `GET /healthz`, `GET /api/admin/minecraft-items`, and static pages/assets, all Web and Admin API endpoints default to `POST`-only (`allowLegacyGetAPI=false`); legacy `GET`/`PUT`/`DELETE` methods require explicitly enabling `allowLegacyGetAPI=true`. Sessions are sent via `X-Web-Session` / `X-Admin-Session` headers by default (`allowLegacyQuerySession=false`).
 
 默认 TLS 证书链位于 `<data-dir>/server.pem`，私钥位于 `<data-dir>/server.key`。证书和私钥均有效时，HTTP 与 HTTPS 同时启动；缺少或无法识别证书时只启动 HTTP。替换证书后，可在管理员页面重新加载服务，或在 Windows PowerShell 运行 `.\gbcserver.exe reload`、在 Linux 运行 `./gbcserver reload`；自定义 `--data-dir` 时需传入同一目录。Linux 直接绑定 80/443 需要 root 或 `CAP_NET_BIND_SERVICE`；无该权限时可使用 `httpsport` 设置高位端口。
 
@@ -44,7 +44,8 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/totp/begin` | 管理员 session | JSON 可选 `secret` 自定义 Base32 密钥，空值时随机生成；换绑已有密钥时还需 `currentCode`。密钥暂存于当前 session，确认验证码前不会写入配置。 |
 | `POST /api/admin/totp/confirm` | 管理员 session | 使用新验证码确认启用或换绑；换绑时当前验证码已在 begin 阶段验证。 |
 | `POST /api/admin/totp/disable` | 管理员 session | 使用管理员密码和当前验证码关闭双重验证。 |
-| `POST /api/admin/config` | 管理员 session | 读取或写入可编辑运行配置（JSON `{"action":"get"}` 或 `{"action":"save","values":{...}}`；兼容 `GET`/`PUT` 需开启 `allowLegacyGetAPI`）。读取时同步返回 `pluginListeners` 实时就绪/重试/告警状态；密码哈希、TOTP secret、SMTP 密码、Webhook 密钥/地址/请求头仅返回 `*Configured` 布尔状态。写入支持全量开关、安全边界、自动备份与告警参数；修改端口、入口、Webhook 路径或 listener 后需重新加载服务。 |
+| `POST /api/admin/config` | 管理员 session | 读取或写入可编辑运行配置（JSON `{"action":"get"}` 或 `{"action":"save","values":{...}}`；兼容 `GET`/`PUT` 需开启 `allowLegacyGetAPI`）。读取时同步返回 `pluginListeners` 实时监听/握手/超时/告警状态；密码哈希、TOTP secret、SMTP 密码、Webhook 密钥/地址/请求头仅返回 `*Configured` 布尔状态。写入支持全量开关、安全边界、自动备份、运行日志轮转（`logMaxSizeMB` 1–500、`logMaxBackups` 0–100、`logMaxAgeDays` 1–365，保存即热生效）与告警参数；修改端口、入口、Webhook 路径或 listener 后需重新加载服务。 |
+| `POST /api/admin/security/lockouts` | 管理员 session | 查询或解除当前登录失败锁定列表（JSON `{"action":"list"}` 或 `{"action":"unlock","scope":"web|admin|all","key":"..."}`；兼容 `GET` 需开启 `allowLegacyGetAPI`）。 |
 | `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。 |
 | `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP。 |
 | `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存配置，发送测试告警并返回目标 HTTP 状态码。 |
@@ -53,6 +54,9 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/backups/create` | 管理员 session | 立即执行 SQLite `VACUUM INTO` 在线热备并打包 ZIP。 |
 | `POST /api/admin/backups/download` | 管理员 session | JSON `{ "filename":"..." }`；下载指定备份 ZIP 文件。 |
 | `POST /api/admin/backups/delete` | 管理员 session | JSON `{ "filename":"..." }`；永久删除指定备份 ZIP 文件。 |
+| `GET /api/admin/minecraft-items` | 管理员 session | 获取合并后的 Minecraft 物品库（优先插件同步/在线同步/内置物品库，并合并自定义物品与商城提示）。 |
+| `POST /api/admin/minecraft-items/sync` | 管理员 session | 传入 `{ "items":[...], "sourceDetail":"..." }` 手动导入，或传空对象在线拉取最新 Minecraft 物品库。 |
+| `POST /api/admin/minecraft-items/custom` | 管理员 session | JSON `{ "action":"add|remove", "itemId":"minecraft:diamond" }`；添加或移除自定义物品 ID（最多 2000 项）。 |
 | `POST /api/admin/plugin-tokens` | 管理员 session | JSON `{"action":"list"}` 列出令牌元数据与当前 `serverID`；`{"action":"issue","scope":"...","apiHost":"...","expiresAt":"..."}` 签发令牌并返回 `apiURL` 与一次性 secret。 |
 | `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetAPI`）。 |
 | `POST /api/admin/control` | 管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理。 |
@@ -128,37 +132,44 @@ curl -sS -X POST 'https://gbc.example.com/api/uploadItemImage' \
 | `deleteShopItem` | 管理员 session | `itemId`；删除商品。 |
 | `generateCoupon` | 管理员 session | JSON body `{ "type":"item|bundle", "items":[{"itemId":"...","amount":1}], "expiresAt":"RFC3339时间" }`；可选 `designatedPlayer`、`oneTimeUse`。 |
 | `getCoupons` / `deleteCoupon` | 管理员 session | 查询兑换码（v1.0.7 起支持可选 `limit`/`offset` 分页与 `total` 字段，内部批量装配无 N+1）；删除时提供 `code`。 |
-| `useCoupon` | 不可通过 Web listener 使用 | Web `/api` 返回 401。必须通过下方独立兑换 listener 和 `coupon.redeem` token。 |
+| `useCoupon` | 不可通过 Web listener 使用 | Web `/api` 返回 401。必须通过下方内网统一插件端口（默认 `18094`）和 `all` scope 令牌调用。 |
 
 管理员 session 兼容参数可以放在 `session` 字段或 `X-Admin-Session` header。`addShopItem`、`updateShopItem` 和 `generateCoupon` 的业务字段必须放在 JSON body。`uuid`、`loginTime`、`onlineTime` 不允许由客户端指定；关键参数不能包含空格。
 
-## WhiteListSync 白名单接口
+## GBCPlugin 统一内网插件接口
 
-每个 Go 服务实例使用独立的 `whitelist` scope Bearer token。token 使用 `plugin-token issue --server-id <稳定服务ID> --scope whitelist` 签发；该服务 ID 必须与数据库配置 `serverID` 相同（默认 `default`）。同一实例的兑换 token 也使用这个 `server_id`，但 token scope、`token_id` 和 secret 分开签发。所有接口均为 `POST`，调用头：
+自 `v1.0.9` 起仅提供并支持统一插件 `GBCPlugin`；自 `v1.1.1` 起默认仅启用主插件端口（`127.0.0.1:18094`，跨机器时配置为服务端私网 IP 如 `http://10.20.0.5:18094`），默认关闭旧版独立 `18095`（`couponListen`）端口。地址只允许 loopback、RFC1918、IPv6 ULA 或 link-local IP 字面地址，协议使用内网 HTTP，不经公网反向代理。
+
+每台游戏服使用 `plugin-token issue --server-id <稳定服务ID> --scope all`（或在管理员网页“插件接入”页）签发一个独立的 `all` scope Bearer token（`server_id` 必须与数据库配置 `serverID` 一致，默认 `default`）。所有插件接口均为 `POST`，统一携带请求头：
 
 ```http
-Authorization: Bearer <whitelist-token>
+Authorization: Bearer <all-scope-token>
 Content-Type: application/json
+X-GBC-Plugin-Name: GBCPlugin
+X-GBC-Plugin-Version: 1.0.0
+X-GBC-Plugin-Protocol: 2
 ```
 
-实际 `api-url` 指向白名单 listener 的内网地址，例如 `http://10.20.0.5:18094`。路径中的用户名需进行 URL path 编码。
+### 握手、白名单与在线心跳接口
 
-| 路径 | 请求 | 成功响应 |
+路径中的用户名需进行 URL path 编码。
+
+| 路径 | 请求 | 成功响应与说明 |
 | --- | --- | --- |
-| `/check/{username}` | 空 body | `{"allowed":true,"reason":"authorized","loginAttemptId":"...","expiresAt":<毫秒时间戳>}`。业务拒绝返回 `403`、`allowed:false` 与稳定 `reason`。 |
-| `/join/{username}` | Header `X-Login-Attempt-ID: <loginAttemptId>` | `{"ok":true,"alreadyOpen":false}`。仅确认 `/check` 创建的有效登录尝试。 |
-| `/heartbeat` | JSON `{"players":["Steve","Alex"]}` | `{"ok":true,"rejectedPlayers":[]}`；最多 5000 名玩家。无有效账户或在线授权记录的在线玩家会列入 `rejectedPlayers`，插件应将其移出服务器。 |
-| `/logout/{username}` | 空 body | `{"ok":true,"alreadyClosed":false}`。 |
+| `POST /handshake` | 可选 JSON `{"serverVersion":"1.21.8","pluginVersion":"1.0.0","heartbeatIntervalSeconds":30}`（严格校验 `Content-Type: application/json` 且拒绝尾随垃圾 JSON） | `{"ok":true,"serverId":"default","protocol":2}`。触发插件守护状态由「监听中 · 等待 MC 握手」切换为就绪，并登记心跳超时基准 `max(90s, 3×heartbeatIntervalSeconds)`。 |
+| `POST /check/{username}` | 空 body | `{"allowed":true,"reason":"authorized","loginAttemptId":"...","expiresAt":<毫秒时间戳>}`。业务拒绝返回 `403`、`allowed:false` 与稳定 `reason`。 |
+| `POST /join/{username}` | Header `X-Login-Attempt-ID: <loginAttemptId>` | `{"ok":true,"alreadyOpen":false}`。仅确认 `/check` 创建的有效登录尝试。 |
+| `POST /heartbeat` | JSON `{"players":["Steve","Alex"],"serverVersion":"1.21.8","heartbeatIntervalSeconds":30}`（`serverVersion`、`heartbeatIntervalSeconds` 可选，用于服务端重载后的状态与元数据恢复） | `{"ok":true,"rejectedPlayers":[]}`；最多 5000 名玩家。无有效账户或在线授权记录的在线玩家会列入 `rejectedPlayers`，插件应将其移出服务器。 |
+| `POST /logout/{username}` | 空 body | `{"ok":true,"alreadyClosed":false}`。 |
+| `POST /items/sync` | JSON `{"serverVersion":"1.21.8","items":["minecraft:diamond",...]}`（1–20000 项，请求体上限 2 MiB） | `{"ok":true,"count":1234}`。同步服务端可用物品库供管理端商城/兑换码使用。 |
 
-鉴权失败返回 401，scope 不匹配或来源不允许返回 403，方法不支持返回 405，服务/数据库暂不可用返回 503。插件应按 fail-closed 策略处理白名单错误。令牌只放在插件配置和受限的服务端密钥存储中，不能放进网页代码。
+鉴权失败返回 401，scope 不匹配、来源不允许或 `server_id` 不匹配返回 403，方法不支持返回 405，Content-Type 非法返回 415，服务/数据库暂不可用返回 503。插件应按 fail-closed 策略处理白名单错误。令牌只放在插件配置和受限的服务端密钥存储中，不能放进网页代码。
 
-English: Heartbeat reports online names without a valid account or online authorization in `rejectedPlayers`. The whitelist plugin should remove those players from the game server.
+English: `POST /handshake` transitions the internal plugin daemon from "Listening · Waiting for MC Handshake" to ready and registers the dynamic heartbeat timeout `max(90s, 3×heartbeatIntervalSeconds)`. `POST /heartbeat` reports online names without a valid account or online authorization in `rejectedPlayers` and accepts optional `serverVersion` / `heartbeatIntervalSeconds` for reload recovery. `POST /items/sync` uploads the game server's item catalog (up to 20,000 items).
 
-## GBCPlugin 兑换接口
+### 兑换码接口（`POST /api`）
 
-`GBCPlugin` 通过统一内网插件端口（默认 `http://127.0.0.1:18094/api`，跨机器时使用服务端私网 IP 如 `http://10.20.0.5:18094/api`）调用兑换接口，并可在启动时通过 `POST /items/sync` 自动上报服务端可用物品列表。地址只允许 loopback、RFC1918、IPv6 ULA 或 link-local IP 字面地址，协议使用 HTTP，不经公网反向代理。跨机器部署时只需配置服务端私网监听地址，并在主机防火墙中限制游戏服来源。
-
-请求必须是 `POST`，并携带 `all` scope Bearer token（用 `plugin-token issue --server-id <与serverID配置相同的服务ID> --scope all` 或在管理员网页签发）。JSON 示例：
+`GBCPlugin` 通过同一内网插件端口（例如 `http://127.0.0.1:18094/api`）调用兑换接口：
 
 ```http
 POST /api HTTP/1.1
@@ -181,7 +192,7 @@ X-GBC-Plugin-Protocol: 2
 
 成功响应为 `{"success":true,"message":"兑换成功","items":[{"itemId":"minecraft:diamond","amount":1}]}`；业务拒绝为 `success:false`。网络超时、408、425、429、5xx 等可重试响应时，客户端必须使用**同一个** `requestId` 重试。Go 在 SQLite 中以请求 ID 保存兑换结果，防止重试重复扣码；更换 request ID 会被视作新请求。调用方应核对响应成功后再发放物品。
 
-接口错误包括 400 参数不完整、401 token 缺失或无效、403 来源或权限不符、405 非 POST、415 非 JSON、429 限流、413 body 超限、503 服务不可用。不要将 coupon token 用于白名单接口，也不要把兑换源站端口直接暴露公网。
+接口错误包括 400 参数不完整、401 token 缺失或无效、403 来源或权限不符、405 非 POST、415 非 JSON、429 限流、413 body 超限、503 服务不可用。不要把内网插件端口直接暴露公网。
 
 ## 令牌与安全检查
 
@@ -189,10 +200,10 @@ X-GBC-Plugin-Protocol: 2
 # 交互选择签发或撤销，并输出插件配置片段
 ./gbcserver plugin-token
 
-# 自动化脚本仍可使用显式参数模式
+# 自动化脚本仍可使用显式参数模式（推荐统一插件使用 --scope all）
 ./gbcserver plugin-token issue \
   --db /var/lib/gbcserver/gbcserver.db \
-  --server-id default --scope whitelist
+  --server-id default --scope all
 ```
 
 令牌明文只在签发时显示一次。发生泄露时立即撤销旧 `token_id` 并重新签发。白名单和兑换的数据库路径必须与正在运行的服务所用数据库一致。首次部署时先生成配置/数据库并启动一次，再签发 token；已有数据库不应通过删除文件来重置。

@@ -16,8 +16,8 @@ Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、
 - 可选 SMTP 邮件服务与可视化/HTML 邮件模板，支持实时预览与测试发送
 - 状态监控与告警通知，支持邮件告警、自定义请求方法/请求头/消息模板的 Webhook 告警与一键测试
 - 管理运行配置、管理员账户（含可选 TOTP 双重验证）、插件接入令牌与 GitHub 新版本检测
-- 在线 SQLite 数据库自动热备（`VACUUM INTO` + ZIP 压缩），支持后台定时备份及管理端下载/删除
-- 通过统一的 Spigot/Paper/Purpur/Leaves/Folia 插件 `GBCPlugin` 提供白名单、兑换码与服务端物品库自动同步能力（自 v1.0.9 起不再提供旧版双插件）；内网插件监听采用非阻塞后台重试与告警联动
+- 在线 SQLite 数据库自动热备（`VACUUM INTO` + ZIP 压缩），支持后台定时备份及管理端下载/删除；内置跨平台 `gbcserver.log` 定额轮转与自动清理（支持管理端热生效配置）
+- 通过统一的 Spigot/Paper/Purpur/Leaves/Folia 插件 `GBCPlugin` 提供白名单、兑换码与服务端物品库自动同步能力（自 v1.0.9 起不再提供旧版双插件）；默认统一 `18094` 单端口接入，采用 MC 握手就绪机制（`/handshake` + 动态心跳超时 `/heartbeat`）与端口失败/握手超时分流告警
 - 基于 SQLite 读写分离连接池、内存配置快照、预序列化响应缓存、池化 Gzip 与 HTTPS HTTP/2 的高性能纯 Go 实现（零 CGO，覆盖 23 个跨平台原生构建目标）
 
 ## 安装
@@ -74,4 +74,4 @@ Windows 程序使用自签名代码签名证书。Windows 默认不信任该证�
 
 ## 获取帮助
 
-请查看 [发布说明](source/deploy/gbcserver-go发布说明.md)、[部署指南](source/deploy/部署说明.md) 和 [API 对接说明](source/deploy/API接口对接.md)。
+请查看 [发布说明](source/deploy/gbcserver-go发布说明.md)、[部署指南](source/deploy/部署说明.md)、[API 对接说明](source/deploy/API接口对接.md)、[插件说明](plugins/gbc-plugin/插件说明.md) 与 [开发协作规范](CONTRIBUTING.md)。
