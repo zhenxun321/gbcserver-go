@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
 	"golang.org/x/crypto/bcrypt"
@@ -112,6 +113,7 @@ type Config struct {
 	DBBackupKeepCount                int
 	DBBackupDir                      string
 	PluginStatusProvider             func() []plugin.EndpointStatus
+	OnLogConfigChange                func(logging.Config)
 }
 
 const (

@@ -121,3 +121,94 @@ func TestPluginStatusesDefensiveCopy(t *testing.T) {
 		t.Fatal("pluginStatuses 应返回副本而不修改原切片")
 	}
 }
+
+func TestDispatchPluginAlertDistinguishesHandshakeFromBindOutage(t *testing.T) {
+	server, _ := testServer(t)
+	mail := &recordedStatusMail{}
+	server.Config.MailEnabled = true
+	server.Config.MailEnabledExplicit = true
+	server.Config.StatusAlertEmailEnabled = true
+	server.Config.StatusAlertEmail = "ops@example.test"
+	server.Config.StatusAlertWebhookEnabled = true
+	server.Config.StatusAlertRecoveryEnabled = true
+	server.Config.MailSender = mail
+
+	var webhookMu sync.Mutex
+	var webhookPayloads []map[string]any
+	webhook := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Errorf("Webhook JSON 无效: %v", err)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		webhookMu.Lock()
+		webhookPayloads = append(webhookPayloads, payload)
+		webhookMu.Unlock()
+		writer.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+	if err := server.configStore.Set(context.Background(), "allowPrivateAlertWebhook", "true"); err != nil {
+		t.Fatal(err)
+	}
+	server.Config.StatusAlertWebhookURL = webhook.URL
+
+	failedSince := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+	now := time.Now().Truncate(time.Second)
+
+	// 端口已监听但等待 MC 握手超时
+	server.DispatchPluginAlert(context.Background(), plugin.AlertEvent{
+		Event: "outage",
+		Endpoint: plugin.EndpointStatus{
+			Key:         "whitelist",
+			Name:        "GBCPlugin 插件接口",
+			Address:     "127.0.0.1:18094",
+			Listening:   true,
+			Ready:       false,
+			LastError:   "等待 MC 插件握手",
+			FailedSince: failedSince.UnixMilli(),
+			AlertSent:   true,
+		},
+		FailedSince: failedSince,
+		OccurredAt:  now,
+	})
+
+	// MC 握手恢复
+	server.DispatchPluginAlert(context.Background(), plugin.AlertEvent{
+		Event: "recovery",
+		Endpoint: plugin.EndpointStatus{
+			Key:       "whitelist",
+			Name:      "GBCPlugin 插件接口",
+			Address:   "127.0.0.1:18094",
+			Listening: true,
+			Ready:     true,
+		},
+		FailedSince: failedSince,
+		OccurredAt:  now.Add(15 * time.Second),
+	})
+
+	if len(mail.Subjects) != 2 {
+		t.Fatalf("期望 2 封邮件，实际=%d", len(mail.Subjects))
+	}
+	if !strings.Contains(mail.Subjects[0], "握手告警") {
+		t.Fatalf("listening=true 时告警主题应包含“握手告警”，实际=%q", mail.Subjects[0])
+	}
+	if !strings.Contains(mail.Subjects[1], "握手恢复") {
+		t.Fatalf("listening=true 时恢复主题应包含“握手恢复”，实际=%q", mail.Subjects[1])
+	}
+	webhookMu.Lock()
+	defer webhookMu.Unlock()
+	if len(webhookPayloads) != 2 {
+		t.Fatalf("期望 2 次 Webhook，实际=%d", len(webhookPayloads))
+	}
+	ep, _ := webhookPayloads[0]["endpoint"].(map[string]any)
+	if listening, _ := ep["listening"].(bool); !listening {
+		t.Fatalf("Webhook endpoint 应透传 listening=true: %+v", webhookPayloads[0])
+	}
+	if state, _ := webhookPayloads[0]["state"].(string); !strings.Contains(state, "握手") {
+		t.Fatalf("Webhook 告警 state 应区分握手异常，实际=%q", state)
+	}
+	if state, _ := webhookPayloads[1]["state"].(string); !strings.Contains(state, "握手") {
+		t.Fatalf("Webhook 恢复 state 应区分握手恢复，实际=%q", state)
+	}
+}

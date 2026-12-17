@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
 )
@@ -24,9 +27,10 @@ type serviceExit struct {
 }
 
 type pluginRuntimeBridge struct {
-	mu       sync.RWMutex
-	statuses []plugin.EndpointStatus
-	alertFn  func(context.Context, plugin.AlertEvent)
+	mu                sync.RWMutex
+	statuses          []plugin.EndpointStatus
+	alertFn           func(context.Context, plugin.AlertEvent)
+	onLogConfigChange func(logging.Config)
 }
 
 func (b *pluginRuntimeBridge) SetStatuses(items []plugin.EndpointStatus) {
@@ -144,6 +148,27 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 
 	processContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+
+	logRotator, logErr := logging.NewRotatingFileWriter(filepath.Join(dataDir, "gbcserver.log"), loadLogConfigFromDataDir(dataDir))
+	if logErr == nil {
+		prevLogOutput := log.Writer()
+		defer func() {
+			log.SetOutput(prevLogOutput)
+			_ = logRotator.Close()
+		}()
+		if tray || os.Getenv("GBCSERVER_DAEMON") == "1" {
+			log.SetOutput(logRotator)
+		} else {
+			log.SetOutput(io.MultiWriter(prevLogOutput, logRotator))
+		}
+		logRotator.StartAutoCleanup(processContext, time.Hour)
+	}
+	onLogConfigChange := func(cfg logging.Config) {
+		if logRotator != nil {
+			_, _ = logRotator.UpdateConfig(cfg)
+		}
+	}
+
 	var trayDone <-chan error
 	trayUpdates := make(chan trayUpdate, 1)
 	if tray {
@@ -168,7 +193,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 		}
 	}
 	for {
-		runtime, err := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl)
+		runtime, err := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl, onLogConfigChange)
 		if err != nil {
 			cliFprintln(os.Stderr, "GBC Server 启动失败:", err)
 			return 1
@@ -199,7 +224,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 				if command.Action == "reload" {
 					runtime.stop(false)
 					candidateWebArgs, candidatePluginArgs := managedServiceArgs(dataDir)
-					candidateRuntime, startErr := startManagedRuntime(processContext, dataDir, candidateWebArgs, candidatePluginArgs, adminControl)
+					candidateRuntime, startErr := startManagedRuntime(processContext, dataDir, candidateWebArgs, candidatePluginArgs, adminControl, onLogConfigChange)
 					var candidateWebExited bool
 					startupErr := startErr
 					if startupErr == nil {
@@ -219,7 +244,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 								return 1
 							}
 						}
-						restoredRuntime, restoreStartErr := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl)
+						restoredRuntime, restoreStartErr := startManagedRuntime(processContext, dataDir, webArgs, pluginArgs, adminControl, onLogConfigChange)
 						var restoredWebExited bool
 						restoreErr := restoreStartErr
 						if restoreErr == nil {
@@ -242,6 +267,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 					webArgs, pluginArgs = candidateWebArgs, candidatePluginArgs
 					if snap, snapErr := snapshotManagedConfig(processContext, candidateRuntime.db); snapErr == nil {
 						lastGoodConfig = snap
+						onLogConfigChange(logging.ParseConfig(snap["logMaxSizeMB"], snap["logMaxBackups"], snap["logMaxAgeDays"]))
 					}
 					select {
 					case trayUpdates <- trayUpdate{webURL: webURLFromDataDir(dataDir)}:
@@ -286,7 +312,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 	}
 }
 
-func startManagedRuntime(processContext context.Context, dataDir string, webArgs, pluginArgs []string, adminControl func(string) error) (*managedRuntime, error) {
+func startManagedRuntime(processContext context.Context, dataDir string, webArgs, pluginArgs []string, adminControl func(string) error, onLogConfigChange func(logging.Config)) (*managedRuntime, error) {
 	dbFilePath := filepath.Join(dataDir, "gbcserver.db")
 	sharedDB, err := openNormalizedDB(dbFilePath)
 	if err != nil {
@@ -297,7 +323,9 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 		sharedReadDB = sharedDB
 	}
 	serviceContext, cancel := context.WithCancel(processContext)
-	bridge := &pluginRuntimeBridge{}
+	bridge := &pluginRuntimeBridge{
+		onLogConfigChange: onLogConfigChange,
+	}
 	runtime := &managedRuntime{
 		cancel:     cancel,
 		webResults: make(chan serviceExit, 1),
@@ -332,6 +360,25 @@ func waitManagedRuntimeReady(runtime *managedRuntime, processContext context.Con
 			return false, processContext.Err()
 		}
 	}
+}
+
+func loadLogConfigFromDataDir(dataDir string) logging.Config {
+	cfg := logging.DefaultConfig()
+	dbPath := filepath.Join(dataDir, "gbcserver.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		return cfg
+	}
+	db, err := openNormalizedDB(dbPath)
+	if err != nil {
+		return cfg
+	}
+	defer db.Close()
+	configStore := store.ConfigStore{DB: db}
+	allCfg, err := configStore.GetAll(context.Background())
+	if err != nil {
+		return cfg
+	}
+	return logging.ParseConfig(allCfg["logMaxSizeMB"], allCfg["logMaxBackups"], allCfg["logMaxAgeDays"])
 }
 
 func webURLFromDataDir(dataDir string) string {

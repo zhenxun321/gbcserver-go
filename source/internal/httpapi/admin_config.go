@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -37,6 +38,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"ipBlacklist": {}, "ipWhitelist": {},
 	"updateCheckEnabled": {}, "updateCheckIntervalHours": {}, "updateCheckAPIBase": {},
 	"dbBackupEnabled": {}, "dbBackupIntervalHours": {}, "dbBackupKeepCount": {}, "dbBackupDir": {},
+	"logMaxSizeMB": {}, "logMaxBackups": {}, "logMaxAgeDays": {},
 	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
 	"mailEnabled": {}, "mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
 	"mailTemplates": {},
@@ -90,6 +92,9 @@ var statusMonitorConfigDefaults = map[string]string{
 	"dbBackupIntervalHours":    "24",
 	"dbBackupKeepCount":        "7",
 	"dbBackupDir":              "",
+	"logMaxSizeMB":             "10",
+	"logMaxBackups":            "5",
+	"logMaxAgeDays":            "14",
 	"statusMonitorInterval":    "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
@@ -503,6 +508,24 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("dbBackupDir 包含非法字符")
 		}
 		return trimmed, nil
+	case "logMaxSizeMB":
+		mb, err := strconv.Atoi(trimmed)
+		if err != nil || mb < logging.MinMaxSizeMB || mb > logging.MaxMaxSizeMB {
+			return "", fmt.Errorf("logMaxSizeMB 必须是 %d-%d 之间的整数（MB）", logging.MinMaxSizeMB, logging.MaxMaxSizeMB)
+		}
+		return strconv.Itoa(mb), nil
+	case "logMaxBackups":
+		count, err := strconv.Atoi(trimmed)
+		if err != nil || count < logging.MinMaxBackups || count > logging.MaxMaxBackups {
+			return "", fmt.Errorf("logMaxBackups 必须是 %d-%d 之间的整数份数", logging.MinMaxBackups, logging.MaxMaxBackups)
+		}
+		return strconv.Itoa(count), nil
+	case "logMaxAgeDays":
+		days, err := strconv.Atoi(trimmed)
+		if err != nil || days < logging.MinMaxAgeDays || days > logging.MaxMaxAgeDays {
+			return "", fmt.Errorf("logMaxAgeDays 必须是 %d-%d 之间的整数天数", logging.MinMaxAgeDays, logging.MaxMaxAgeDays)
+		}
+		return strconv.Itoa(days), nil
 	case "updateCheckAPIBase":
 		if trimmed == "" {
 			return "", nil
@@ -856,6 +879,20 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 				cfg.AdminTOTPSecret = value
 			}
 		})
+		if s.Config.OnLogConfigChange != nil {
+			_, hasSize := updates["logMaxSizeMB"]
+			_, hasBackups := updates["logMaxBackups"]
+			_, hasAge := updates["logMaxAgeDays"]
+			if hasSize || hasBackups || hasAge {
+				if allCfg, cfgErr := s.configStore.GetAll(r.Context()); cfgErr == nil {
+					s.Config.OnLogConfigChange(logging.ParseConfig(
+						allCfg["logMaxSizeMB"],
+						allCfg["logMaxBackups"],
+						allCfg["logMaxAgeDays"],
+					))
+				}
+			}
+		}
 	}
 	config, err := s.adminConfigSnapshot(r.Context())
 	if err != nil {

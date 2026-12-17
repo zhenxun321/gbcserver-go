@@ -68,6 +68,16 @@ type CouponResult struct {
 	HTTPStatus int            `json:"-"`
 }
 
+// MCActivity 描述 Minecraft 插件完成握手或心跳保活时的活跃事件。
+type MCActivity struct {
+	ServerID                 string
+	ServerVersion            string
+	PluginVersion            string
+	HeartbeatIntervalSeconds int
+	Event                    string // "handshake" | "heartbeat"
+	OccurredAt               time.Time
+}
+
 // Handler 是白名单内网端口和兑换码 /api 端点的协议适配层。
 type Handler struct {
 	Tokens                *TokenStore
@@ -80,15 +90,65 @@ type Handler struct {
 	CouponRateLimit       int
 	CurrentProtocol       int
 	MinCompatibleProtocol int
+	OnMCActivity          func(MCActivity)
 	rateMu                sync.Mutex
 	rateWindows           map[string]couponRateWindow
 	versionWarnMu         sync.Mutex
 	versionWarnedAt       map[string]time.Time
 }
 
+func (h *Handler) notifyMCActivity(serverID, serverVersion, pluginVersion string, heartbeatIntervalSeconds int, event string) {
+	if h == nil || h.OnMCActivity == nil {
+		return
+	}
+	h.OnMCActivity(MCActivity{
+		ServerID:                 strings.TrimSpace(serverID),
+		ServerVersion:            sanitizePluginMeta(serverVersion, 128),
+		PluginVersion:            sanitizePluginMeta(pluginVersion, 64),
+		HeartbeatIntervalSeconds: clampHeartbeatInterval(heartbeatIntervalSeconds),
+		Event:                    event,
+		OccurredAt:               time.Now(),
+	})
+}
+
+func sanitizePluginMeta(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func clampHeartbeatInterval(seconds int) int {
+	if seconds <= 0 {
+		return 0
+	}
+	if seconds < 10 {
+		return 10
+	}
+	if seconds > 300 {
+		return 300
+	}
+	return seconds
+}
+
 // ServeHTTP 根据路径分发新插件协议；未识别路径统一返回 404。
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case r.URL.Path == "/handshake":
+		h.handleHandshake(w, r)
 	case r.URL.Path == "/heartbeat":
 		h.handleHeartbeat(w, r)
 	case strings.HasPrefix(r.URL.Path, "/join/"):
@@ -106,9 +166,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// NewWhitelistHTTPHandler 为内网插件主端口暴露白名单路由，并同时挂载 /api 与 /items/sync 供统一插件 GBCPlugin 单端口访问。
+// NewWhitelistHTTPHandler 为内网插件主端口暴露白名单路由，并同时挂载 /handshake、/api 与 /items/sync 供统一插件 GBCPlugin 单端口访问。
 func NewWhitelistHTTPHandler(handler *Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/handshake", handler.handleHandshake)
 	mux.HandleFunc("/heartbeat", handler.handleHeartbeat)
 	mux.HandleFunc("/join/", handler.handleJoin)
 	mux.HandleFunc("/check/", handler.handleCheck)
@@ -268,7 +329,71 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if result.RejectedPlayers == nil {
 		result.RejectedPlayers = []string{}
 	}
+	h.notifyMCActivity(principal.ServerID, request.ServerVersion, r.Header.Get(HeaderPluginVersion), request.HeartbeatIntervalSeconds, "heartbeat")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rejectedPlayers": result.RejectedPlayers})
+}
+
+type handshakeRequest struct {
+	ServerVersion            string `json:"serverVersion"`
+	PluginVersion            string `json:"pluginVersion"`
+	HeartbeatIntervalSeconds int    `json:"heartbeatIntervalSeconds,omitempty"`
+}
+
+func (h *Handler) handleHandshake(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "reason": "method_not_allowed"})
+		return
+	}
+	if !h.allowedSource(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "reason": "source_not_allowed"})
+		return
+	}
+	if contentType := strings.TrimSpace(r.Header.Get("Content-Type")); contentType != "" {
+		mediaType, _, mediaErr := mime.ParseMediaType(contentType)
+		if mediaErr != nil || !strings.EqualFold(mediaType, "application/json") {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "reason": "unsupported_media_type"})
+			return
+		}
+	}
+	principal, ok := h.authenticateAnyScope(w, r, ScopeWhitelist, ScopeCouponRedeem)
+	if !ok {
+		return
+	}
+	h.inspectPluginVersion(w, r)
+
+	var req handshakeRequest
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+		decoder := json.NewDecoder(r.Body)
+		if err := decoder.Decode(&req); err != nil {
+			if !errors.Is(err, io.EOF) {
+				var tooLarge *http.MaxBytesError
+				if errors.As(err, &tooLarge) {
+					writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "reason": "request_too_large"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "reason": "invalid_request"})
+				return
+			}
+		} else {
+			var trailing any
+			if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "reason": "invalid_request"})
+				return
+			}
+		}
+	}
+	pluginVersion := strings.TrimSpace(req.PluginVersion)
+	if pluginVersion == "" {
+		pluginVersion = strings.TrimSpace(r.Header.Get(HeaderPluginVersion))
+	}
+	h.notifyMCActivity(principal.ServerID, req.ServerVersion, pluginVersion, req.HeartbeatIntervalSeconds, "handshake")
+	protocol, _ := h.effectiveProtocols()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"serverId": principal.ServerID,
+		"protocol": protocol,
+	})
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -420,7 +545,9 @@ type couponRequest struct {
 }
 
 type heartbeatRequest struct {
-	Players []string `json:"players"`
+	Players                  []string `json:"players"`
+	ServerVersion            string   `json:"serverVersion,omitempty"`
+	HeartbeatIntervalSeconds int      `json:"heartbeatIntervalSeconds,omitempty"`
 }
 
 type itemCatalogSyncRequest struct {

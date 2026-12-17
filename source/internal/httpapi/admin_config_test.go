@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/store"
 )
 
@@ -183,5 +184,47 @@ func TestStatusAlertChannelsRequireTargetsAndSMTP(t *testing.T) {
 		"statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	}); err != nil {
 		t.Fatalf("完整邮件告警配置不应被拒绝: %v", err)
+	}
+}
+
+func TestAdminConfigLogRotationSettingsAndLiveCallback(t *testing.T) {
+	server, _ := testServer(t)
+	var applied logging.Config
+	called := false
+	server.Config.OnLogConfigChange = func(cfg logging.Config) {
+		applied = cfg
+		called = true
+	}
+
+	if _, err := validateAdminConfigValue("logMaxSizeMB", "0"); err == nil {
+		t.Fatal("logMaxSizeMB=0 应被拒绝")
+	}
+	if _, err := validateAdminConfigValue("logMaxBackups", "-1"); err == nil {
+		t.Fatal("logMaxBackups=-1 应被拒绝")
+	}
+	if _, err := validateAdminConfigValue("logMaxAgeDays", "999"); err == nil {
+		t.Fatal("logMaxAgeDays=999 应被拒绝")
+	}
+
+	session := "admin-log-cfg-session"
+	server.adminSessions.Put(session, "admin", time.Now().Add(time.Hour))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{
+		"action": "update",
+		"values": {
+			"logMaxSizeMB": "25",
+			"logMaxBackups": "8",
+			"logMaxAgeDays": "30"
+		}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Session", session)
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存日志配置失败: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !called || applied.MaxSizeMB != 25 || applied.MaxBackups != 8 || applied.MaxAgeDays != 30 {
+		t.Fatalf("OnLogConfigChange 未按预期实时触发: called=%v cfg=%+v", called, applied)
 	}
 }

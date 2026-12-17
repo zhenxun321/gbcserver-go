@@ -62,7 +62,7 @@ func (s *Server) DispatchPluginAlert(ctx context.Context, event plugin.AlertEven
 		if senderErr != nil {
 			log.Printf("插件监听邮件告警发送失败：%v", senderErr)
 		} else {
-			message := buildPluginAlertMailMessage(alertCfg.Email, recovered, name, targetLabel, lastError, failedSince, now)
+			message := buildPluginAlertMailMessage(alertCfg.Email, recovered, event.Endpoint.Listening, name, targetLabel, lastError, failedSince, now)
 			sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			var sendErr error
 			if rich, ok := sender.(RichMailSender); ok {
@@ -99,7 +99,7 @@ func (s *Server) DispatchPluginAlert(ctx context.Context, event plugin.AlertEven
 	}
 }
 
-func buildPluginAlertMailMessage(to string, recovered bool, name, targetLabel, lastError string, failedSince, now time.Time) MailMessage {
+func buildPluginAlertMailMessage(to string, recovered, listening bool, name, targetLabel, lastError string, failedSince, now time.Time) MailMessage {
 	failedText := ""
 	if !failedSince.IsZero() {
 		failedText = failedSince.Format(time.RFC3339)
@@ -107,15 +107,21 @@ func buildPluginAlertMailMessage(to string, recovered bool, name, targetLabel, l
 	nowText := now.Format(time.RFC3339)
 	if recovered {
 		subject := fmt.Sprintf("[GBC Server] 插件监听恢复：%s 已就绪", name)
+		leadText := "GBC Server 内网插件监听已恢复就绪。"
+		if listening {
+			subject = fmt.Sprintf("[GBC Server] MC 插件握手恢复：%s 已就绪", name)
+			leadText = "GBC Server 内网插件已与 MC 服务端完成握手并恢复就绪。"
+		}
 		var textLines []string
-		textLines = append(textLines, "GBC Server 内网插件监听已恢复就绪。")
+		textLines = append(textLines, leadText)
 		textLines = append(textLines, "插件端口："+targetLabel)
 		if failedText != "" {
 			textLines = append(textLines, "异常开始时间："+failedText)
 		}
 		textLines = append(textLines, "恢复时间："+nowText)
 		htmlBody := fmt.Sprintf(
-			"<p>GBC Server 内网插件监听已恢复就绪。</p><p><strong>插件端口：</strong>%s</p>",
+			"<p>%s</p><p><strong>插件端口：</strong>%s</p>",
+			html.EscapeString(leadText),
 			html.EscapeString(targetLabel),
 		)
 		if failedText != "" {
@@ -131,8 +137,13 @@ func buildPluginAlertMailMessage(to string, recovered bool, name, targetLabel, l
 	}
 
 	subject := fmt.Sprintf("[GBC Server] 插件监听告警：%s 持续未就绪", name)
+	leadText := "GBC Server 内网插件监听持续未就绪，Web 服务正常运行，后台仍在每 15 秒自动重试。"
+	if listening {
+		subject = fmt.Sprintf("[GBC Server] MC 插件握手告警：%s 未完成握手", name)
+		leadText = "GBC Server 内网插件端口已正常监听，但持续未收到 MC 插件握手/心跳，请检查 MC 服务端或 GBCPlugin 配置。"
+	}
 	var textLines []string
-	textLines = append(textLines, "GBC Server 内网插件监听持续未就绪，Web 服务正常运行，后台仍在每 15 秒自动重试。")
+	textLines = append(textLines, leadText)
 	textLines = append(textLines, "插件端口："+targetLabel)
 	if failedText != "" {
 		textLines = append(textLines, "异常开始时间："+failedText)
@@ -142,7 +153,8 @@ func buildPluginAlertMailMessage(to string, recovered bool, name, targetLabel, l
 		textLines = append(textLines, "最近错误："+lastError)
 	}
 	htmlBody := fmt.Sprintf(
-		"<p>GBC Server 内网插件监听持续未就绪，Web 服务正常运行，后台仍在每 15 秒自动重试。</p><p><strong>插件端口：</strong>%s</p>",
+		"<p>%s</p><p><strong>插件端口：</strong>%s</p>",
+		html.EscapeString(leadText),
 		html.EscapeString(targetLabel),
 	)
 	if failedText != "" {
@@ -165,18 +177,28 @@ func buildPluginAlertWebhookPayload(event plugin.AlertEvent, name, address, targ
 	eventName := "plugin_outage"
 	status := "offline"
 	state := "插件监听持续未就绪"
+	if event.Endpoint.Listening {
+		state = "MC 插件握手持续未就绪"
+	}
 	recoveredAt := ""
 	if recovered {
 		eventName = "plugin_recovery"
 		status = "recovered"
 		state = "插件监听已恢复就绪"
+		if event.Endpoint.Listening {
+			state = "MC 插件已恢复握手就绪"
+		}
 		recoveredAt = now.Format(time.RFC3339)
 	}
 	targetEntry := map[string]any{
-		"key":     event.Endpoint.Key,
-		"name":    name,
-		"address": address,
-		"ready":   recovered,
+		"key":       event.Endpoint.Key,
+		"name":      name,
+		"address":   address,
+		"listening": event.Endpoint.Listening,
+		"ready":     recovered,
+	}
+	if event.Endpoint.LastHandshakeAt > 0 {
+		targetEntry["lastHandshakeAt"] = event.Endpoint.LastHandshakeAt
 	}
 	if lastError != "" && !recovered {
 		targetEntry["error"] = lastError

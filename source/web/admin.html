@@ -882,8 +882,8 @@
 
         <fieldset class="admin-config-group">
           <legend>内网插件接口</legend>
-          <div class="admin-field"><label for="whitelistListen">白名单监听地址</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
-          <div class="admin-field"><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
+          <div class="admin-field"><label for="whitelistListen">插件监听地址（GBCPlugin）</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
+          <div class="admin-field" hidden><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
           <p class="admin-muted wide" style="margin:0;">插件源 IP 白名单（CIDR）已统一归入上方「安全防护与访问控制」板块。</p>
           <div id="config-plugin-listener-status" class="plugin-listener-status-list wide" aria-live="polite"></div>
         </fieldset>
@@ -893,7 +893,7 @@
           <div class="admin-field wide">
             <label>GitHub 新版本检测（仅检测，不自动升级）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.1.0（尚未检测）</span>
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.1.1（尚未检测）</span>
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
             </div>
@@ -919,6 +919,14 @@
             <p class="admin-muted" style="margin:6px 0 8px;">如需恢复备份，请先停止服务，解压 ZIP 中的 gbcserver.db 替换当前数据库文件后再启动。</p>
             <div id="dbBackupList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
+        </fieldset>
+
+        <fieldset class="admin-config-group">
+          <legend>运行日志与自动清理</legend>
+          <div class="admin-field"><label for="logMaxSizeMB">单个日志文件上限（MB）</label><input id="logMaxSizeMB" data-key="logMaxSizeMB" type="number" min="1" max="500" placeholder="10"></div>
+          <div class="admin-field"><label for="logMaxBackups">保留历史日志份数</label><input id="logMaxBackups" data-key="logMaxBackups" type="number" min="0" max="100" placeholder="5"></div>
+          <div class="admin-field"><label for="logMaxAgeDays">历史日志自动清理天数</label><input id="logMaxAgeDays" data-key="logMaxAgeDays" type="number" min="1" max="365" placeholder="14"></div>
+          <p class="admin-muted wide" style="margin:0;">日志文件保存在数据目录 gbcserver.log；超过上限自动轮转，超份数或超天数的历史日志自动清理，保存后立即生效。</p>
         </fieldset>
 
         <fieldset class="admin-config-group">

@@ -579,7 +579,7 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '禁止（全面 POST，推荐）': 'Disabled (POST-only, recommended)',
   '版本与更新检测': 'Version & Update Check',
   'GitHub 新版本检测（仅检测，不自动升级）': 'GitHub release check (notify only, no auto-upgrade)',
-  '当前版本：v1.1.0（尚未检测）': 'Current version: v1.1.0 (not checked yet)',
+  '当前版本：v1.1.1（尚未检测）': 'Current version: v1.1.1 (not checked yet)',
   '立即检查更新': 'Check for updates',
   '查看 Release': 'View Release',
   '自动检测 GitHub 更新': 'Auto-check GitHub releases',

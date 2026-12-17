@@ -52,7 +52,7 @@
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.0';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.1';
     if (linkEl) {
       if (update.releaseUrl) {
         linkEl.href = update.releaseUrl;
@@ -758,18 +758,22 @@
       return;
     }
     const hasAlert = failed.some(item => item.alertSent);
+    const allWaitingHandshake = failed.every(item => item.listening && !item.lastError);
     banner.hidden = false;
     banner.classList.toggle('is-danger', hasAlert);
     banner.textContent = '';
     const title = document.createElement('strong');
-    title.textContent = hasAlert ? '内网插件监听告警：' : '内网插件监听后台重试中：';
+    title.textContent = hasAlert
+      ? '内网插件告警：'
+      : (allWaitingHandshake ? '等待 MC 插件握手：' : '内网插件监听后台重试中：');
     const detail = document.createElement('span');
     detail.textContent = failed
       .map(item => {
         const label = `${item.name || item.key || '插件端口'}${item.address ? ` (${item.address})` : ''}`;
-        return item.lastError ? `${label} — ${item.lastError}` : label;
+        if (item.lastError) return `${label} — ${item.lastError}`;
+        return item.listening ? `${label} — 监听中 · 等待 MC 握手` : label;
       })
-      .join('；') + '（Web 服务正常，后台每 15 秒自动重试）';
+      .join('；') + (allWaitingHandshake ? '（Web 服务正常，握手成功后自动就绪）' : '（Web 服务正常，后台每 15 秒自动重试）');
     banner.append(title, detail);
   }
 
@@ -795,9 +799,13 @@
       title.textContent = item.name || item.key || '插件监听';
       const badge = document.createElement('span');
       badge.className = `plugin-listener-badge ${stateClass}`;
-      badge.textContent = item.ready
-        ? '已就绪'
-        : (item.alertSent ? '未就绪 · 已触发告警' : '未就绪 · 每 15 秒重试');
+      if (item.ready) {
+        badge.textContent = '已就绪';
+      } else if (item.listening) {
+        badge.textContent = item.alertSent ? '监听中 · 等待 MC 握手（已告警）' : '监听中 · 等待 MC 握手';
+      } else {
+        badge.textContent = item.alertSent ? '未就绪 · 已触发告警' : '未就绪 · 每 15 秒重试';
+      }
       head.append(title, badge);
       card.append(head);
 
@@ -805,9 +813,14 @@
       meta.className = 'plugin-listener-meta';
       const addrText = item.address ? `监听地址：${item.address}` : '监听地址未配置';
       const timeText = item.ready
-        ? (item.readyAt ? ` · 就绪于 ${formatPluginTimestamp(item.readyAt)}` : '')
-        : (item.failedSince ? ` · 异常始于 ${formatPluginTimestamp(item.failedSince)}` : '');
-      meta.textContent = `${addrText}${timeText}`;
+        ? (item.lastHandshakeAt
+          ? ` · MC 已握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`
+          : (item.readyAt ? ` · 就绪于 ${formatPluginTimestamp(item.readyAt)}` : ''))
+        : (item.lastHandshakeAt
+          ? ` · 上次握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`
+          : (item.failedSince ? ` · ${item.listening ? '等待始于' : '异常始于'} ${formatPluginTimestamp(item.failedSince)}` : ''));
+      const versionText = item.serverVersion ? ` · ${item.serverVersion}` : '';
+      meta.textContent = `${addrText}${timeText}${versionText}`;
       card.append(meta);
 
       if (!item.ready && item.lastError) {

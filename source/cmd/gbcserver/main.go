@@ -24,6 +24,7 @@ import (
 	"gbcserver/source/internal/httpapi"
 	"gbcserver/source/internal/imageutil"
 	"gbcserver/source/internal/legacyimport"
+	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
 	"gbcserver/source/web"
@@ -754,8 +755,10 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		mojangLookup = httpapi.NewHTTPMojangLookup(*mojangEndpoint, *mojangTimeout)
 	}
 	var pluginStatusProvider func() []plugin.EndpointStatus
+	var onLogConfigChange func(logging.Config)
 	if pluginBridge != nil {
 		pluginStatusProvider = pluginBridge.Statuses
+		onLogConfigChange = pluginBridge.onLogConfigChange
 	}
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
 		StaticFS:       embeddedStaticFS(),
@@ -780,6 +783,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		ReadDB:               readDB,
 		DBPath:               *dbPath,
 		PluginStatusProvider: pluginStatusProvider,
+		OnLogConfigChange:    onLogConfigChange,
 	})
 	if err != nil {
 		cliFprintln(os.Stderr, "创建 Web handler 失败:", err)
@@ -1484,8 +1488,8 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedR
 	flags := newCommandFlags("plugin-serve", "[--data-dir <data目录>] [--db <SQLite>] [--whitelist-listen <IP:端口>] [--coupon-listen <IP:端口>]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "data 文件夹本身；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
-	whitelistAddress := flags.String("whitelist-listen", "127.0.0.1:18094", "白名单插件内网监听地址；跨机器时填写本机私网 IP:端口")
-	couponAddress := flags.String("coupon-listen", "127.0.0.1:18095", "兑换插件内网监听地址；跨机器时填写本机私网 IP:端口")
+	whitelistAddress := flags.String("whitelist-listen", "127.0.0.1:18094", "GBCPlugin 统一插件内网监听地址；跨机器时填写本机私网 IP:端口")
+	couponAddress := flags.String("coupon-listen", "", "旧版独立兑换插件兼容监听地址（自 v1.0.9 起默认不再启用 18095）")
 	if _, stop := parseCommandFlags(flags, args); stop {
 		return
 	}
@@ -1553,8 +1557,9 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedR
 		if configured, ok, readErr := pluginConfigStore.Get(ctx, "whitelistListen"); readErr == nil && ok && !whitelistExplicit && strings.TrimSpace(configured) != "" {
 			wl = strings.TrimSpace(configured)
 		}
-		if configured, ok, readErr := pluginConfigStore.Get(ctx, "couponListen"); readErr == nil && ok && !couponExplicit && strings.TrimSpace(configured) != "" {
-			cp = strings.TrimSpace(configured)
+		// 自 v1.0.9 起默认不再启用独立 18095 兑换监听，仅在命令行显式传入 --coupon-listen 时开启。
+		if !couponExplicit {
+			cp = ""
 		}
 		pluginAllowedCIDRs := ""
 		if configured, ok, readErr := pluginConfigStore.Get(ctx, "pluginAllowedCIDRs"); readErr != nil {

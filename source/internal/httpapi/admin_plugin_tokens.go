@@ -36,27 +36,17 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		}
 		whitelistListen, err := s.pluginConfigValue(r, "whitelistListen", "127.0.0.1:18094")
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取白名单监听地址失败"})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件监听地址失败"})
 			return
 		}
-		couponListen, err := s.pluginConfigValue(r, "couponListen", "127.0.0.1:18095")
+		whitelistURL, err := pluginDefaultURL(whitelistListen, plugin.ScopeAll)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取兑换监听地址失败"})
-			return
-		}
-		whitelistURL, err := pluginDefaultURL(whitelistListen, plugin.ScopeWhitelist)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "白名单监听地址无效"})
-			return
-		}
-		couponURL, err := pluginDefaultURL(couponListen, plugin.ScopeCouponRedeem)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "兑换监听地址无效"})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "插件监听地址无效"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": true, "serverID": serverID, "tokens": items,
-			"whitelistURL": whitelistURL, "couponURL": couponURL,
+			"whitelistURL": whitelistURL, "couponURL": whitelistURL,
 			"pluginListeners": s.pluginStatuses(),
 		})
 	}
@@ -114,11 +104,8 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件服务 ID 失败"})
 		return
 	}
-	listenKey, listenFallback := "whitelistListen", "127.0.0.1:18094"
-	if scope == plugin.ScopeCouponRedeem {
-		listenKey, listenFallback = "couponListen", "127.0.0.1:18095"
-	}
-	listen, err := s.pluginConfigValue(r, listenKey, listenFallback)
+	// 自 v1.0.9 起统一使用主插件端口（默认 18094）供 GBCPlugin 接入，不再指向 18095。
+	listen, err := s.pluginConfigValue(r, "whitelistListen", "127.0.0.1:18094")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件监听地址失败"})
 		return
@@ -215,9 +202,5 @@ func pluginURLForHost(listen string, scope plugin.Scope, host string) (string, e
 	if ip == nil || (!ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()) {
 		return "", errors.New("API 主机必须是 loopback、RFC1918、IPv6 ULA 或 link-local 私网 IP")
 	}
-	address := "http://" + net.JoinHostPort(ip.String(), port)
-	if scope == plugin.ScopeCouponRedeem {
-		address += "/api"
-	}
-	return address, nil
+	return "http://" + net.JoinHostPort(ip.String(), port), nil
 }

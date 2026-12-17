@@ -82,6 +82,8 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     private boolean whitelistEnabled;
     private boolean couponEnabled;
     private int maxItemAmount;
+    private int heartbeatIntervalSeconds = 30;
+    private volatile boolean serverHandshaked = false;
 
     private final Map<UUID, PendingLogin> pendingLoginAttempts = new ConcurrentHashMap<>();
     private final Set<UUID> pendingCouponRequests = ConcurrentHashMap.newKeySet();
@@ -161,13 +163,16 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
         getServer().getPluginManager().registerEvents(this, this);
 
+        heartbeatIntervalSeconds = (int) Math.max(10L, Math.min(300L, config.getLong("modules.whitelist.heartbeat-interval-seconds", 30)));
+        long periodTicks = heartbeatIntervalSeconds * 20L;
         if (whitelistEnabled) {
-            long heartbeatSeconds = Math.max(10L, Math.min(300L, config.getLong("modules.whitelist.heartbeat-interval-seconds", 30)));
-            long periodTicks = heartbeatSeconds * 20L;
             runSyncTimer(this::scheduleHeartbeat, periodTicks, periodTicks);
+        } else if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
+            runSyncTimer(() -> sendHandshakeAsync(true), periodTicks, periodTicks);
         }
 
         if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
+            sendHandshakeAsync(false);
             syncItemCatalogAsync();
         }
 
@@ -177,6 +182,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        serverHandshaked = false;
         pendingLoginAttempts.clear();
         pendingCouponRequests.clear();
         deliveringPlayers.clear();
@@ -332,6 +338,37 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         }
     }
 
+    private void sendHandshakeAsync(boolean isPeriodicKeepalive) {
+        final String serverVersion = getServer().getVersion();
+        final int intervalSec = heartbeatIntervalSeconds;
+        runAsync(() -> {
+            try {
+                URI endpoint = apiBase.resolve("/handshake");
+                String payload = new JSONObject()
+                        .put("serverVersion", serverVersion)
+                        .put("pluginVersion", pluginVersion)
+                        .put("heartbeatIntervalSeconds", intervalSec)
+                        .toString();
+                HttpResult response = postJson(endpoint, null, null, payload, requestTimeoutMillis, MAX_WHITELIST_RESPONSE_BYTES);
+                if (response.statusCode == 200) {
+                    boolean wasConnected = serverHandshaked;
+                    serverHandshaked = true;
+                    if (!wasConnected) {
+                        getLogger().info(isPeriodicKeepalive
+                                ? "已恢复与 Gbcserver-Go 的插件握手。"
+                                : "已与 Gbcserver-Go 完成插件握手。");
+                    }
+                } else {
+                    serverHandshaked = false;
+                    getLogger().warning("插件握手未获服务确认，HTTP " + response.statusCode + "。");
+                }
+            } catch (Exception exception) {
+                serverHandshaked = false;
+                getLogger().warning("插件握手失败（将在下次心跳重试）: " + exception.getMessage());
+            }
+        });
+    }
+
     private void syncItemCatalogAsync() {
         final String serverVersion = getServer().getVersion();
         runAsync(() -> {
@@ -381,21 +418,31 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         for (Player player : Bukkit.getOnlinePlayers()) {
             online.add(new OnlinePlayer(player.getUniqueId(), player.getName()));
         }
-        runAsync(() -> sendHeartbeat(online));
+        final String serverVersion = getServer().getVersion();
+        runAsync(() -> sendHeartbeat(online, serverVersion));
     }
 
-    private void sendHeartbeat(List<OnlinePlayer> online) {
+    private void sendHeartbeat(List<OnlinePlayer> online, String serverVersion) {
         JSONArray names = new JSONArray();
         for (OnlinePlayer player : online) {
             names.put(player.name);
         }
         try {
             URI endpoint = apiBase.resolve("/heartbeat");
-            String payload = new JSONObject().put("players", names).toString();
+            String payload = new JSONObject()
+                    .put("players", names)
+                    .put("serverVersion", serverVersion)
+                    .put("heartbeatIntervalSeconds", heartbeatIntervalSeconds)
+                    .toString();
             HttpResult response = postJson(endpoint, null, null, payload, requestTimeoutMillis, MAX_WHITELIST_RESPONSE_BYTES);
             if (response.statusCode != 200) {
+                serverHandshaked = false;
                 getLogger().warning("在线心跳未获服务确认，HTTP " + response.statusCode + "。");
                 return;
+            }
+            if (!serverHandshaked) {
+                serverHandshaked = true;
+                getLogger().info("已恢复与 Gbcserver-Go 的插件通信。");
             }
             JSONArray rejected = new JSONObject(response.body).optJSONArray("rejectedPlayers");
             if (rejected == null || rejected.length() == 0) {
@@ -422,6 +469,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
                 }
             }
         } catch (IOException | RuntimeException exception) {
+            serverHandshaked = false;
             getLogger().warning("在线心跳失败；服务端租约到期后会停止累计在线时长。");
         }
     }

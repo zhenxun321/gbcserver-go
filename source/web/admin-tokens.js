@@ -141,8 +141,7 @@
       if (expiresAt.value) payload.expiresAt = new Date(expiresAt.value).toISOString();
       const result = await request('/api/admin/plugin-tokens', 'POST', payload);
       const issued = result.token;
-      const apiKey = issued.scope === 'all' ? 'plugin-token' : issued.scope === 'whitelist' ? 'whitelist-token' : 'coupon-token';
-      snippet.textContent = `api-url: ${JSON.stringify(result.apiURL)}\n${apiKey}: ${JSON.stringify(issued.secret)}`;
+      snippet.textContent = `api-url: ${JSON.stringify(result.apiURL)}\nplugin-token: ${JSON.stringify(issued.secret)}`;
       issuedPanel.hidden = false;
       await loadTokens();
       setStatus('令牌已签发。明文只显示这一次，请立即保存配置。');
