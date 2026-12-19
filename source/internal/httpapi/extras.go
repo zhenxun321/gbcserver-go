@@ -745,10 +745,6 @@ func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host s
 	return data, nil
 }
 
-func expandStatusURL(template, host string, port int) (string, error) {
-	return expandStatusURLWithOptions(template, host, port, false)
-}
-
 func expandStatusURLWithOptions(template, host string, port int, omitPortForSRV bool) (string, error) {
 	template = strings.TrimSpace(template)
 	if template == "" {
@@ -1143,13 +1139,3 @@ func randomFilename(ext string) (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(b[:]) + ext, nil
 }
-func firstNonempty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-var _ = fmt.Sprint

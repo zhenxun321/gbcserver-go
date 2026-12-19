@@ -309,13 +309,6 @@ func (s *Server) storeVerification(email string, record verificationRecord) {
 	}
 	s.verifications[key] = record
 }
-func (s *Server) takeVerification(email, code, kind string) (verificationRecord, bool) {
-	record, ok := s.readVerification(email, code, kind)
-	if ok {
-		s.deleteVerification(email, kind)
-	}
-	return record, ok
-}
 
 func (s *Server) readVerification(email, code, kind string) (verificationRecord, bool) {
 	return s.readVerificationWithLimit(email, code, kind, maxVerificationFailures)

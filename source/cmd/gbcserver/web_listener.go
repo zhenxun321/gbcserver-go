@@ -39,10 +39,6 @@ func serveWebListeners(ctx context.Context, handler http.Handler, httpAddress, h
 	return serveWebListenersWithOptions(ctx, handler, httpAddress, httpsAddress, certificate, false, nil)
 }
 
-func serveWebListenersWithReady(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate, ready chan<- string) error {
-	return serveWebListenersWithOptions(ctx, handler, httpAddress, httpsAddress, certificate, false, ready)
-}
-
 func serveWebListenersWithOptions(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate, redirectHTTPS bool, ready chan<- string) error {
 	return serveWebListenersWithRedirectHost(ctx, handler, httpAddress, httpsAddress, certificate, redirectHTTPS, "", ready)
 }

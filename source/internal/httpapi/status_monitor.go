@@ -720,10 +720,6 @@ func buildStatusAlertWebhookPayload(event string, outageStartedAt, now time.Time
 	return rendered, contentType, nil
 }
 
-func sendStatusAlertWebhook(ctx context.Context, webhookURL, method, headersJSON, body, defaultContentType string) (int, error) {
-	return sendStatusAlertWebhookWithPolicy(ctx, webhookURL, method, headersJSON, body, defaultContentType, false)
-}
-
 func sendStatusAlertWebhookWithPolicy(ctx context.Context, webhookURL, method, headersJSON, body, defaultContentType string, allowPrivate bool) (int, error) {
 	normalizedMethod, err := validateStatusAlertWebhookMethod(method)
 	if err != nil {

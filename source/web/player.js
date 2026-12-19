@@ -249,21 +249,6 @@
             // 添加礼包物品行
             
 
-            // 移除礼包物品行，至少保留一行方便继续填写。
-            
-
-            function updateShopSummary(items = latestShopItems) {
-    const total = Array.isArray(items) ? items.length : 0;
-    const available = (items || []).filter(item => {
-        const unlimited = item.stock === null || item.stock === undefined || item.stock === '';
-        return unlimited || Number(item.stock) > 0;
-    }).length;
-    const totalNode = document.getElementById('shop-total-count');
-    const availableNode = document.getElementById('shop-available-count');
-    if (totalNode) totalNode.textContent = String(total);
-    if (availableNode) availableNode.textContent = String(available);
-}
-
             function updateShopRefreshMeta(visibleCount = latestShopItems.length) {
                 const statusNode = document.getElementById('shop-sync-status');
                 const countNode = document.getElementById('shop-item-count');
@@ -357,11 +342,7 @@
 
                     
 
-                    updateShopSummary(latestShopItems);
                     shopLastRefreshAt = Date.now();
-                    if (document.getElementById('shop-item-search')) {
-                        updateShopRefreshMeta(document.querySelectorAll('#shop-items-grid .shop-item-card').length);
-                    }
                 } catch (error) {
                     console.error('刷新商城失败:', error);
                     const statusNode = document.getElementById('shop-sync-status');
@@ -551,18 +532,7 @@
             function closeCouponModal() {
                 closeDialog('coupon-modal');
             }
-            // 切换兑换码类型显示
-            
-            // 修复前端生成兑换码函数
-            
-            // 删除兑换码
-            
-            
-            document.getElementById('item-image')?.addEventListener('input', event => {
-                updateItemImagePreview(event.target.value);
-            });
-            
-            
+
             // 更新validateInput函数
             function validateInput(input, isUsername = false) {
                 // 禁止空格和中文
@@ -1911,11 +1881,9 @@
 
                     const pw = document.getElementById('login-password');
                     const un = document.getElementById('login-username');
-                    const totp = document.getElementById('login-totp');
 
                     if (pw) pw.addEventListener('keydown', triggerLogin);
                     if (un) un.addEventListener('keydown', triggerLogin);
-                    if (totp) totp.addEventListener('keydown', triggerLogin);
 
                     const enterActions = {
                         'register-form': '#register-form .login-button',

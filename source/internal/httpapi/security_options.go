@@ -506,16 +506,6 @@ func (s *Server) ensureActiveWebUser(ctx context.Context, username string) (int6
 	return userID, true, nil
 }
 
-func (s *Server) webLoginRetryAfter(key string, now time.Time) time.Duration {
-	s.webFailureMu.Lock()
-	defer s.webFailureMu.Unlock()
-	failure := s.webLoginFailures[key]
-	if failure.lockUntil.After(now) {
-		return failure.lockUntil.Sub(now)
-	}
-	return 0
-}
-
 func pruneFailureMapLocked(entries map[string]adminFailure, now time.Time, window time.Duration, maxEntries int) {
 	if len(entries) < maxEntries {
 		return
@@ -543,10 +533,6 @@ func pruneFailureMapLocked(entries map[string]adminFailure, now time.Time, windo
 			return
 		}
 	}
-}
-
-func (s *Server) recordWebLoginFailure(key string, now time.Time) time.Duration {
-	return s.recordWebLoginFailureWithLimits(key, now, webLoginMaxFailures, webLoginFailureWindow, webLoginLockDuration)
 }
 
 func (s *Server) recordWebLoginFailureWithLimits(key string, now time.Time, maxFailures int, window, lockDuration time.Duration) time.Duration {
@@ -608,12 +594,6 @@ func (s *Server) clearWebLoginFailuresForRequest(ip, username string) {
 	defer s.webFailureMu.Unlock()
 	delete(s.webLoginFailures, ip+":"+userKey)
 	delete(s.webLoginFailures, "acct:"+userKey)
-}
-
-func (s *Server) clearWebLoginFailures(key string) {
-	s.webFailureMu.Lock()
-	defer s.webFailureMu.Unlock()
-	delete(s.webLoginFailures, key)
 }
 
 func isWhitelistedAdminIP(ip string, pol securityPolicy) bool {

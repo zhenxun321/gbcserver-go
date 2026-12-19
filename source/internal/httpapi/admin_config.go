@@ -149,19 +149,6 @@ func (s *Server) adminTOTPSecret(ctx context.Context) (string, error) {
 	return strings.TrimSpace(fallbackSecret), nil
 }
 
-func (s *Server) configuredAdminPath(ctx context.Context) string {
-	adminPath, _, err := s.configStore.Get(ctx, "adminPath")
-	if err != nil || strings.TrimSpace(adminPath) == "" {
-		fallbackPath, _, _, _ := s.fallbackAdminConfig()
-		adminPath = fallbackPath
-	}
-	adminPath = path.Clean("/" + strings.TrimSpace(adminPath))
-	if adminPath == "/" {
-		return "/admin"
-	}
-	return adminPath
-}
-
 func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
