@@ -1645,48 +1645,67 @@
 
             // 切换管理员登录模式
             
-            function setAdminTOTPLoginVisibility(enabled) {
-    const group = document.getElementById('login-totp')?.closest('.group');
-    if (!group) return;
-    group.hidden = !enabled;
-    group.style.display = enabled ? '' : 'none';
+            function setAdminTOTPError(text) {
+    const errorEl = document.getElementById('admin-totp-error');
+    if (!errorEl) return;
+    const t = msg => (window.GBCI18N?.t ? window.GBCI18N.t(msg) : msg);
+    errorEl.textContent = text ? t(text) : '';
 }
 
-            // 登录功能（完整版）
+            function openAdminTOTPModal() {
+    const input = document.getElementById('login-totp');
+    if (input) input.value = '';
+    setAdminTOTPError('');
+    openDialog('admin-totp-modal', '#login-totp');
+}
+
+            function closeAdminTOTPModal() {
+    const input = document.getElementById('login-totp');
+    if (input) input.value = '';
+    setAdminTOTPError('');
+    closeDialog('admin-totp-modal');
+}
+
+            async function completeAdminLogin(username, result) {
+    closeAdminTOTPModal();
+    const passwordInput = document.getElementById('login-password');
+    if (passwordInput) passwordInput.value = '';
+    localStorage.setItem('adminSession', result.session);
+    isAdmin = true;
+    isLoggedIn = true;
+    userData.username = username;
+    document.body.classList.add('admin-session');
+    document.getElementById('login-page').style.display = 'none';
+    document.getElementById('main-system').style.display = 'grid';
+    document.getElementById('username-display').textContent = username;
+    document.getElementById('user-status').textContent = '管理员';
+    document.getElementById('user-center-kicker').textContent = 'ADMIN DIRECTORY';
+    document.getElementById('user-center-title').textContent = '账户列表';
+    document.getElementById('user-center-description').textContent = '查看账户状态并管理用户';
+    document.getElementById('admin-user-management').style.display = 'block';
+    document.querySelectorAll('.admin-only').forEach(element => { element.style.display = ''; });
+    await loadAdminUserData();
+    switchPage('user-center');
+    showNotification('管理员登录成功');
+}
+
+            // 登录功能（两步验证：先验证账号密码，启用 TOTP 时再单独弹出验证码弹窗）
             async function login() {
     const username = document.getElementById('login-username')?.value.trim() || '';
     const password = document.getElementById('login-password')?.value || '';
-    const totp = document.getElementById('login-totp')?.value.trim() || '';
     const button = document.getElementById('admin-login-button');
     if (!username || !password) { showNotification('请填写管理员账户和密码', 'error'); return; }
     button.disabled = true;
     showLoading(true);
     try {
-        const statusResponse = await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' });
-        const adminStatus = await statusResponse.json();
-        if (!statusResponse.ok || adminStatus.success === false) throw new Error(adminStatus.message || '无法读取管理员状态');
-        setAdminTOTPLoginVisibility(Boolean(adminStatus.totpEnabled));
-        if (adminStatus.totpEnabled && !totp) throw new Error('请输入 TOTP 验证码');
-        const response = await fetch('/api/adminLogin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: username, passwd: password, totp }) });
+        const response = await fetch('/api/adminLogin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: username, passwd: password }) });
         const result = await response.json();
+        if (response.ok && result.totpRequired) {
+            openAdminTOTPModal();
+            return;
+        }
         if (!response.ok || !result.success || !result.session) throw new Error(result.message || '管理员登录失败');
-        localStorage.setItem('adminSession', result.session);
-        isAdmin = true;
-        isLoggedIn = true;
-        userData.username = username;
-        document.body.classList.add('admin-session');
-        document.getElementById('login-page').style.display = 'none';
-        document.getElementById('main-system').style.display = 'grid';
-        document.getElementById('username-display').textContent = username;
-        document.getElementById('user-status').textContent = '管理员';
-        document.getElementById('user-center-kicker').textContent = 'ADMIN DIRECTORY';
-        document.getElementById('user-center-title').textContent = '账户列表';
-        document.getElementById('user-center-description').textContent = '查看账户状态并管理用户';
-        document.getElementById('admin-user-management').style.display = 'block';
-        document.querySelectorAll('.admin-only').forEach(element => { element.style.display = ''; });
-        await loadAdminUserData();
-        switchPage('user-center');
-        showNotification('管理员登录成功');
+        await completeAdminLogin(username, result);
     } catch (error) {
         showNotification(error.message || '管理员登录失败', 'error');
     } finally {
@@ -1695,13 +1714,68 @@
     }
 }
 
-['login-username', 'login-password', 'login-totp'].forEach(id => {
+            async function submitAdminTOTPLogin(event) {
+    if (event) event.preventDefault();
+    const username = document.getElementById('login-username')?.value.trim() || '';
+    const password = document.getElementById('login-password')?.value || '';
+    const input = document.getElementById('login-totp');
+    const totp = (input?.value || '').replace(/\s+/g, '');
+    const submitBtn = document.getElementById('admin-totp-submit');
+    if (!username || !password) {
+        closeAdminTOTPModal();
+        showNotification('请填写管理员账户和密码', 'error');
+        return;
+    }
+    if (!totp) {
+        setAdminTOTPError('请输入 TOTP 验证码');
+        input?.focus();
+        return;
+    }
+    setAdminTOTPError('');
+    if (submitBtn) submitBtn.disabled = true;
+    showLoading(true);
+    try {
+        const response = await fetch('/api/adminLogin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: username, passwd: password, totp }) });
+        const result = await response.json();
+        if (!response.ok || !result.success || !result.session) {
+            const message = result.message || 'TOTP验证码错误';
+            setAdminTOTPError(message);
+            if (response.status === 429) {
+                showNotification(message, 'error');
+            }
+            if (input) {
+                input.value = '';
+                input.focus();
+            }
+            return;
+        }
+        await completeAdminLogin(username, result);
+    } catch (error) {
+        setAdminTOTPError(error.message || '管理员登录失败');
+        input?.focus();
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+        showLoading(false);
+    }
+}
+
+['login-username', 'login-password'].forEach(id => {
     document.getElementById(id)?.addEventListener('keydown', event => {
         if (event.key === 'Enter') {
             event.preventDefault();
             login();
         }
     });
+});
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+        const totpModal = document.getElementById('admin-totp-modal');
+        if (totpModal && totpModal.getAttribute('aria-hidden') === 'false') {
+            event.preventDefault();
+            closeAdminTOTPModal();
+        }
+    }
 });
 
             // 打开注册/忘记密码弹窗
@@ -2302,12 +2376,3 @@
 
         
 window.addEventListener('load', () => { initPage(); document.body.classList.remove('loading'); });
-window.addEventListener('load', async () => {
-    try {
-        const response = await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' });
-        const result = await response.json();
-        setAdminTOTPLoginVisibility(Boolean(result.totpEnabled));
-    } catch (_) {
-        // 登录时仍会重新读取服务端状态。 / The login flow still checks the server state.
-    }
-});

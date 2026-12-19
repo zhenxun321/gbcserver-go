@@ -91,17 +91,28 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员验证配置失败"})
 		return
 	}
-	if adminTOTPSecret != "" && !s.consumeTOTPCode(request.Context(), adminTOTPSecret, totp, time.Now()) {
-		s.adminTOTPEnrollMu.Unlock()
-		blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
-		time.Sleep(150 * time.Millisecond)
-		if blocked > 0 {
-			writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(blocked.Seconds()))))
-			writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", int(math.Ceil(blocked.Seconds())))})
+	if adminTOTPSecret != "" {
+		if strings.TrimSpace(totp) == "" {
+			s.adminTOTPEnrollMu.Unlock()
+			writeJSON(writer, http.StatusOK, map[string]any{
+				"success":      false,
+				"totpRequired": true,
+				"message":      "请输入 TOTP 验证码",
+			})
 			return
 		}
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "TOTP验证码错误"})
-		return
+		if !s.consumeTOTPCode(request.Context(), adminTOTPSecret, totp, time.Now()) {
+			s.adminTOTPEnrollMu.Unlock()
+			blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
+			time.Sleep(150 * time.Millisecond)
+			if blocked > 0 {
+				writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(blocked.Seconds()))))
+				writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", int(math.Ceil(blocked.Seconds())))})
+				return
+			}
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "TOTP验证码错误"})
+			return
+		}
 	}
 	s.clearAdminFailuresAll(key)
 	var random [32]byte

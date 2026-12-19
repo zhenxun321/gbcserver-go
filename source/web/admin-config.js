@@ -178,7 +178,11 @@
   }
 
   async function refreshTOTPState() {
-    const result = await responseJSON(await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' }), '无法读取双重验证状态');
+    const result = await responseJSON(await fetch('/api/admin/status', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'X-Admin-Session': currentSession() }
+    }), '无法读取双重验证状态');
     setTOTPState(Boolean(result.totpEnabled));
     return Boolean(result.totpEnabled);
   }

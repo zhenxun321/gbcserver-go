@@ -153,17 +153,20 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
-	totpSecret, err := s.adminTOTPSecret(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员状态失败"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"success":     true,
 		"initialized": s.adminConfigured(),
-		"totpEnabled": strings.TrimSpace(totpSecret) != "",
 		"version":     s.currentAppVersion(),
-	})
+	}
+	if _, ok := s.adminSessions.Get(strings.TrimSpace(r.Header.Get("X-Admin-Session"))); ok {
+		totpSecret, err := s.adminTOTPSecret(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员状态失败"})
+			return
+		}
+		payload["totpEnabled"] = strings.TrimSpace(totpSecret) != ""
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {

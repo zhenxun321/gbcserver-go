@@ -1471,3 +1471,45 @@ body.admin-page {
     color: var(--muted, #64748b);
 }
 
+/* 管理员两步验证 TOTP 弹窗 */
+html .system-page .admin-totp-modal-content {
+    width: min(100%, 420px);
+    max-width: 420px;
+}
+
+.admin-totp-modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.admin-totp-modal-desc {
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: var(--ink-muted, var(--muted, #64748b));
+}
+
+.admin-totp-input-group {
+    margin: 6px 0 2px;
+}
+
+.admin-totp-code-input {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.32em;
+}
+
+.admin-totp-modal-error {
+    margin: 0;
+    min-height: 18px;
+    font-size: 13px;
+    color: var(--danger, #dc2626);
+}
+
+.admin-totp-modal-error:empty {
+    display: none;
+}
+
+

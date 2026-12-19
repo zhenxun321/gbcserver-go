@@ -1492,3 +1492,77 @@ func TestSMTPSDialRespectsCanceledContext(t *testing.T) {
 		t.Fatalf("SMTPS 拨号应响应已取消的 context，实际 err=%v", err)
 	}
 }
+
+func TestAdminLoginTwoStepTOTPChallengeAndStatusHiding(t *testing.T) {
+	server, _ := testServer(t)
+	const secret = "JBSWY3DPEHPK3PXP"
+	setup := httptest.NewRequest(http.MethodPost, "/api/admin/setup", strings.NewReader(`{"username":"root-admin","password":"correct-horse","totpSecret":"`+secret+`"}`))
+	setup.RemoteAddr = "127.0.0.1:1234"
+	setup.Header.Set("Content-Type", "application/json")
+	setupRes := httptest.NewRecorder()
+	server.ServeHTTP(setupRes, setup)
+	if setupRes.Code != http.StatusOK {
+		t.Fatalf("初始化带 TOTP 管理员失败: %d %s", setupRes.Code, setupRes.Body.String())
+	}
+
+	// 1. 未登录调用 /api/admin/status 不应暴露 totpEnabled
+	anonStatus := httptest.NewRecorder()
+	server.ServeHTTP(anonStatus, httptest.NewRequest(http.MethodPost, "/api/admin/status", nil))
+	if anonStatus.Code != http.StatusOK || strings.Contains(anonStatus.Body.String(), `"totpEnabled"`) {
+		t.Fatalf("未登录状态接口不应暴露 totpEnabled: %d %s", anonStatus.Code, anonStatus.Body.String())
+	}
+
+	// 2. 密码错误时不应返回 totpRequired
+	badPass := httptest.NewRequest(http.MethodPost, "/api/adminLogin", strings.NewReader(`{"name":"root-admin","passwd":"wrong-password"}`))
+	badPass.RemoteAddr = "198.51.100.10:1234"
+	badPass.Header.Set("Content-Type", "application/json")
+	badPassRes := httptest.NewRecorder()
+	server.ServeHTTP(badPassRes, badPass)
+	if badPassRes.Code != http.StatusOK || strings.Contains(badPassRes.Body.String(), `"totpRequired":true`) {
+		t.Fatalf("密码错误时不应触发 TOTP 弹窗提示: %d %s", badPassRes.Code, badPassRes.Body.String())
+	}
+
+	// 3. 账号密码正确但未提供 TOTP 时，应返回 totpRequired: true 且不计入失败锁定次数
+	for i := 0; i < 6; i++ {
+		step1 := httptest.NewRequest(http.MethodPost, "/api/adminLogin", strings.NewReader(`{"name":"root-admin","passwd":"correct-horse"}`))
+		step1.RemoteAddr = "198.51.100.20:1234"
+		step1.Header.Set("Content-Type", "application/json")
+		step1Res := httptest.NewRecorder()
+		server.ServeHTTP(step1Res, step1)
+		if step1Res.Code != http.StatusOK || !strings.Contains(step1Res.Body.String(), `"totpRequired":true`) || strings.Contains(step1Res.Body.String(), `"success":true`) {
+			t.Fatalf("两步登录第一步未返回 totpRequired（第 %d 次）: %d %s", i+1, step1Res.Code, step1Res.Body.String())
+		}
+	}
+
+	// 4. 第二步提交有效 TOTP 完成登录
+	decodedSecret, err := decodeTOTPSecret(secret)
+	if err != nil {
+		t.Fatalf("解码测试 TOTP 密钥失败: %v", err)
+	}
+	code := calculateTOTP(decodedSecret, totpCounter(time.Now()))
+	step2 := httptest.NewRequest(http.MethodPost, "/api/adminLogin", strings.NewReader(`{"name":"root-admin","passwd":"correct-horse","totp":"`+code+`"}`))
+	step2.RemoteAddr = "198.51.100.20:1234"
+	step2.Header.Set("Content-Type", "application/json")
+	step2Res := httptest.NewRecorder()
+	server.ServeHTTP(step2Res, step2)
+	if step2Res.Code != http.StatusOK || !strings.Contains(step2Res.Body.String(), `"success":true`) {
+		t.Fatalf("两步登录第二步验证 TOTP 失败: %d %s", step2Res.Code, step2Res.Body.String())
+	}
+	var loginPayload map[string]any
+	if err := json.Unmarshal(step2Res.Body.Bytes(), &loginPayload); err != nil {
+		t.Fatalf("解析登录响应失败: %v", err)
+	}
+	session, _ := loginPayload["session"].(string)
+	if session == "" {
+		t.Fatalf("登录响应缺少 session: %s", step2Res.Body.String())
+	}
+
+	// 5. 已登录调用 /api/admin/status 应返回 totpEnabled: true
+	authStatusReq := httptest.NewRequest(http.MethodPost, "/api/admin/status", nil)
+	authStatusReq.Header.Set("X-Admin-Session", session)
+	authStatusRes := httptest.NewRecorder()
+	server.ServeHTTP(authStatusRes, authStatusReq)
+	if authStatusRes.Code != http.StatusOK || !strings.Contains(authStatusRes.Body.String(), `"totpEnabled":true`) {
+		t.Fatalf("已登录状态接口应返回 totpEnabled:true: %d %s", authStatusRes.Code, authStatusRes.Body.String())
+	}
+}

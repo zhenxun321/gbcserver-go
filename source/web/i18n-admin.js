@@ -19,6 +19,8 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '请输入用户名': 'Enter your username',
   '请输入密码': 'Enter your password',
   '请输入TOTP验证码': 'Enter your TOTP code',
+  '账号与密码已通过验证，请输入验证器中的 6 位动态验证码以完成登录。': 'Username and password verified. Enter the 6-digit code from your authenticator app to complete login.',
+  '验证并登录': 'Verify & sign in',
   '初始化管理员': 'Set up admin account',
   '设置管理员账户和密码': 'Set up an admin username and password',
   '完成初始化': 'Complete setup',
