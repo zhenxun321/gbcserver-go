@@ -483,7 +483,6 @@
                 <div class="admin-field"><label for="httpRedirectHTTPS">HTTP 强制跳转 HTTPS</label><select id="httpRedirectHTTPS" data-key="httpRedirectHTTPS"><option value="false">停用</option><option value="true">开启（308 跳转）</option></select></div>
                 <div class="admin-field"><label for="httpsRedirectHost">HTTPS 规范跳转主机（可选）</label><input id="httpsRedirectHost" data-key="httpsRedirectHost" type="text" placeholder="留空校验请求 Host；推荐填固定域名如 mc.example.com"></div>
                 <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
-                <div class="admin-field"><label for="strictLocalAdminSetup">严格本机初始化管理员</label><select id="strictLocalAdminSetup" data-key="strictLocalAdminSetup"><option value="true">开启（拒绝转发头，推荐）</option><option value="false">停用（允许本机反代）</option></select></div>
               </div>
               <fieldset class="admin-field wide totp-settings">
                 <legend>双重验证（TOTP）</legend>
@@ -771,28 +770,42 @@
 
         <fieldset class="admin-config-group">
           <legend>服务器状态与告警</legend>
-          <div class="admin-field wide status-list-field">
-            <label id="statusServers-label">状态目标</label>
-            <p class="admin-muted status-list-hint">A / AAAA 记录需填写端口（可由线路端口更新 Webhook 动态覆写）；SRV 记录自动解析 _minecraft._tcp.&lt;主机&gt;，端口可留空。</p>
-            <div id="statusServers-list" class="status-list" role="group" aria-labelledby="statusServers-label" aria-live="polite"></div>
-            <input id="statusServers" data-key="statusServers" type="hidden" value="[]">
-            <button id="addStatusServerButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态目标</button>
-          </div>
-          <div class="admin-field"><label for="statusTimeout">状态超时</label><input id="statusTimeout" data-key="statusTimeout" type="text" placeholder="例如 5s"></div>
-          <div class="admin-field"><label for="statusCacheTTL">状态缓存</label><input id="statusCacheTTL" data-key="statusCacheTTL" type="text" placeholder="例如 25s"></div>
-          <div class="admin-field"><label for="statusMonitorInterval">采样间隔</label><input id="statusMonitorInterval" data-key="statusMonitorInterval" type="text" placeholder="例如 1m"></div>
-          <div class="admin-field"><label for="statusAlertAfter">离线告警阈值</label><input id="statusAlertAfter" data-key="statusAlertAfter" type="text" placeholder="例如 2m"></div>
-          <details class="admin-config-details wide">
-            <summary>备用状态 API</summary>
-            <div class="admin-field wide status-list-field">
-              <label id="statusAPIs-label">状态 API</label>
-              <div id="statusAPIs-list" class="status-list" role="group" aria-labelledby="statusAPIs-label" aria-live="polite"></div>
-              <input id="statusAPIs" data-key="statusAPIs" type="hidden" value="[]">
-              <button id="addStatusAPIButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态 API</button>
+          <div class="feature-toggle-card wide" data-feature-card="statusMonitorEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">服务器在线检测</span>
+                <p class="feature-toggle-desc">开启后按采样间隔探测已配置线路并展示状态页与玩家中心状态；关闭时停止后台探测与告警，状态页显示未启用。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用服务器在线检测">
+                <input id="statusMonitorEnabled" data-key="statusMonitorEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
             </div>
-          </details>
+            <div class="feature-toggle-body" data-toggle-body="statusMonitorEnabled" hidden>
+              <div class="feature-toggle-grid">
+                <div class="admin-field wide status-list-field">
+                  <label id="statusServers-label">状态目标</label>
+                  <p class="admin-muted status-list-hint">A / AAAA 记录需填写端口（可由线路端口更新 Webhook 动态覆写）；SRV 记录自动解析 _minecraft._tcp.&lt;主机&gt;，端口可留空。</p>
+                  <div id="statusServers-list" class="status-list" role="group" aria-labelledby="statusServers-label" aria-live="polite"></div>
+                  <input id="statusServers" data-key="statusServers" type="hidden" value="[]">
+                  <button id="addStatusServerButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态目标</button>
+                </div>
+                <div class="admin-field"><label for="statusTimeout">状态超时</label><input id="statusTimeout" data-key="statusTimeout" type="text" placeholder="例如 5s"></div>
+                <div class="admin-field"><label for="statusCacheTTL">状态缓存</label><input id="statusCacheTTL" data-key="statusCacheTTL" type="text" placeholder="例如 25s"></div>
+                <div class="admin-field"><label for="statusMonitorInterval">采样间隔</label><input id="statusMonitorInterval" data-key="statusMonitorInterval" type="text" placeholder="例如 1m"></div>
+                <div class="admin-field"><label for="statusAlertAfter">离线告警阈值</label><input id="statusAlertAfter" data-key="statusAlertAfter" type="text" placeholder="例如 2m"></div>
+              </div>
+              <details class="admin-config-details wide">
+                <summary>备用状态 API</summary>
+                <div class="admin-field wide status-list-field">
+                  <label id="statusAPIs-label">状态 API</label>
+                  <div id="statusAPIs-list" class="status-list" role="group" aria-labelledby="statusAPIs-label" aria-live="polite"></div>
+                  <input id="statusAPIs" data-key="statusAPIs" type="hidden" value="[]">
+                  <button id="addStatusAPIButton" class="admin-button secondary status-list-add" type="button"><i class="fas fa-plus" aria-hidden="true"></i> 添加状态 API</button>
+                </div>
+              </details>
 
-          <div class="feature-toggle-card wide" id="statusAlertSettings" data-feature-card="statusAlertEmailEnabled">
+              <div class="feature-toggle-card wide" id="statusAlertSettings" data-feature-card="statusAlertEmailEnabled">
             <div class="feature-toggle-header">
               <div class="feature-toggle-copy">
                 <span class="feature-toggle-title">邮件告警</span>
@@ -883,6 +896,8 @@
                 <input id="statusAlertRecoveryEnabled" data-key="statusAlertRecoveryEnabled" type="checkbox">
                 <span class="admin-toggle-track" aria-hidden="true"></span>
               </label>
+            </div>
+          </div>
             </div>
           </div>
         </fieldset>

@@ -29,7 +29,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
-	"strictLocalAdminSetup": {}, "trustedProxies": {},
+	"trustedProxies": {},
 	"webLoginMaxFailures": {}, "webLoginFailureWindowSec": {}, "webLoginLockSec": {}, "webAccountMaxFailures": {},
 	"adminLoginMaxFailures": {}, "adminLoginFailureWindowSec": {}, "adminLoginLockSec": {}, "adminGlobalMaxFailures": {},
 	"verifyMaxFailures": {}, "verifyCodeTTLSec": {}, "mailSendCooldownSec": {},
@@ -43,7 +43,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
 	"mailEnabled": {}, "mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
 	"mailTemplates": {},
-	"statusServers": {}, "statusAPIs": {}, "statusTimeout": {}, "statusCacheTTL": {}, "mojangEndpoint": {}, "mojangTimeout": {},
+	"statusMonitorEnabled": {}, "statusServers": {}, "statusAPIs": {}, "statusTimeout": {}, "statusCacheTTL": {}, "mojangEndpoint": {}, "mojangTimeout": {},
 	"statusMonitorInterval": {}, "statusAlertAfter": {}, "statusAlertEmailEnabled": {}, "statusAlertEmail": {},
 	"statusAlertWebhookEnabled": {}, "statusAlertWebhookURL": {}, "statusAlertWebhookMethod": {},
 	"statusAlertWebhookHeaders": {}, "statusAlertWebhookOutageBody": {}, "statusAlertWebhookRecoveryBody": {},
@@ -90,7 +90,6 @@ var statusMonitorConfigDefaults = map[string]string{
 	"hideLoginUserEnumeration":    "true",
 	"hideVerificationEnumeration": "true",
 	"allowPrivateAlertWebhook":    "false",
-	"strictLocalAdminSetup":       "true",
 	"trustedProxies":              "",
 	"ipBlacklist":                 "",
 	"ipWhitelist":                 "",
@@ -105,6 +104,7 @@ var statusMonitorConfigDefaults = map[string]string{
 	"logMaxSizeMB":             "10",
 	"logMaxBackups":            "5",
 	"logMaxAgeDays":            "14",
+	"statusMonitorEnabled":     "true",
 	"statusMonitorInterval":    "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
@@ -441,9 +441,9 @@ func validateAdminConfigValue(key, value string) (string, error) {
 		}
 		return duration.String(), nil
 	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
-		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "hideVerificationEnumeration", "allowPrivateAlertWebhook", "strictLocalAdminSetup",
+		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "hideVerificationEnumeration", "allowPrivateAlertWebhook",
 		"updateCheckEnabled", "dbBackupEnabled",
-		"statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
+		"statusMonitorEnabled", "statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
 		if err != nil {
 			return "", fmt.Errorf("%s 必须是 true 或 false", key)
@@ -1019,6 +1019,9 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			if err := s.configStore.Set(r.Context(), key, value); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存配置失败"})
 				return
+			}
+			if strings.HasPrefix(key, "status") {
+				s.invalidateServerStatusResponse()
 			}
 		}
 		reloadRequired = len(updates) > 0

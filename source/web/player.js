@@ -309,6 +309,19 @@
                 if (refreshBtn) refreshBtn.hidden = !isEnabled;
             }
 
+            function applyStatusMonitorEnabledState(enabled) {
+                const isEnabled = enabled !== false;
+                window.__statusMonitorEnabled = isEnabled;
+                const loginStatusLink = document.getElementById('login-status-link');
+                const disabledNotice = document.getElementById('server-status-disabled-notice');
+                const grid = document.getElementById('server-status-grid');
+                const refreshBtn = document.getElementById('server-status-refresh-btn');
+                if (loginStatusLink) loginStatusLink.hidden = !isEnabled;
+                if (disabledNotice) disabledNotice.hidden = isEnabled;
+                if (grid) grid.hidden = !isEnabled;
+                if (refreshBtn) refreshBtn.hidden = !isEnabled;
+            }
+
             // 刷新商城；所有库存、积分和兑换码状态均以服务端响应为准。
             async function refreshShop({ silent = false } = {}) {
                 const requestId = ++shopRefreshRequestId;
@@ -1291,6 +1304,12 @@
                     if (!data.success) {
                         throw new Error('获取服务器状态失败');
                     }
+                    if (data.disabled || data.enabled === false) {
+                        applyStatusMonitorEnabledState(false);
+                        serverStatusGrid.innerHTML = '';
+                        return;
+                    }
+                    applyStatusMonitorEnabledState(true);
 
                     serverStatusGrid.innerHTML = '';
 
@@ -1816,6 +1835,9 @@
                     .then(cfg => {
                         if (cfg && cfg.success && typeof cfg.shopEnabled === 'boolean') {
                             applyShopEnabledState(cfg.shopEnabled);
+                        }
+                        if (cfg && cfg.success && typeof cfg.statusMonitorEnabled === 'boolean') {
+                            applyStatusMonitorEnabledState(cfg.statusMonitorEnabled);
                         }
                         const avatarLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxAvatarBytes;
                         const itemImageLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxItemImageBytes;

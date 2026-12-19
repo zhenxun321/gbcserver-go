@@ -323,8 +323,11 @@ func (s *Server) hideLoginUserEnumeration(ctx context.Context) bool {
 	return s.isBoolConfigEnabled(ctx, "hideLoginUserEnumeration", s.Config.HideLoginUserEnumeration, s.Config.HideLoginUserEnumerationExplicit, true)
 }
 
-func (s *Server) strictLocalAdminSetup(ctx context.Context) bool {
-	return s.isBoolConfigEnabled(ctx, "strictLocalAdminSetup", s.Config.StrictLocalAdminSetup, s.Config.StrictLocalAdminSetupExplicit, true)
+func (s *Server) strictLocalAdminSetup(_ context.Context) bool {
+	if s.Config.StrictLocalAdminSetupExplicit {
+		return s.Config.StrictLocalAdminSetup
+	}
+	return true
 }
 
 func (s *Server) portWebhookAuthEnabled(ctx context.Context) bool {

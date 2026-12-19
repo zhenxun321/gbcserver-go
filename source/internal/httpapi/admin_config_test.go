@@ -54,6 +54,7 @@ func TestValidateStatusAlertSettings(t *testing.T) {
 		"mailEnabled":                    "true",
 		"portWebhookEnabled":             "true",
 		"webhookPath":                    "/hooks/ports",
+		"statusMonitorEnabled":           "false",
 		"statusMonitorInterval":          "1m",
 		"statusAlertAfter":               "2m",
 		"statusAlertEmail":               "ops@example.test",
@@ -79,6 +80,7 @@ func TestValidateStatusAlertSettings(t *testing.T) {
 		{"portWebhookEnabled", "maybe"},
 		{"webhookPath", "/"},
 		{"webhookPath", "/bad path"},
+		{"statusMonitorEnabled", "yes"},
 		{"statusMonitorInterval", "1s"},
 		{"statusAlertAfter", "31d"},
 		{"statusAlertEmail", "not-an-email"},
@@ -122,7 +124,7 @@ func TestAdminConfigReadsAndPersistsFeatureSettings(t *testing.T) {
 	if response.Code != http.StatusOK || !result.Success || strings.Contains(response.Body.String(), "githubRelease") {
 		t.Fatalf("管理员配置读取失败或包含已移除字段: %d %s", response.Code, response.Body.String())
 	}
-	for _, key := range []string{"httpPort", "serverID", "shopEnabled", "mailEnabled", "portWebhookEnabled"} {
+	for _, key := range []string{"httpPort", "serverID", "shopEnabled", "mailEnabled", "portWebhookEnabled", "statusMonitorEnabled"} {
 		if result.Config[key] == nil {
 			t.Errorf("管理员配置应包含字段 %s", key)
 		}

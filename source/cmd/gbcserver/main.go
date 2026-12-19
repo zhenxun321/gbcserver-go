@@ -110,12 +110,13 @@ func runCommand(args []string) int {
 }
 
 func runUnifiedStart(args []string) int {
-	flags := newCommandFlags("start", "[--data-dir <data目录>] [--background|--tray] [--autostart|--no-autostart]")
+	flags := newCommandFlags("start", "[--data-dir <data目录>] [--background|--tray] [--autostart|--no-autostart] [--strict-local-admin-setup=false]")
 	dataDir := flags.String("data-dir", defaultDataDir(), cliText("运行数据文件夹本身；默认位于用户主目录或程序目录下的 gbcserver/"))
 	background := flags.Bool("background", false, cliText("Linux 后台运行，日志保存在 data 文件夹"))
 	tray := flags.Bool("tray", false, cliText("Windows 托盘运行；菜单可打开配置、数据、日志和 Web 页面"))
 	autostart := flags.Bool("autostart", false, cliText("安装当前用户的开机自启"))
 	noAutostart := flags.Bool("no-autostart", false, cliText("移除当前用户的开机自启"))
+	strictLocalAdminSetup := flags.Bool("strict-local-admin-setup", true, cliText("首次初始化管理员时是否严格要求本机直连（拒绝转发头）；允许本机反代请写 --strict-local-admin-setup=false"))
 	if code, stop := parseCommandFlags(flags, args); stop {
 		return code
 	}
@@ -182,7 +183,7 @@ func runUnifiedStart(args []string) int {
 	defer cleanupBackgroundPID(*dataDir)
 	// start 是单一编排入口，同时启动 Web/API、白名单和兑换 listener。
 	// Minecraft JAR 仍由 Leaves/Paper 游戏服加载，不在此进程内执行。
-	return runManagedStart(*dataDir, "", *tray)
+	return runManagedStartWithOptions(*dataDir, *tray, *strictLocalAdminSetup)
 }
 
 // runPortCommand 修改数据库中的 Web 端口。端口命令是顶层命令，不属于 start 的启动参数。
@@ -480,6 +481,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	statusAPIs := flags.String("status-apis", "", "状态 API JSON 列表；兼容 name=url，空值使用默认三家，none 禁用")
 	statusTimeout := flags.Duration("status-timeout", 5*time.Second, "Minecraft 状态探测超时")
 	statusCacheTTL := flags.Duration("status-cache-ttl", 25*time.Second, "状态缓存时间")
+	statusMonitorEnabled := true
 	statusMonitorInterval := time.Minute
 	statusAlertAfter := 2 * time.Minute
 	shopEnabled := true
@@ -500,6 +502,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	statusAlertRecoveryEnabled := true
 	mojangEndpoint := flags.String("mojang-endpoint", "https://api.mojang.com/users/profiles/minecraft/", "Mojang profile API 地址")
 	mojangTimeout := flags.Duration("mojang-timeout", 5*time.Second, "Mojang 查询超时")
+	strictLocalAdminSetup := flags.Bool("strict-local-admin-setup", true, "首次初始化管理员时是否严格要求本机直连（拒绝转发头）；允许本机反代请写 --strict-local-admin-setup=false")
 	if code, stop := parseCommandFlags(flags, args); stop {
 		return code
 	}
@@ -714,6 +717,10 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		cliFprintln(os.Stderr, err)
 		return 1
 	}
+	if err := applyBool("statusMonitorEnabled", &statusMonitorEnabled); err != nil {
+		cliFprintln(os.Stderr, err)
+		return 1
+	}
 	if err := applyDuration("statusMonitorInterval", &statusMonitorInterval); err != nil {
 		cliFprintln(os.Stderr, err)
 		return 1
@@ -837,7 +844,8 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		SignTimezoneExplicit: true,
 		AdminUsername:        *adminUsername, AdminPasswordHash: *adminPasswordHash, AdminTOTPSecret: *adminTOTPSecret,
 		AdminPath: *adminPath, AdminControl: adminControl,
-		MailSender: mailSender, StatusServers: parsedStatusServers, StatusAPIs: parsedStatusAPIs, StatusTimeout: *statusTimeout, StatusCacheTTL: *statusCacheTTL,
+		StrictLocalAdminSetup: *strictLocalAdminSetup, StrictLocalAdminSetupExplicit: true,
+		MailSender: mailSender, StatusMonitorEnabled: statusMonitorEnabled, StatusMonitorEnabledExplicit: true, StatusServers: parsedStatusServers, StatusAPIs: parsedStatusAPIs, StatusTimeout: *statusTimeout, StatusCacheTTL: *statusCacheTTL,
 		StatusMonitorInterval: statusMonitorInterval, StatusAlertAfter: statusAlertAfter,
 		StatusAlertEmailEnabled: statusAlertEmailEnabled, StatusAlertEmail: statusAlertEmail,
 		StatusAlertWebhookEnabled: statusAlertWebhookEnabled, StatusAlertWebhookURL: statusAlertWebhookURL,

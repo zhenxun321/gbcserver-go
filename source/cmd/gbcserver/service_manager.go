@@ -138,6 +138,10 @@ func runControlCommand(action string, args []string) int {
 var errWindowsTrayUnavailable = errors.New("windows tray unavailable")
 
 func runManagedStart(dataDir, _ string, tray bool) int {
+	return runManagedStartWithOptions(dataDir, tray, true)
+}
+
+func runManagedStartWithOptions(dataDir string, tray, strictLocalAdminSetup bool) int {
 	commands := make(chan managedCommand, 1)
 	var control *controlServer
 	defer func() {
@@ -177,7 +181,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 		trayDone = result
 	}
 
-	webArgs, pluginArgs := managedServiceArgs(dataDir)
+	webArgs, pluginArgs := managedServiceArgs(dataDir, strictLocalAdminSetup)
 	adminControl := func(action string) error {
 		if action == "install-autostart" {
 			return configureAutostartPlatform(dataDir, true)
@@ -223,7 +227,7 @@ func runManagedStart(dataDir, _ string, tray bool) int {
 			case command := <-commands:
 				if command.Action == "reload" {
 					runtime.stop(false)
-					candidateWebArgs, candidatePluginArgs := managedServiceArgs(dataDir)
+					candidateWebArgs, candidatePluginArgs := managedServiceArgs(dataDir, strictLocalAdminSetup)
 					candidateRuntime, startErr := startManagedRuntime(processContext, dataDir, candidateWebArgs, candidatePluginArgs, adminControl, onLogConfigChange)
 					var candidateWebExited bool
 					startupErr := startErr
@@ -409,9 +413,13 @@ func webURLFromDataDir(dataDir string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(parsedHTTP) + "/"
 }
 
-func managedServiceArgs(dataDir string) ([]string, []string) {
-	webArgs := []string{"--data-dir", dataDir}
-	return webArgs, append([]string(nil), webArgs...)
+func managedServiceArgs(dataDir string, strictLocalAdminSetup ...bool) ([]string, []string) {
+	pluginArgs := []string{"--data-dir", dataDir}
+	webArgs := append([]string(nil), pluginArgs...)
+	if len(strictLocalAdminSetup) > 0 && !strictLocalAdminSetup[0] {
+		webArgs = append(webArgs, "--strict-local-admin-setup=false")
+	}
+	return webArgs, pluginArgs
 }
 
 func isRollbackProtectedConfigKey(key string) bool {

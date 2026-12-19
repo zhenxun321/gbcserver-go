@@ -76,8 +76,10 @@ func (s *Server) runStatusMonitor(ctx context.Context) {
 	ticker := time.NewTicker(s.Config.StatusMonitorInterval)
 	defer ticker.Stop()
 	for {
-		if err := s.sampleStatusTargets(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("状态监控采样失败: %v", err)
+		if s.isStatusMonitorEnabled(ctx) {
+			if err := s.sampleStatusTargets(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("状态监控采样失败: %v", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -87,7 +89,21 @@ func (s *Server) runStatusMonitor(ctx context.Context) {
 	}
 }
 
+func (s *Server) statusProbeTimeout(target statusTarget) time.Duration {
+	base := s.Config.StatusTimeout
+	if base <= 0 {
+		base = 5 * time.Second
+	}
+	if target.RecordType != StatusRecordTypeSRV && len(s.Config.StatusAPIs) > 0 {
+		return base*2 + time.Second
+	}
+	return base + time.Second
+}
+
 func (s *Server) sampleStatusTargets(ctx context.Context) error {
+	if !s.isStatusMonitorEnabled(ctx) {
+		return nil
+	}
 	targets, err := s.statusTargets(ctx)
 	if err != nil || len(targets) == 0 {
 		return err
@@ -110,7 +126,7 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 			index := index
 			go func() {
 				probeStarted := time.Now()
-				probeCtx, cancel := context.WithTimeout(ctx, s.Config.StatusTimeout+time.Second)
+				probeCtx, cancel := context.WithTimeout(ctx, s.statusProbeTimeout(targets[index]))
 				data := s.probeStatusTargetSingleflight(probeCtx, targets[index])
 				cancel()
 				if _, ok := data["latencyMs"]; !ok {

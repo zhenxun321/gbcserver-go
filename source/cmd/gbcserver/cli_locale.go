@@ -77,6 +77,7 @@ var cliTranslations = map[string]string{
 	"玩家网页授权最长时长":                                        "Maximum duration of player web authorization",
 	"注册时是否向 Mojang 查询正版 UUID；默认使用离线 UUID":               "Whether registration checks Mojang for a premium UUID; defaults to offline UUIDs",
 	"SMTP 是否使用 SMTPS/STARTTLS；关闭须写 --mail-secure=false": "Use SMTPS/STARTTLS for SMTP; set --mail-secure=false to disable",
+	"首次初始化管理员时是否严格要求本机直连（拒绝转发头）；允许本机反代请写 --strict-local-admin-setup=false": "Require direct local connection without proxy headers during initial admin setup; set --strict-local-admin-setup=false to allow a local reverse proxy",
 	"状态目标 JSON 列表；兼容 name=host:port，名称支持中文":             "Status target JSON list; also accepts name=host:port, including names in Chinese",
 	"状态 API JSON 列表；兼容 name=url，空值使用默认三家，none 禁用":       "Status API JSON list; also accepts name=url. Empty uses the three defaults; none disables APIs",
 	"Minecraft 状态探测超时":                                  "Minecraft status probe timeout",

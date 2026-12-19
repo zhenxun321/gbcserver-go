@@ -51,6 +51,8 @@ type Config struct {
 	PortWebhookEnabled               bool
 	PortWebhookEnabledExplicit       bool
 	WebhookPath                      string
+	StatusMonitorEnabled             bool
+	StatusMonitorEnabledExplicit     bool
 	StatusServers                    []StatusServerConfig
 	StatusAPIs                       []StatusAPIConfig
 	StatusTimeout                    time.Duration
@@ -599,9 +601,10 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{
-		"success":     true,
-		"version":     s.currentAppVersion(),
-		"shopEnabled": s.isShopEnabled(request.Context()),
+		"success":              true,
+		"version":              s.currentAppVersion(),
+		"shopEnabled":          s.isShopEnabled(request.Context()),
+		"statusMonitorEnabled": s.isStatusMonitorEnabled(request.Context()),
 		"limits": map[string]any{
 			"maxAvatarBytes":              s.Config.MaxAvatarBytes,
 			"maxItemImageBytes":           s.Config.MaxItemImageBytes,
@@ -651,6 +654,20 @@ func (s *Server) isPortWebhookEnabled(ctx context.Context) bool {
 	}
 	if s.Config.PortWebhookEnabledExplicit {
 		return s.Config.PortWebhookEnabled
+	}
+	return true
+}
+
+func (s *Server) isStatusMonitorEnabled(ctx context.Context) bool {
+	if s.DB != nil {
+		if value, exists, err := s.configStore.Get(ctx, "statusMonitorEnabled"); err == nil && exists {
+			if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(value)); parseErr == nil {
+				return parsed
+			}
+		}
+	}
+	if s.Config.StatusMonitorEnabledExplicit {
+		return s.Config.StatusMonitorEnabled
 	}
 	return true
 }

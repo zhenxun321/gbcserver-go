@@ -137,6 +137,16 @@
         throw new Error(data.message || '状态接口暂不可用');
       }
       board.replaceChildren();
+      if (data.disabled || data.enabled === false) {
+        setMessage('管理员未启用服务器在线检测');
+        globalStatus.className = 'global-status is-neutral';
+        globalStatus.lastElementChild.textContent = '检测未启用';
+        lastCheckedAt = 0;
+        updatedAt.textContent = '--';
+        nextSampleAt = 0;
+        updateCountdown();
+        return;
+      }
       if (data.servers.length === 0) {
         setMessage('尚未配置状态线路');
         globalStatus.className = 'global-status is-neutral';

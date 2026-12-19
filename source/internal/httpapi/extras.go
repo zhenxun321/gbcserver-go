@@ -367,6 +367,16 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
+	if !s.isStatusMonitorEnabled(r.Context()) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"enabled":  false,
+			"disabled": true,
+			"servers":  []map[string]any{},
+			"message":  "管理员未启用服务器在线检测",
+		})
+		return
+	}
 	if cached, ok := s.cachedServerStatusResponse(); ok {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -443,7 +453,7 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		result = append(result, item)
 	}
 	encoded, err := json.Marshal(map[string]any{
-		"success": true, "servers": result,
+		"success": true, "enabled": true, "servers": result,
 		"samplingIntervalMs": s.Config.StatusMonitorInterval.Milliseconds(),
 		"nextSampleAt":       latestCheckedAt + s.Config.StatusMonitorInterval.Milliseconds(),
 	})
@@ -505,10 +515,7 @@ func (s *Server) probeStatusTargetSingleflight(ctx context.Context, target statu
 	s.statusFlights[key] = call
 	s.statusFlightMu.Unlock()
 
-	timeout := s.Config.StatusTimeout + time.Second
-	if timeout <= time.Second {
-		timeout = 6 * time.Second
-	}
+	timeout := s.statusProbeTimeout(target)
 	probeCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	data := s.probeStatusTarget(probeCtx, target)
 	cancel()

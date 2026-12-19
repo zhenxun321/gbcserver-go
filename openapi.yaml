@@ -49,6 +49,7 @@ paths:
                 properties:
                   success: { type: boolean, const: true }
                   shopEnabled: { type: boolean, description: '积分商城是否对玩家开放。English: Whether the points shop is available to players.' }
+                  statusMonitorEnabled: { type: boolean, description: '服务器在线检测是否启用。English: Whether server online detection is enabled.' }
                   limits: { $ref: '#/components/schemas/PublicLimits' }
   /api/webLogin:
     post:
@@ -703,11 +704,12 @@ paths:
         '200': { description: 上传结果，成功时返回本地 imageUrl（/items/...） }
         '401': { description: 管理员会话无效 }
   /api/serverStatus:
-    get:
+    post:
       tags: [Web]
       summary: 读取 Minecraft 服务器状态
+      description: 默认 POST-only；开启 allowLegacyGetAPI=true 时兼容 GET。当 statusMonitorEnabled=false 时返回 enabled=false、disabled=true 与空 servers 列表。
       responses:
-        '200': { description: 状态探测结果 }
+        '200': { description: 状态探测结果或未启用提示 }
   /ports:
     get:
       tags: [Web, Legacy]

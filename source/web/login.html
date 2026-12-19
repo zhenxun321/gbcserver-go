@@ -49,7 +49,7 @@
                 <span class="scene-block scene-block-four"></span>
             </div>
             <header class="login-toolbar">
-                <a class="back-home" href="/ping.html">
+                <a class="back-home" id="login-status-link" href="/ping.html">
                     <i aria-hidden="true" class="fas fa-arrow-left"></i>
                     <span>返回状态页</span>
                 </a>
@@ -303,8 +303,13 @@
                         <div class="card-header">
                             <h2>服务器状态监控</h2>
                             <div class="actions">
-                                <button type="button" class="action-button" onclick="refreshServerStatus()">刷新状态</button>
+                                <button type="button" class="action-button" id="server-status-refresh-btn" onclick="refreshServerStatus()">刷新状态</button>
                             </div>
+                        </div>
+                        <div class="shop-disabled-state" id="server-status-disabled-notice" hidden>
+                            <span class="shop-disabled-icon" aria-hidden="true"><i class="fas fa-server"></i></span>
+                            <h3>管理员未启用服务器在线检测</h3>
+                            <p>当前服务器在线检测功能已关闭，如需查看请联系服务器管理员开启。</p>
                         </div>
                         <div class="server-grid" id="server-status-grid">
                         </div>

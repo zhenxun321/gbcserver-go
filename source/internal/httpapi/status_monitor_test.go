@@ -397,3 +397,96 @@ func TestPersistStatusSampleCompactsPreviousStatusJSON(t *testing.T) {
 	}
 }
 
+func TestStatusMonitorEnabledToggleAndCacheInvalidation(t *testing.T) {
+	server, db := testServer(t)
+	server.adminSessions.Put("admin-sess", "admin", time.Now().Add(time.Hour))
+	server.Config.StatusServers = []StatusServerConfig{{Name: "主线路", Host: "example.test", DefaultPort: 25565}}
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	server.statusMonitorStarted = true
+	checkedAt := time.Now().UnixMilli()
+	if _, err := db.Exec(`
+		INSERT INTO status_samples(server_key,server_name,host,port,online,status_json,checked_at)
+		VALUES('example.test:25565','主线路','example.test',25565,1,
+		'{"online":true,"source":"test","latencyMs":10}',?)`, checkedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	// 默认启用：publicConfig 与 serverStatus 均返回启用状态并填充缓存。
+	pubResp := httptest.NewRecorder()
+	server.ServeHTTP(pubResp, httptest.NewRequest(http.MethodPost, "/api/publicConfig", nil))
+	var pubData struct {
+		Success              bool `json:"success"`
+		StatusMonitorEnabled bool `json:"statusMonitorEnabled"`
+	}
+	if err := json.Unmarshal(pubResp.Body.Bytes(), &pubData); err != nil || !pubData.Success || !pubData.StatusMonitorEnabled {
+		t.Fatalf("默认应启用服务器在线检测: code=%d body=%s", pubResp.Code, pubResp.Body.String())
+	}
+
+	statusResp := httptest.NewRecorder()
+	server.ServeHTTP(statusResp, httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil))
+	var enabledStatus struct {
+		Success bool             `json:"success"`
+		Enabled bool             `json:"enabled"`
+		Servers []map[string]any `json:"servers"`
+	}
+	if err := json.Unmarshal(statusResp.Body.Bytes(), &enabledStatus); err != nil || !enabledStatus.Success || !enabledStatus.Enabled || len(enabledStatus.Servers) != 1 {
+		t.Fatalf("启用时应返回线路状态: code=%d body=%s", statusResp.Code, statusResp.Body.String())
+	}
+
+	// 通过管理员接口关闭服务器在线检测，应立即清除缓存并生效。
+	disableReq := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"statusMonitorEnabled":"false"}}`))
+	disableReq.Header.Set("X-Admin-Session", "admin-sess")
+	disableReq.Header.Set("Content-Type", "application/json")
+	disableResp := httptest.NewRecorder()
+	server.ServeHTTP(disableResp, disableReq)
+	if disableResp.Code != http.StatusOK {
+		t.Fatalf("关闭服务器在线检测失败: %d %s", disableResp.Code, disableResp.Body.String())
+	}
+
+	pubResp = httptest.NewRecorder()
+	server.ServeHTTP(pubResp, httptest.NewRequest(http.MethodPost, "/api/publicConfig", nil))
+	if err := json.Unmarshal(pubResp.Body.Bytes(), &pubData); err != nil || !pubData.Success || pubData.StatusMonitorEnabled {
+		t.Fatalf("关闭后 publicConfig 应返回 statusMonitorEnabled=false: body=%s", pubResp.Body.String())
+	}
+
+	statusResp = httptest.NewRecorder()
+	server.ServeHTTP(statusResp, httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil))
+	var disabledStatus struct {
+		Success  bool             `json:"success"`
+		Enabled  bool             `json:"enabled"`
+		Disabled bool             `json:"disabled"`
+		Servers  []map[string]any `json:"servers"`
+	}
+	if err := json.Unmarshal(statusResp.Body.Bytes(), &disabledStatus); err != nil || !disabledStatus.Success || disabledStatus.Enabled || !disabledStatus.Disabled || len(disabledStatus.Servers) != 0 {
+		t.Fatalf("关闭后 serverStatus 应立即返回未启用且空线路列表: body=%s", statusResp.Body.String())
+	}
+
+	// 关闭时后台采样应直接跳过，不新增 status_samples 记录。
+	if err := server.sampleStatusTargets(context.Background()); err != nil {
+		t.Fatalf("关闭时 sampleStatusTargets 不应报错: %v", err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM status_samples").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("关闭时不应写入新的采样记录，期望=1 实际=%d err=%v", count, err)
+	}
+}
+
+func TestStatusProbeTimeoutBudget(t *testing.T) {
+	server, _ := testServer(t)
+	server.Config.StatusTimeout = 4 * time.Second
+	server.Config.StatusAPIs = []StatusAPIConfig{{Name: "fallback", URLTemplate: "https://example.test/{hostport}"}}
+
+	aTarget := statusTarget{Name: "A线路", Host: "example.test", Port: 25565, RecordType: StatusRecordTypeA}
+	if got := server.statusProbeTimeout(aTarget); got != 9*time.Second {
+		t.Fatalf("带备用 API 的 A 线路探测超时预算应为 9s，实际=%v", got)
+	}
+	srvTarget := statusTarget{Name: "SRV线路", Host: "play.example.test", RecordType: StatusRecordTypeSRV}
+	if got := server.statusProbeTimeout(srvTarget); got != 5*time.Second {
+		t.Fatalf("SRV 线路探测超时预算应为 5s，实际=%v", got)
+	}
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	if got := server.statusProbeTimeout(aTarget); got != 5*time.Second {
+		t.Fatalf("无备用 API 时探测超时预算应为 5s，实际=%v", got)
+	}
+}
+

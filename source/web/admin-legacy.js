@@ -1090,7 +1090,6 @@
 
                     latestShopItems = Array.isArray(data.items) ? data.items : [];
                     renderShopItems(latestShopItems);
-                    populateMinecraftItemOptions();
 
                     if (isAdmin) {
                         if (!couponData?.success) {
