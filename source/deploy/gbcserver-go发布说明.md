@@ -12,6 +12,8 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 - [安全] 外连 SSRF 防护与协议校验：为状态检测备用 API、Mojang 查询、物品库在线同步及 GitHub 更新检测统一接入私网/本机 IP 拨号拦截并禁用重定向；更新检测发布的 `releaseUrl` 在前后端双重限制为合法 `https://` 链接。
 - [安全] 默认策略收紧与响应加固：`portWebhookAuthEnabled` 默认改为 `true`、`allowLegacyQuerySession` 默认改为 `false`；管理员接口不再接受 URL query 中的 `session`；禁用静态与头像目录列举；`writePlain` 改用 `text/plain`；对外错误响应收敛内部异常详情；新增 `Content-Security-Policy` 与可信代理条件下的 HSTS；限制 Minecraft MOTD 嵌套解析深度与长度；白名单管理员 IP 豁免全局登录锁定。
 - [安全] CLI 与安装脚本加固：`admin-password` 支持交互式隐藏回显输入与 `--password-stdin`；`install.ps1` / `install.sh` 默认下载并校验 `SHA256SUMS.txt` 完整性清单。
+- [优化] 数据库与备份体积瘦身（schema `0009_compact_status_samples`）：`status_samples` 仅保留每条线路最新样本的完整 `status_json`，历史样本自动精简为 `{}`，并移除冗余索引 `idx_status_samples_server_time`，大幅降低日常数据库与热备 ZIP 体积；启动升级旧库时自动完成历史精简。
+- [体验] 后台 Webhook 配置新增通用模板与示范：状态告警 Webhook 新增「填入通用模板」按钮一键生成包含全部变量的 JSON 模板；线路端口更新 Webhook 新增请求头与 JSON 请求体示范。
 
 ## Changelog
 
@@ -21,6 +23,8 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 - [Security] Outbound SSRF protection & URL sanitization: added a safe outbound HTTP transport blocking private/loopback IPs and redirects for fallback status APIs, Mojang lookups, online item sync, and update checks; enforced `https://`-only `releaseUrl` validation on both server and client.
 - [Security] Secure-by-default & HTTP response hardening: changed defaults to `portWebhookAuthEnabled=true` and `allowLegacyQuerySession=false`, removed URL query session fallback on admin endpoints, disabled directory listing for static/avatar assets, switched `writePlain` to `text/plain`, sanitized internal error details from HTTP responses, added `Content-Security-Policy` and trusted-proxy-aware HSTS, bounded Minecraft MOTD JSON recursion depth/size, and exempted whitelisted admin IPs from global login lockout.
 - [Security] CLI & installer integrity: added hidden TTY password prompt and `--password-stdin` to `admin-password`; `install.ps1` and `install.sh` now download and verify `SHA256SUMS.txt` by default.
+- [Optimization] Database & backup size compaction (schema `0009_compact_status_samples`): keeps full `status_json` only on the latest sample per route while compacting historical rows to `{}` and dropping redundant index `idx_status_samples_server_time`, significantly reducing database and backup ZIP size (existing databases are compacted automatically on startup).
+- [UX] Admin Webhook generic template & example: added a "Fill generic template" button for status alert webhooks (pre-filling JSON payloads with all supported variables) and an inline request example for port update webhooks.
 
 ## 安装与启动
 

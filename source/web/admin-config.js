@@ -668,6 +668,42 @@
     if (node) node.textContent = text ? translate(text) : '';
   }
 
+  const webhookGenericTemplates = {
+    outage: JSON.stringify({
+      event: '{{event}}',
+      status: '{{status}}',
+      state: '{{state}}',
+      time: '{{time}}',
+      outageStartedAt: '{{outageStartedAt}}',
+      targets: '{{targets}}',
+      targetList: '__TARGETS_JSON__'
+    }, null, 2).replace('"__TARGETS_JSON__"', '{{targetsJson}}'),
+    recovery: JSON.stringify({
+      event: '{{event}}',
+      status: '{{status}}',
+      state: '{{state}}',
+      time: '{{time}}',
+      outageStartedAt: '{{outageStartedAt}}',
+      recoveredAt: '{{recoveredAt}}',
+      targets: '{{targets}}',
+      targetList: '__TARGETS_JSON__'
+    }, null, 2).replace('"__TARGETS_JSON__"', '{{targetsJson}}')
+  };
+
+  function fillGenericWebhookTemplates() {
+    const outageNode = document.querySelector('#statusAlertWebhookOutageBody');
+    const recoveryNode = document.querySelector('#statusAlertWebhookRecoveryBody');
+    if (outageNode) {
+      outageNode.value = webhookGenericTemplates.outage;
+      outageNode.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (recoveryNode) {
+      recoveryNode.value = webhookGenericTemplates.recovery;
+      recoveryNode.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    setWebhookTestStatus('已填入通用 JSON 模板，可按目标平台字段调整后保存。');
+  }
+
   function renderWebhookVarsBar() {
     const list = document.querySelector('#webhook-tpl-vars');
     if (!list) return;
@@ -1346,6 +1382,7 @@
     node.addEventListener('focus', () => { lastWebhookFocusedInput = node; });
   });
 
+  document.querySelector('#webhook-fill-template')?.addEventListener('click', fillGenericWebhookTemplates);
   renderWebhookVarsBar();
   syncFeatureToggles();
 

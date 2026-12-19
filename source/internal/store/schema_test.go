@@ -199,3 +199,75 @@ func TestBackupAndAutoMigrateRejectsUnknownFutureSchema(t *testing.T) {
 		t.Fatal("未知/更高版本 schema 应被安全拒绝")
 	}
 }
+
+func TestMigration0009CompactsHistoricalStatusSamplesAndDropsRedundantIndex(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v8.db")
+
+	db, err := OpenSQLite(dbPath, OpenOptions{MaxOpenConns: 1, BusyTimeoutMS: 5000})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer db.Close()
+
+	for _, statement := range []string{
+		"CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+		"INSERT INTO schema_migrations(version, applied_at) VALUES('0008_v110_perf_indexes', 1)",
+		"PRAGMA user_version = 8",
+		`CREATE TABLE status_samples (
+			id INTEGER PRIMARY KEY,
+			server_key TEXT NOT NULL,
+			server_name TEXT NOT NULL,
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			online INTEGER NOT NULL CHECK (online IN (0, 1)),
+			latency_ms INTEGER,
+			status_json TEXT NOT NULL,
+			checked_at INTEGER NOT NULL
+		)`,
+		"CREATE INDEX idx_status_samples_server_time ON status_samples(server_key, checked_at DESC)",
+		"CREATE INDEX idx_status_samples_checked_at ON status_samples(checked_at)",
+		"CREATE INDEX idx_status_samples_key_checked_online ON status_samples(server_key, checked_at DESC, online)",
+		`INSERT INTO status_samples(id,server_key,server_name,host,port,online,latency_ms,status_json,checked_at) VALUES
+			(1,'a:25565','A','a',25565,1,12,'{"online":true,"motd":"old-a"}',1000),
+			(2,'a:25565','A','a',25565,1,15,'{"online":true,"motd":"latest-a"}',2000),
+			(3,'b:25565','B','b',25565,0,0,'{"online":false,"error":"old-b"}',1500),
+			(4,'b:25565','B','b',25565,1,20,'{"online":true,"motd":"latest-b"}',2500)`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("准备 v8 测试库失败: %v", err)
+		}
+	}
+
+	res, err := BackupAndAutoMigrate(ctx, dbPath, db)
+	if err != nil {
+		t.Fatalf("自动迁移失败: %v", err)
+	}
+	if !res.Upgraded || res.CurrentVersion != SchemaVersion {
+		t.Fatalf("迁移结果不符合预期: %+v", res)
+	}
+
+	var redundantIdx int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_status_samples_server_time'").Scan(&redundantIdx); err != nil {
+		t.Fatal(err)
+	}
+	if redundantIdx != 0 {
+		t.Fatalf("冗余索引 idx_status_samples_server_time 应被移除，实际=%d", redundantIdx)
+	}
+
+	expected := map[int]string{
+		1: "{}",
+		2: `{"online":true,"motd":"latest-a"}`,
+		3: "{}",
+		4: `{"online":true,"motd":"latest-b"}`,
+	}
+	for id, want := range expected {
+		var got string
+		if err := db.QueryRowContext(ctx, "SELECT status_json FROM status_samples WHERE id=?", id).Scan(&got); err != nil {
+			t.Fatalf("读取样本 %d 失败: %v", id, err)
+		}
+		if got != want {
+			t.Fatalf("样本 %d status_json 不符: got=%q want=%q", id, got, want)
+		}
+	}
+}

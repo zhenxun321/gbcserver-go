@@ -639,7 +639,7 @@ func TestEmbeddedAdminStatusSettingsUseEditableLists(t *testing.T) {
 		`data-feature-card="statusAlertEmailEnabled"`, `data-toggle-body="statusAlertEmailEnabled"`, `id="statusAlertEmail"`,
 		`data-feature-card="statusAlertWebhookEnabled"`, `data-toggle-body="statusAlertWebhookEnabled"`,
 		`id="statusAlertWebhookURL"`, `id="statusAlertWebhookMethod"`, `id="statusAlertWebhookHeaders"`,
-		`id="statusAlertWebhookOutageBody"`, `id="statusAlertWebhookRecoveryBody"`, `id="webhook-tpl-vars"`, `id="webhook-test-send"`,
+		`id="statusAlertWebhookOutageBody"`, `id="statusAlertWebhookRecoveryBody"`, `id="webhook-tpl-vars"`, `id="webhook-fill-template"`, `id="webhook-test-send"`,
 		`data-feature-card="statusAlertRecoveryEnabled"`, `id="statusAlertRecoveryEnabled"`,
 	} {
 		if !strings.Contains(string(page), expected) {

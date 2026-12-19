@@ -633,6 +633,7 @@
                 </div>
               </div>
               <p class="admin-muted feature-toggle-hint">修改路径后需重新加载服务生效；健康检查位于 <code>&lt;路径&gt;/health</code>，建议开启密钥鉴权或在反向代理/防火墙限制访问来源。</p>
+              <p class="admin-muted feature-toggle-hint">通用请求示范：<code>POST &lt;路径&gt;</code>，请求头携带 <code>X-Webhook-Secret: &lt;密钥&gt;</code>（或 <code>Authorization: Bearer &lt;密钥&gt;</code>），JSON 请求体：<code>{"name":"电信线路","host":"v4.example.com","port":25565}</code></p>
             </div>
           </div>
         </fieldset>
@@ -850,7 +851,10 @@
                 </div>
               </div>
               <div class="mail-vars-box webhook-vars-box">
-                <span class="mail-vars-title">可用变量（点击插入）：</span>
+                <div class="webhook-vars-header">
+                  <span class="mail-vars-title">可用变量（点击插入）：</span>
+                  <button id="webhook-fill-template" class="admin-button secondary" type="button">填入通用模板</button>
+                </div>
                 <div id="webhook-tpl-vars" class="mail-vars-list"></div>
               </div>
               <div class="webhook-test-bar">

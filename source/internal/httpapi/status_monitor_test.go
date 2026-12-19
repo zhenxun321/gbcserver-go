@@ -341,3 +341,59 @@ func TestServerStatusIgnoresPreRestartPersistedSample(t *testing.T) {
 	}
 }
 
+func TestPersistStatusSampleCompactsPreviousStatusJSON(t *testing.T) {
+	server, _ := testServer(t)
+	ctx := context.Background()
+	target := statusTarget{
+		Name:       "主线路",
+		Host:       "play.example",
+		Port:       25565,
+		RecordType: StatusRecordTypeA,
+		Key:        "play.example:25565",
+	}
+	base := time.Now().Add(-3 * time.Minute)
+	samples := []map[string]any{
+		{"online": true, "motd": "sample-1", "latencyMs": int64(11)},
+		{"online": false, "error": "timeout", "latencyMs": int64(500)},
+		{"online": true, "motd": "sample-3", "latencyMs": int64(19)},
+	}
+	for i, data := range samples {
+		if err := server.persistStatusSample(ctx, target, data, base.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatalf("写入样本 %d 失败: %v", i, err)
+		}
+	}
+
+	rows, err := server.DB.QueryContext(ctx, "SELECT id, status_json FROM status_samples WHERE server_key=? ORDER BY checked_at ASC, id ASC", target.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var payloads []string
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			t.Fatal(err)
+		}
+		payloads = append(payloads, raw)
+	}
+	if len(payloads) != 3 {
+		t.Fatalf("期望 3 条样本，实际=%d", len(payloads))
+	}
+	if payloads[0] != "{}" || payloads[1] != "{}" {
+		t.Fatalf("历史样本 status_json 应精简为 '{}'，实际=%v", payloads[:2])
+	}
+	if !strings.Contains(payloads[2], "sample-3") {
+		t.Fatalf("最新样本应保留完整 status_json，实际=%q", payloads[2])
+	}
+
+	latest, _, err := server.latestStatusSample(ctx, target.Key)
+	if err != nil || latest["motd"] != "sample-3" {
+		t.Fatalf("latestStatusSample 应返回最新完整状态: latest=%+v err=%v", latest, err)
+	}
+	history, err := server.statusHistory(ctx, target.Key, time.Now())
+	if err != nil || history.SampleCount7d != 3 || len(history.Samples) != 3 {
+		t.Fatalf("statusHistory 应完整保留 3 个历史点: history=%+v err=%v", history, err)
+	}
+}
+

@@ -320,11 +320,24 @@ func (s *Server) persistStatusSample(ctx context.Context, target statusTarget, d
 	if samplePort <= 0 {
 		samplePort = 25565
 	}
-	_, err = s.DB.ExecContext(ctx, `
+	res, err := s.DB.ExecContext(ctx, `
 		INSERT INTO status_samples(server_key,server_name,host,port,online,latency_ms,status_json,checked_at)
 		VALUES(?,?,?,?,?,?,?,?)`,
 		target.Key, target.Name, target.Host, samplePort, online, latencyValue, string(payload), checkedAt.UnixMilli())
 	if err == nil {
+		// 仅保留每条线路最新样本的完整 status_json，历史样本仅需 online/checked_at，显著减小数据库与备份体积。
+		if insertedID, idErr := res.LastInsertId(); idErr == nil && insertedID > 0 {
+			_, _ = s.DB.ExecContext(ctx, `
+				UPDATE status_samples
+				SET status_json = '{}'
+				WHERE id = (
+					SELECT id FROM status_samples
+					WHERE server_key = ? AND id != ? AND checked_at <= ?
+					ORDER BY checked_at DESC, id DESC
+					LIMIT 1
+				) AND status_json != '{}'`,
+				target.Key, insertedID, checkedAt.UnixMilli())
+		}
 		s.invalidateServerStatusResponse()
 	}
 	return err

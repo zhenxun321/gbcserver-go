@@ -142,7 +142,6 @@ CREATE TABLE status_samples (
     status_json TEXT NOT NULL,
     checked_at INTEGER NOT NULL
 );
-CREATE INDEX idx_status_samples_server_time ON status_samples(server_key, checked_at DESC);
 CREATE INDEX idx_status_samples_checked_at ON status_samples(checked_at);
 CREATE INDEX idx_status_samples_key_checked_online ON status_samples(server_key, checked_at DESC, online);
 CREATE TABLE status_alert_state (
@@ -159,9 +158,9 @@ CREATE INDEX idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_ex
 
 const (
 	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
-	SchemaVersion = "0008_v110_perf_indexes"
+	SchemaVersion = "0009_compact_status_samples"
 	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
-	SchemaUserVersion = 8
+	SchemaUserVersion = 9
 )
 
 type schemaMigrationStep struct {
@@ -212,6 +211,11 @@ var orderedSchemaMigrations = []schemaMigrationStep{
 		Version:     "0008_v110_perf_indexes",
 		UserVersion: 8,
 		Apply:       applyMigration0008,
+	},
+	{
+		Version:     "0009_compact_status_samples",
+		UserVersion: 9,
+		Apply:       applyMigration0009,
 	},
 }
 
@@ -646,6 +650,34 @@ func applyMigration0008(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_plugin_login_attempts_server_user ON plugin_login_attempts(server_id, user_id)"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func applyMigration0009(ctx context.Context, tx *sql.Tx) error {
+	// 精简 status_samples 历史样本的冗余 status_json（仅保留每条线路最新 1 条完整 JSON），
+	// 并移除已被覆盖索引 idx_status_samples_key_checked_online 包含的冗余索引 idx_status_samples_server_time。
+	ok, err := tableExists(ctx, tx, "status_samples")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS idx_status_samples_server_time"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE status_samples
+		SET status_json = '{}'
+		WHERE status_json != '{}'
+		  AND id NOT IN (
+			SELECT id FROM (
+				SELECT id, ROW_NUMBER() OVER (PARTITION BY server_key ORDER BY checked_at DESC, id DESC) AS rn
+				FROM status_samples
+			) WHERE rn = 1
+		  )`); err != nil {
+		return err
 	}
 	return nil
 }
