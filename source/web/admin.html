@@ -1048,14 +1048,14 @@
             <div class="modal-content admin-totp-modal-content" role="dialog" aria-modal="true" aria-labelledby="admin-totp-modal-title" aria-describedby="admin-totp-modal-desc">
                 <button class="close-button" type="button" aria-label="关闭窗口" title="关闭窗口" onclick="closeAdminTOTPModal()"><i aria-hidden="true" class="fas fa-xmark"></i></button>
                 <div class="modal-header">
-                    <span class="modal-heading-icon" aria-hidden="true"><i class="fas fa-shield-halved"></i></span>
+                    <span class="modal-heading-icon" aria-hidden="true"><i class="fas fa-key"></i></span>
                     <h2 id="admin-totp-modal-title">双重验证</h2>
                 </div>
                 <form class="modal-body admin-totp-modal-form" id="admin-totp-form" onsubmit="submitAdminTOTPLogin(event)">
                     <p class="admin-totp-modal-desc" id="admin-totp-modal-desc">账号与密码已通过验证，请输入验证器中的 6 位动态验证码以完成登录。</p>
-                    <div class="group has-icon admin-totp-input-group">
-                        <span aria-hidden="true" class="field-icon"><i class="fas fa-key"></i></span>
-                        <input autocomplete="one-time-code" class="input admin-totp-code-input" id="login-totp" inputmode="numeric" maxlength="6" placeholder=" " title="请输入TOTP验证码" type="text"><span class="highlight"></span><span class="bar"></span><label for="login-totp">TOTP验证码</label>
+                    <div class="admin-field admin-totp-field">
+                        <label for="login-totp">TOTP验证码</label>
+                        <input autocomplete="one-time-code" class="admin-totp-code-input" id="login-totp" inputmode="numeric" maxlength="6" placeholder="000000" title="请输入TOTP验证码" type="text">
                     </div>
                     <p class="admin-message admin-totp-modal-error" id="admin-totp-error" role="alert" aria-live="polite"></p>
                     <div class="modal-footer">

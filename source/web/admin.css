@@ -1471,6 +1471,11 @@ body.admin-page {
     color: var(--muted, #64748b);
 }
 
+/* 管理员登录按钮与密码输入框间距 */
+#admin-login-button {
+    margin-top: 10px;
+}
+
 /* 管理员两步验证 TOTP 弹窗 */
 html .system-page .admin-totp-modal-content {
     width: min(100%, 420px);
@@ -1480,7 +1485,7 @@ html .system-page .admin-totp-modal-content {
 .admin-totp-modal-form {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
 }
 
 .admin-totp-modal-desc {
@@ -1490,15 +1495,18 @@ html .system-page .admin-totp-modal-content {
     color: var(--ink-muted, var(--muted, #64748b));
 }
 
-.admin-totp-input-group {
-    margin: 6px 0 2px;
+.admin-totp-field {
+    gap: 8px;
 }
 
-.admin-totp-code-input {
+.admin-totp-field .admin-totp-code-input {
+    height: 46px;
+    padding: 0 16px;
     font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
     font-size: 20px;
     font-weight: 600;
-    letter-spacing: 0.32em;
+    letter-spacing: 0.35em;
+    text-align: center;
 }
 
 .admin-totp-modal-error {
