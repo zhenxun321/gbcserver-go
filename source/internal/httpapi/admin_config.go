@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -21,10 +23,9 @@ import (
 
 // 管理员页面可以修改的配置键。密码哈希、控制通道和数据库连接信息永不开放给页面。
 var adminEditableConfigKeys = map[string]struct{}{
-	"httpPort": {}, "httpsPort": {}, "httpListenHost": {}, "httpRedirectHTTPS": {},
+	"httpPort": {}, "httpsPort": {}, "httpListenHost": {}, "httpRedirectHTTPS": {}, "httpsRedirectHost": {},
 	"adminPath": {}, "adminUsername": {},
 	"whitelistListen": {}, "couponListen": {}, "pluginAllowedCIDRs": {},
-	"staticDir": {}, "avatarDir": {}, "tlsKeyFile": {}, "tlsCertFile": {},
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
@@ -49,15 +50,24 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"statusAlertRecoveryEnabled": {},
 }
 
+// adminReadOnlyConfigKeys 仅在管理端配置快照中只读展示，禁止通过 Web API 修改（仅允许本地 CLI/配置文件修改）。
+var adminReadOnlyConfigKeys = map[string]struct{}{
+	"staticDir":   {},
+	"avatarDir":   {},
+	"tlsKeyFile":  {},
+	"tlsCertFile": {},
+}
+
 var statusMonitorConfigDefaults = map[string]string{
 	"httpListenHost":           "0.0.0.0",
 	"httpRedirectHTTPS":        "false",
+	"httpsRedirectHost":        "",
 	"shopEnabled":              "true",
 	"mailEnabled":              "false",
 	"portWebhookEnabled":       "false",
-	"portWebhookAuthEnabled":   "false",
+	"portWebhookAuthEnabled":   "true",
 	"webhookPath":              "/webhook/update-port",
-	"allowLegacyQuerySession":  "true",
+	"allowLegacyQuerySession":  "false",
 	"allowLegacyGetApi":        "false",
 	"webLoginThrottleEnabled":     "true",
 	"webLoginMaxFailures":         "8",
@@ -275,6 +285,8 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 		}
 		if _, ok := adminEditableConfigKeys[key]; ok {
 			values[key] = value
+		} else if _, ok := adminReadOnlyConfigKeys[key]; ok {
+			values[key] = value
 		}
 	}
 	if _, exists := values["mailEnabled"]; !exists {
@@ -315,6 +327,9 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 }
 
 func validateAdminConfigValue(key, value string) (string, error) {
+	if _, readOnly := adminReadOnlyConfigKeys[key]; readOnly {
+		return "", fmt.Errorf("配置键 %q 仅允许通过本地 CLI 或配置文件修改，禁止通过 Web 接口修改", key)
+	}
 	if _, ok := adminEditableConfigKeys[key]; !ok {
 		return "", fmt.Errorf("不允许修改配置键 %q", key)
 	}
@@ -353,6 +368,15 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("httpListenHost 必须是有效的 IP 字面值（例如 0.0.0.0 或 127.0.0.1）")
 		}
 		return ip.String(), nil
+	case "httpsRedirectHost":
+		if trimmed == "" {
+			return "", nil
+		}
+		normalizedHost, err := validateCanonicalRedirectHost(trimmed)
+		if err != nil {
+			return "", err
+		}
+		return normalizedHost, nil
 	case "trustedProxies", "pluginAllowedCIDRs", "ipBlacklist", "ipWhitelist":
 		prefixes, err := ParseCIDRList(trimmed)
 		if err != nil {
@@ -374,7 +398,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("线路端口更新 Webhook 路径必须是非根路径，且不能包含空格、? 或 #")
 		}
 		return webhookPath, nil
-	case "adminUsername", "serverID", "staticDir", "avatarDir", "tlsKeyFile", "tlsCertFile", "mojangEndpoint":
+	case "adminUsername", "serverID", "mojangEndpoint":
 		if trimmed == "" {
 			return "", fmt.Errorf("%s 不能为空", key)
 		}
@@ -718,7 +742,7 @@ func (s *Server) validateStatusAlertChannels(ctx context.Context, updates map[st
 		if strings.TrimSpace(webhookPath) == "" || path.Clean("/"+strings.TrimSpace(webhookPath)) == "/" {
 			return errors.New("启用线路端口更新 Webhook 时必须填写有效的 Webhook 路径")
 		}
-		authEnabledValue, err := getValue("portWebhookAuthEnabled", "false")
+		authEnabledValue, err := getValue("portWebhookAuthEnabled", "true")
 		if err != nil {
 			return err
 		}
@@ -779,16 +803,59 @@ func (s *Server) validateStatusAlertChannels(ctx context.Context, updates map[st
 	return nil
 }
 
+func validateCanonicalRedirectHost(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 253 {
+		return "", errors.New("httpsRedirectHost 必须是有效的域名或 IP 字面值")
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return "", errors.New("httpsRedirectHost 不能包含空白或控制字符")
+		}
+	}
+	if strings.ContainsAny(trimmed, "@/\\?#,") {
+		return "", errors.New("httpsRedirectHost 不能包含协议、路径或非法字符")
+	}
+	host := strings.Trim(trimmed, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String(), nil
+	}
+	if strings.Contains(trimmed, ":") {
+		return "", errors.New("httpsRedirectHost 请仅填写域名或 IP，不要包含端口号")
+	}
+	dnsName := strings.TrimSuffix(host, ".")
+	if dnsName == "" || len(dnsName) > 253 {
+		return "", errors.New("httpsRedirectHost 必须是有效的域名或 IP 字面值")
+	}
+	for _, label := range strings.Split(dnsName, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", errors.New("httpsRedirectHost 域名格式无效")
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+			isDigit := ch >= '0' && ch <= '9'
+			if !isAlpha && !isDigit && ch != '-' {
+				return "", errors.New("httpsRedirectHost 域名格式无效")
+			}
+		}
+	}
+	return strings.ToLower(dnsName), nil
+}
+
 func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet, http.MethodPut) {
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
+	sessionID := strings.TrimSpace(r.Header.Get("X-Admin-Session"))
+	if _, ok := s.adminSessions.Get(sessionID); !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
 		return
 	}
 	reloadRequired := false
 	var input map[string]string
+	currentPassword := ""
+	currentTOTPCode := ""
 	isUpdate := false
 	if r.Method == http.MethodPut {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&input); err != nil {
@@ -805,8 +872,10 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimSpace(string(rawBody))
 		if trimmed != "" && trimmed != "{}" {
 			var envelope struct {
-				Action string            `json:"action"`
-				Values map[string]string `json:"values"`
+				Action          string            `json:"action"`
+				Values          map[string]string `json:"values"`
+				CurrentPassword string            `json:"currentPassword"`
+				CurrentTOTPCode string            `json:"currentTotpCode"`
 			}
 			if err := json.Unmarshal([]byte(trimmed), &envelope); err == nil && (strings.EqualFold(strings.TrimSpace(envelope.Action), "get") || strings.EqualFold(strings.TrimSpace(envelope.Action), "update")) {
 				if strings.EqualFold(strings.TrimSpace(envelope.Action), "update") {
@@ -814,6 +883,8 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 					if input == nil {
 						input = map[string]string{}
 					}
+					currentPassword = envelope.CurrentPassword
+					currentTOTPCode = envelope.CurrentTOTPCode
 					isUpdate = true
 				}
 			} else {
@@ -828,9 +899,85 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if isUpdate {
+		if v, ok := input["currentPassword"]; ok {
+			if currentPassword == "" {
+				currentPassword = v
+			}
+			delete(input, "currentPassword")
+		}
+		if v, ok := input["currentTotpCode"]; ok {
+			if currentTOTPCode == "" {
+				currentTOTPCode = v
+			}
+			delete(input, "currentTotpCode")
+		}
+		if _, hasTOTP := input["adminTOTPSecret"]; hasTOTP {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请通过双重验证专用接口修改 TOTP 配置"})
+			return
+		}
+		// 判断是否涉及管理员账户或密码变更（SEC-04 二次认证 + 会话吊销）
+		changingPassword := false
+		if rawPwd, ok := input["adminPassword"]; ok && rawPwd != "" {
+			changingPassword = true
+		}
+		changingUsername := false
+		if rawUser, ok := input["adminUsername"]; ok {
+			trimmedUser := strings.TrimSpace(rawUser)
+			curUser, _, _ := s.configStore.Get(r.Context(), "adminUsername")
+			if strings.TrimSpace(curUser) == "" {
+				_, curUser, _, _ = s.fallbackAdminConfig()
+			}
+			if trimmedUser != strings.TrimSpace(curUser) {
+				changingUsername = true
+			}
+		}
+		credentialChange := changingPassword || changingUsername
+		if credentialChange {
+			failKey := s.adminRequestFailureKey(r)
+			if retryAfter := s.adminRetryAfter(failKey, time.Now()); retryAfter > 0 {
+				seconds := int(math.Ceil(retryAfter.Seconds()))
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
+				return
+			}
+			if currentPassword == "" {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "修改管理员账户或密码需要验证当前管理员密码"})
+				return
+			}
+			passwordHash, _, err := s.configStore.Get(r.Context(), "adminPasswordHash")
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员账户失败"})
+				return
+			}
+			if strings.TrimSpace(passwordHash) == "" {
+				_, _, passwordHash, _ = s.fallbackAdminConfig()
+			}
+			if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(currentPassword)) != nil {
+				s.recordAdminFailure(failKey, time.Now())
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "当前管理员密码错误"})
+				return
+			}
+			totpSecret, err := s.adminTOTPSecret(r.Context())
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取双重验证状态失败"})
+				return
+			}
+			if strings.TrimSpace(totpSecret) != "" {
+				if strings.TrimSpace(currentTOTPCode) == "" || !s.consumeTOTPCode(r.Context(), totpSecret, currentTOTPCode, time.Now()) {
+					s.recordAdminFailure(failKey, time.Now())
+					writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "已启用双重验证，当前 TOTP 验证码缺失或错误"})
+					return
+				}
+			}
+			s.clearAdminFailures(failKey)
+		}
+
 		updates := make(map[string]string, len(input))
 		for key, value := range input {
 			if key == "adminPassword" {
+				if value == "" {
+					continue
+				}
 				if len([]byte(value)) < 8 || len([]byte(value)) > 72 {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "管理员密码必须为 8-72 字节"})
 					return
@@ -851,6 +998,16 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
 				return
+			}
+			if key == "dbBackupDir" && normalized != "" {
+				baseDataDir := strings.TrimSpace(s.Config.DataDir)
+				if baseDataDir == "" && strings.TrimSpace(s.staticDir) != "" {
+					baseDataDir = filepath.Dir(s.staticDir)
+				}
+				if _, scopeErr := resolveScopedSubdir(baseDataDir, normalized, "backups"); scopeErr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": scopeErr.Error()})
+					return
+				}
 			}
 			updates[key] = normalized
 		}
@@ -875,10 +1032,10 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			if value, ok := updates["adminPasswordHash"]; ok {
 				cfg.AdminPasswordHash = value
 			}
-			if value, ok := updates["adminTOTPSecret"]; ok {
-				cfg.AdminTOTPSecret = value
-			}
 		})
+		if credentialChange {
+			s.adminSessions.DeleteExcept(sessionID)
+		}
 		if s.Config.OnLogConfigChange != nil {
 			_, hasSize := updates["logMaxSizeMB"]
 			_, hasBackups := updates["logMaxBackups"]

@@ -37,7 +37,7 @@ func NewHTTPMojangLookup(endpoint string, timeout time.Duration) HTTPMojangLooku
 		timeout = 5 * time.Second
 	}
 	return HTTPMojangLookup{
-		Client:   &http.Client{Timeout: timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
+		Client:   newSafeOutboundHTTPClient(timeout, false, "已拦截私网或本机 Mojang 查询目标"),
 		Endpoint: strings.TrimRight(strings.TrimSpace(endpoint), "/") + "/",
 	}
 }
@@ -61,7 +61,7 @@ func (lookup HTTPMojangLookup) Lookup(ctx context.Context, username string) (str
 	}
 	client := lookup.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+		client = newSafeOutboundHTTPClient(5*time.Second, false, "已拦截私网或本机 Mojang 查询目标")
 	}
 	response, err := client.Do(request)
 	if err != nil {

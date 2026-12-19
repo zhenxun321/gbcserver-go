@@ -85,6 +85,7 @@ func TestVerificationFailsClosedWithoutMailSender(t *testing.T) {
 
 func TestWebhookUpdatesNameAndHostAtomically(t *testing.T) {
 	server, db := testServer(t)
+	_ = server.configStore.Set(context.Background(), "portWebhookAuthEnabled", "false")
 	server.Config.StatusServers = []StatusServerConfig{{Name: "线路A", Host: "mc.example.test", DefaultPort: 25565}}
 	request := httptest.NewRequest(http.MethodPost, "/webhook/update-port", strings.NewReader(url.Values{
 		"name": {"线路A"}, "host": {"mc.example.test"}, "port": {"25575"},
@@ -109,6 +110,7 @@ func TestWebhookUpdatesNameAndHostAtomically(t *testing.T) {
 
 func TestWebhookRejectsSRVServerTarget(t *testing.T) {
 	server, _ := testServer(t)
+	_ = server.configStore.Set(context.Background(), "portWebhookAuthEnabled", "false")
 	server.Config.StatusServers = []StatusServerConfig{{Name: "SRV线路", Host: "mc.example.test", RecordType: StatusRecordTypeSRV}}
 	request := httptest.NewRequest(http.MethodPost, "/webhook/update-port", strings.NewReader(url.Values{
 		"name": {"SRV线路"}, "host": {"mc.example.test"}, "port": {"25575"},
@@ -282,6 +284,7 @@ func TestMinecraftStatusFallsBackToConfiguredAPI(t *testing.T) {
 	defer statusServer.Close()
 
 	server, _ := testServer(t)
+	server.statusHTTPClient = statusServer.Client()
 	server.Config.StatusServers = []StatusServerConfig{{Name: "fallback", Host: "127.0.0.1", DefaultPort: 25565}}
 	server.Config.StatusAPIs = []StatusAPIConfig{{Name: "test-status", URLTemplate: statusServer.URL + "/{host}/{port}"}}
 	server.Config.StatusTimeout = time.Second

@@ -19,6 +19,7 @@ DO_SYSTEMD="${GBC_SYSTEMD:-0}"
 DO_AUTOSTART="${GBC_AUTOSTART:-0}"
 DO_UNINSTALL=0
 DO_PURGE=0
+SKIP_CHECKSUM="${GBC_SKIP_CHECKSUM:-0}"
 NON_INTERACTIVE="${GBC_NONINTERACTIVE:-0}"
 FORCE_INTERACTIVE=0
 UI_LANG="${GBC_LANG:-}"
@@ -99,11 +100,13 @@ Options:
   --autostart           Install current-user autostart (runs: gbcserver install-autostart).
   --uninstall           Stop and remove gbcserver binary, symlink, and systemd unit.
   --purge               With --uninstall, also delete the data directory.
+  --skip-checksum       Skip SHA-256 verification against SHA256SUMS.txt (only for legacy releases).
   -h, --help            Show this help message.
 
 Environment variables:
   GBC_REPO, GBC_VERSION, GBC_MIRROR, GBC_INSTALL_DIR, GBC_BIN_DIR, GBC_DATA_DIR,
-  GBC_HTTP_PORT, GBC_START=1, GBC_SYSTEMD=1, GBC_AUTOSTART=1, GBC_NONINTERACTIVE=1, GBC_LANG
+  GBC_HTTP_PORT, GBC_START=1, GBC_SYSTEMD=1, GBC_AUTOSTART=1, GBC_SKIP_CHECKSUM=1,
+  GBC_NONINTERACTIVE=1, GBC_LANG
 EOF
 }
 
@@ -197,6 +200,10 @@ parse_args() {
                 ;;
             --uninstall)
                 DO_UNINSTALL=1
+                shift
+                ;;
+            --skip-checksum)
+                SKIP_CHECKSUM=1
                 shift
                 ;;
             --purge)
@@ -598,6 +605,43 @@ resolve_version() {
     VERSION="$tag"
 }
 
+compute_sha256() {
+    file_path="$1"
+    if has_cmd sha256sum; then
+        sha256sum "$file_path" | awk '{print tolower($1)}'
+    elif has_cmd shasum; then
+        shasum -a 256 "$file_path" | awk '{print tolower($1)}'
+    elif has_cmd openssl; then
+        openssl dgst -sha256 "$file_path" | awk '{print tolower($NF)}'
+    elif has_cmd python3; then
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$file_path"
+    else
+        die "No SHA-256 tool found (sha256sum, shasum, openssl, or python3)."
+    fi
+}
+
+verify_archive_checksum() {
+    zip_file="$1"
+    asset_name="$2"
+    sums_url="$3"
+    if [ "$SKIP_CHECKSUM" -eq 1 ]; then
+        log_warn "$(t '已按参数跳过 SHA-256 校验（--skip-checksum）。' 'Skipping SHA-256 verification (--skip-checksum).')"
+        return 0
+    fi
+    sums_path="${TMP_DIR}/SHA256SUMS.txt"
+    log_info "$(t '正在下载并校验 SHA256SUMS.txt ...' 'Downloading and verifying SHA256SUMS.txt ...')"
+    if ! http_download "$sums_url" "$sums_path" 2>/dev/null; then
+        die "$(t '下载 SHA256SUMS.txt 失败（如安装旧版无校验清单的发行版，请显式传入 --skip-checksum）。' 'Failed to download SHA256SUMS.txt (pass --skip-checksum explicitly only for legacy releases without checksums).')"
+    fi
+    expected="$(awk -v name="$asset_name" '{f=$2; sub(/^\*/, "", f); if (f == name) {print tolower($1); exit}}' "$sums_path")"
+    [ -n "$expected" ] || die "$(t "SHA256SUMS.txt 中未找到 ${asset_name} 的校验记录。" "No checksum entry found for ${asset_name} in SHA256SUMS.txt.")"
+    actual="$(compute_sha256 "$zip_file")"
+    if [ "$actual" != "$expected" ]; then
+        die "$(t "SHA-256 校验失败：期望 ${expected}，实际 ${actual}" "SHA-256 mismatch: expected ${expected}, got ${actual}")"
+    fi
+    log_info "$(t "SHA-256 校验通过：${actual}" "SHA-256 verified: ${actual}")"
+}
+
 extract_zip() {
     zip_file="$1"
     dest_dir="$2"
@@ -775,6 +819,10 @@ main() {
     log_info "$(t '安装版本：' 'Version: ')${VERSION}"
     log_info "$(t '正在下载：' 'Downloading ')${download_url} ..."
     http_download "$download_url" "$zip_path"
+
+    sums_raw_url="https://github.com/${REPO}/releases/download/${VERSION}/SHA256SUMS.txt"
+    sums_url="$(apply_mirror "$sums_raw_url")"
+    verify_archive_checksum "$zip_path" "$asset_name" "$sums_url"
 
     log_info "$(t '正在解压安装包...' 'Extracting package...')"
     extract_zip "$zip_path" "$extract_dir"

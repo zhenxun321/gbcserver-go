@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -593,7 +594,8 @@ func (s *Server) probeDirectStatus(ctx context.Context, dialHost string, dialPor
 	dialer := net.Dialer{Timeout: s.Config.StatusTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": err.Error()}
+		log.Printf("[STATUS] direct dial %s failed: %v", address, err)
+		return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": "服务器连接失败"}
 	}
 	defer conn.Close()
 	deadline := time.Now().Add(s.Config.StatusTimeout)
@@ -700,7 +702,9 @@ func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host s
 	started := time.Now()
 	client := s.statusHTTPClient
 	if client == nil {
-		client = &http.Client{}
+		safeTransport := newSafeOutboundTransport(false, "已拦截私网或本机状态 API 目标")
+		defer safeTransport.CloseIdleConnections()
+		client = &http.Client{Transport: safeTransport}
 	}
 	clientCopy := *client
 	clientCopy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
@@ -974,7 +978,10 @@ func cleanStatusText(value string) string {
 }
 
 func statusProbeFailure(err error) map[string]any {
-	return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": err.Error()}
+	if err != nil {
+		log.Printf("[STATUS] direct status probe failed: %v", err)
+	}
+	return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": "状态检测失败"}
 }
 
 func buildStatusHandshake(host string, port int) []byte {
@@ -1047,26 +1054,59 @@ func encodeString(value string) []byte {
 	return append(encodeVarInt(len(data)), data...)
 }
 
+const (
+	maxMinecraftMOTDDepth = 32
+	maxMinecraftMOTDNodes = 256
+	maxMinecraftMOTDRunes = 4096
+)
+
 func minecraftDescription(raw json.RawMessage) string {
+	var b strings.Builder
+	nodes := 0
+	runes := 0
+	appendMinecraftDescription(&b, raw, 0, &nodes, &runes)
+	return b.String()
+}
+
+func appendMinecraftDescription(b *strings.Builder, raw json.RawMessage, depth int, nodes, runes *int) {
+	if depth > maxMinecraftMOTDDepth || *nodes >= maxMinecraftMOTDNodes || *runes >= maxMinecraftMOTDRunes {
+		return
+	}
 	if len(raw) == 0 || string(raw) == "null" {
-		return ""
+		return
+	}
+	*nodes++
+	writeBounded := func(text string) {
+		if text == "" || *runes >= maxMinecraftMOTDRunes {
+			return
+		}
+		for _, r := range text {
+			if *runes >= maxMinecraftMOTDRunes {
+				break
+			}
+			b.WriteRune(r)
+			*runes++
+		}
 	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		return text
+		writeBounded(text)
+		return
 	}
 	var component struct {
 		Text  string            `json:"text"`
 		Extra []json.RawMessage `json:"extra"`
 	}
 	if json.Unmarshal(raw, &component) != nil {
-		return ""
+		return
 	}
-	result := component.Text
+	writeBounded(component.Text)
 	for _, extra := range component.Extra {
-		result += minecraftDescription(extra)
+		if *nodes >= maxMinecraftMOTDNodes || *runes >= maxMinecraftMOTDRunes {
+			break
+		}
+		appendMinecraftDescription(b, extra, depth+1, nodes, runes)
 	}
-	return result
 }
 
 func decodeDataURL(value, requiredMime string, max int64) ([]byte, error) {

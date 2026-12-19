@@ -188,7 +188,18 @@ func TestAllowLegacyQuerySessionToggle(t *testing.T) {
 	session := "test-carol-session-1"
 	s.sessions.Put(session, "Carol", time.Now().Add(time.Hour))
 
-	// 默认 allowLegacyQuerySession=true 允许 query ?session=
+	// 默认 allowLegacyQuerySession=false 拒绝 query ?session=
+	req0 := httptest.NewRequest(http.MethodPost, "/api/userInfo?username=Carol&session="+session, nil)
+	rec0 := httptest.NewRecorder()
+	s.ServeHTTP(rec0, req0)
+	if rec0.Code != http.StatusUnauthorized {
+		t.Fatalf("默认 allowLegacyQuerySession=false 时应拒绝 URL session，实际 %d", rec0.Code)
+	}
+
+	// 开启 allowLegacyQuerySession=true 允许 query ?session=
+	if err := s.configStore.Set(context.Background(), "allowLegacyQuerySession", "true"); err != nil {
+		t.Fatal(err)
+	}
 	req1 := httptest.NewRequest(http.MethodPost, "/api/userInfo?username=Carol&session="+session, nil)
 	rec1 := httptest.NewRecorder()
 	s.ServeHTTP(rec1, req1)
@@ -305,7 +316,11 @@ func TestPortWebhookAuthAndMultiTargetIsolation(t *testing.T) {
 		return rec
 	}
 
-	// 1. 默认 portWebhookAuthEnabled=false 允许无密钥更新
+	// 1. 默认 portWebhookAuthEnabled=true 且未设密钥应拒绝；显式关闭后允许无密钥更新
+	if rec := postWebhook(`{"name":"主服A","host":"mc.example.com","port":25600}`, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("默认开启鉴权且未设密钥时应返回 401，实际 %d", rec.Code)
+	}
+	_ = s.configStore.Set(context.Background(), "portWebhookAuthEnabled", "false")
 	if rec := postWebhook(`{"name":"主服A","host":"mc.example.com","port":25601}`, nil); rec.Code != http.StatusOK {
 		t.Fatalf("关闭鉴权时应允许更新，实际 %d", rec.Code)
 	}
@@ -392,6 +407,7 @@ func TestPublicStatusColdStartSingleflightDeduplication(t *testing.T) {
 	defer mockAPI.Close()
 
 	s, _ := testServer(t)
+	s.statusHTTPClient = mockAPI.Client()
 	s.Config.StatusServers = []StatusServerConfig{
 		{Name: "测试服", Host: "127.0.0.1", DefaultPort: 1, RecordType: StatusRecordTypeA},
 	}

@@ -93,23 +93,27 @@ func TestLegacyAPIGuardsAndMigrationMarker(t *testing.T) {
 	server, _ := testServer(t)
 	server.Config.BodyLimitBytes = 8
 	tests := []struct {
-		name       string
-		target     string
-		body       string
-		content    string
-		statusCode int
-		contains   string
+		name         string
+		target       string
+		body         string
+		content      string
+		adminSession string
+		statusCode   int
+		contains     string
 	}{
-		{"空格保护", "/api?method=login&name=two%20words", "", "", http.StatusBadRequest, "禁止在关键参数"},
-		{"拒绝外部 UUID", "/api?method=login&uuid=123", "", "", http.StatusBadRequest, "禁止传入UUID"},
-		{"未知方法旧语义", "/api?method=missing", "", "", http.StatusOK, "传入参数错误"},
-		{"已登记方法缺少管理员 session", "/api?method=activateUser&name=Player&session=admin", "", "", http.StatusOK, "管理员会话无效"},
-		{"请求体超限", "/api", `{"method":"login","name":"a long enough body"}`, "application/json", http.StatusBadRequest, "请求参数不合法"},
+		{"空格保护", "/api?method=login&name=two%20words", "", "", "", http.StatusBadRequest, "禁止在关键参数"},
+		{"拒绝外部 UUID", "/api?method=login&uuid=123", "", "", "", http.StatusBadRequest, "禁止传入UUID"},
+		{"未知方法旧语义", "/api?method=missing", "", "", "", http.StatusOK, "传入参数错误"},
+		{"已登记方法缺少管理员 session", "/api?method=activateUser&name=Player", "", "", "admin", http.StatusOK, "管理员会话无效"},
+		{"请求体超限", "/api", `{"method":"login","name":"a long enough body"}`, "application/json", "", http.StatusBadRequest, "请求参数不合法"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, test.target, strings.NewReader(test.body))
 			request.Header.Set("Content-Type", test.content)
+			if test.adminSession != "" {
+				request.Header.Set("X-Admin-Session", test.adminSession)
+			}
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, request)
 			if response.Code != test.statusCode || !strings.Contains(response.Body.String(), test.contains) {
@@ -331,7 +335,8 @@ func TestWebLoginSignAndAuthorizePlayer(t *testing.T) {
 		t.Fatalf("首次签到奖励错误: %d %s", signResponse.Code, signResponse.Body.String())
 	}
 
-	duplicate := httptest.NewRequest(http.MethodPost, "/api/sign?username=Legacy_Name&session="+url.QueryEscape(loginBody.Session), nil)
+	duplicate := httptest.NewRequest(http.MethodPost, "/api/sign?username=Legacy_Name", nil)
+	duplicate.Header.Set("X-Web-Session", loginBody.Session)
 	duplicateResponse := httptest.NewRecorder()
 	server.ServeHTTP(duplicateResponse, duplicate)
 	if duplicateResponse.Code != http.StatusOK || !strings.Contains(duplicateResponse.Body.String(), "今天已经签到过了") {
@@ -346,7 +351,8 @@ func TestWebLoginSignAndAuthorizePlayer(t *testing.T) {
 		t.Fatalf("用户资料积分未同步: %d %s", infoResponse.Code, infoResponse.Body.String())
 	}
 
-	grant := httptest.NewRequest(http.MethodPost, "/api?method=login&name=Legacy_Name&session="+url.QueryEscape(loginBody.Session), nil)
+	grant := httptest.NewRequest(http.MethodPost, "/api?method=login&name=Legacy_Name", nil)
+	grant.Header.Set("X-Web-Session", loginBody.Session)
 	grantResponse := httptest.NewRecorder()
 	server.ServeHTTP(grantResponse, grant)
 	if grantResponse.Code != http.StatusOK || !strings.Contains(grantResponse.Body.String(), "玩家名称Legacy_Name已确认登录") {
@@ -431,7 +437,8 @@ func TestPortsPublicConfigAndHealth(t *testing.T) {
 func TestLeaderboardAcceptsAdminSession(t *testing.T) {
 	server, _ := testServer(t)
 	server.adminSessions.Put("admin-session", "admin", time.Now().Add(time.Hour))
-	request := httptest.NewRequest(http.MethodPost, "/api/leaderboard?session=admin-session", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/leaderboard", nil)
+	request.Header.Set("X-Admin-Session", "admin-session")
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"success":true`) {
@@ -450,7 +457,13 @@ func TestAdminSetupAndConfigPersistWithoutExposingSecrets(t *testing.T) {
 		t.Fatalf("管理员初始化失败: %d %s", setupResponse.Code, setupResponse.Body.String())
 	}
 	server.adminSessions.Put("admin-session", "root-admin", time.Now().Add(time.Hour))
-	update := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"httpPort":"18080","adminPath":"secure-admin","adminUsername":"new-admin","adminPassword":"new-password","mailHost":"smtp.example.test","mailPort":"587","mailUsername":"mailer","mailPassword":"smtp-password","mailFromName":"GBC Server","mailFromAddress":"noreply@example.test","mailSecure":"true"}`))
+	secretBytes, err := decodeTOTPSecret("JBSWY3DPEHPK3PXP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	totpCode := calculateTOTP(secretBytes, uint64(time.Now().Unix()/30))
+	updateBody := `{"httpPort":"18080","adminPath":"secure-admin","adminUsername":"new-admin","adminPassword":"new-password","currentPassword":"correct-horse","currentTotpCode":"` + totpCode + `","mailHost":"smtp.example.test","mailPort":"587","mailUsername":"mailer","mailPassword":"smtp-password","mailFromName":"GBC Server","mailFromAddress":"noreply@example.test","mailSecure":"true"}`
+	update := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(updateBody))
 	update.Header.Set("Content-Type", "application/json")
 	update.Header.Set("X-Admin-Session", "admin-session")
 	updateResponse := httptest.NewRecorder()
@@ -1153,7 +1166,8 @@ func TestConcurrentPurchaseCannotOversell(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			request := httptest.NewRequest(http.MethodPost, "/api?method=purchaseItem&username=Buyer&itemId=item-1&session=buyer-session", nil)
+			request := httptest.NewRequest(http.MethodPost, "/api?method=purchaseItem&username=Buyer&itemId=item-1", nil)
+			request.Header.Set("X-Web-Session", "buyer-session")
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, request)
 			results <- response.Body.String()
@@ -1242,6 +1256,9 @@ func TestFeatureTogglesShopPortWebhookAndMail(t *testing.T) {
 		t.Fatalf("portWebhookEnabled=false 时端口更新应返回 404，得到 %d", postOff.Code)
 	}
 	if err := cfg.Set(context.Background(), "portWebhookEnabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(context.Background(), "portWebhookAuthEnabled", "false"); err != nil {
 		t.Fatal(err)
 	}
 	healthOn := httptest.NewRecorder()
@@ -1475,5 +1492,3 @@ func TestSMTPSDialRespectsCanceledContext(t *testing.T) {
 		t.Fatalf("SMTPS 拨号应响应已取消的 context，实际 err=%v", err)
 	}
 }
-
-

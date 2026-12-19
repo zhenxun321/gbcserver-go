@@ -260,7 +260,7 @@ func (s *Server) isBoolConfigEnabled(ctx context.Context, key string, configVal,
 }
 
 func (s *Server) allowLegacyQuerySession(ctx context.Context) bool {
-	return s.isBoolConfigEnabled(ctx, "allowLegacyQuerySession", s.Config.AllowLegacyQuerySession, s.Config.AllowLegacyQuerySessionExplicit, true)
+	return s.isBoolConfigEnabled(ctx, "allowLegacyQuerySession", s.Config.AllowLegacyQuerySession, s.Config.AllowLegacyQuerySessionExplicit, false)
 }
 
 func (s *Server) allowLegacyGetAPI(ctx context.Context) bool {
@@ -328,7 +328,33 @@ func (s *Server) strictLocalAdminSetup(ctx context.Context) bool {
 }
 
 func (s *Server) portWebhookAuthEnabled(ctx context.Context) bool {
-	return s.isBoolConfigEnabled(ctx, "portWebhookAuthEnabled", s.Config.PortWebhookAuthEnabled, s.Config.PortWebhookAuthEnabledExplicit, false)
+	return s.isBoolConfigEnabled(ctx, "portWebhookAuthEnabled", s.Config.PortWebhookAuthEnabled, s.Config.PortWebhookAuthEnabledExplicit, true)
+}
+
+func (s *Server) isHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	trusted := s.trustedProxyPrefixes(r.Context())
+	if len(trusted) == 0 {
+		return false
+	}
+	peerText := clientIPFromRequest(r)
+	remoteIP, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(peerText), "[]"))
+	if err != nil {
+		return false
+	}
+	if !ipMatchesPrefixes(remoteIP.Unmap(), trusted) {
+		return false
+	}
+	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+	if idx := strings.IndexByte(proto, ','); idx >= 0 {
+		proto = strings.TrimSpace(proto[:idx])
+	}
+	return strings.EqualFold(proto, "https")
 }
 
 func (s *Server) portWebhookSecret(ctx context.Context) string {
@@ -587,12 +613,23 @@ func (s *Server) clearWebLoginFailures(key string) {
 	delete(s.webLoginFailures, key)
 }
 
+func isWhitelistedAdminIP(ip string, pol securityPolicy) bool {
+	if len(pol.IPWhitelist) == 0 {
+		return false
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false
+	}
+	return ipMatchesPrefixes(addr.Unmap(), pol.IPWhitelist)
+}
+
 func (s *Server) adminRetryAfterWithPolicy(ip string, now time.Time, pol securityPolicy) time.Duration {
 	s.failureMu.Lock()
 	defer s.failureMu.Unlock()
 	var maxRetry time.Duration
 	keys := []string{ip}
-	if pol.AdminGlobalMaxFailures > 0 {
+	if pol.AdminGlobalMaxFailures > 0 && !isWhitelistedAdminIP(ip, pol) {
 		keys = append(keys, adminGlobalFailureKey)
 	}
 	for _, k := range keys {
@@ -629,7 +666,7 @@ func (s *Server) recordAdminFailureWithPolicy(ip string, now time.Time, pol secu
 		return 0
 	}
 	blocked := recordOne(ip, pol.AdminLoginMaxFailures)
-	if pol.AdminGlobalMaxFailures > 0 {
+	if pol.AdminGlobalMaxFailures > 0 && !isWhitelistedAdminIP(ip, pol) {
 		globalBlocked := recordOne(adminGlobalFailureKey, pol.AdminGlobalMaxFailures)
 		if globalBlocked > blocked {
 			blocked = globalBlocked

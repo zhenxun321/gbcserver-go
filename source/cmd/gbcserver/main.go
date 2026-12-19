@@ -287,11 +287,73 @@ func runAdminValueCommand(commandName, key string, args []string) int {
 }
 
 func runAdminPasswordCommand(args []string) int {
-	flags := newCommandFlags("admin-password", "<密码> [--data-dir <data目录>]")
+	flags := newCommandFlags("admin-password", "[--password-stdin] [--data-dir <data目录>]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "运行实例使用的 data 文件夹本身")
-	password, ok, code := parseSingleValueCommand(flags, args, "管理员密码")
-	if !ok {
-		return code
+	passwordStdin := flags.Bool("password-stdin", false, "从标准输入（管道）读取新管理员密码，避免命令行泄露")
+	for _, argument := range args {
+		if argument == "--help" || argument == "-h" || argument == "-help" {
+			flags.SetOutput(os.Stdout)
+			flags.Usage()
+			return 0
+		}
+	}
+	// 允许可选位置参数写在选项前后，例如 admin-password <密码> --data-dir ./data 或 admin-password --data-dir ./data。
+	flagArgs := make([]string, 0, len(args))
+	positionArgs := make([]string, 0, 1)
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		if argument == "--data-dir" && index+1 < len(args) {
+			flagArgs = append(flagArgs, argument, args[index+1])
+			index++
+			continue
+		}
+		if strings.HasPrefix(argument, "--data-dir=") || argument == "--password-stdin" || strings.HasPrefix(argument, "--password-stdin=") {
+			flagArgs = append(flagArgs, argument)
+			continue
+		}
+		positionArgs = append(positionArgs, argument)
+	}
+	if err := parseFlagsWithoutEcho(flags, append(flagArgs, positionArgs...)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	var password string
+	switch {
+	case *passwordStdin:
+		if flags.NArg() > 0 {
+			cliFprintln(os.Stderr, "使用 --password-stdin 时不能再通过命令行参数传入密码")
+			return 2
+		}
+		readVal, err := readPasswordFromStdin()
+		if err != nil {
+			cliFprintln(os.Stderr, "从标准输入读取密码失败:", err)
+			return 1
+		}
+		password = readVal
+	case flags.NArg() == 0:
+		first, err := readPasswordHidden("请输入新管理员密码（8-72 字节）: ")
+		if err != nil {
+			cliFprintln(os.Stderr, err)
+			return 2
+		}
+		second, err := readPasswordHidden("请再次输入新管理员密码以确认: ")
+		if err != nil {
+			cliFprintln(os.Stderr, err)
+			return 2
+		}
+		if first != second {
+			cliFprintln(os.Stderr, "两次输入的管理员密码不一致")
+			return 2
+		}
+		password = first
+	case flags.NArg() == 1:
+		cliFprintln(os.Stderr, "警告：通过命令行参数传递明文密码可能残留在 Shell 历史与进程列表中，建议改用无参数交互输入或 --password-stdin。")
+		password = flags.Arg(0)
+	default:
+		cliFprintln(os.Stderr, "参数过多；请不带参数交互输入，或使用 --password-stdin")
+		return 2
 	}
 	if len([]byte(password)) < 8 || len([]byte(password)) > 72 {
 		cliFprintln(os.Stderr, "管理员密码必须为 8-72 字节")
@@ -426,6 +488,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	portWebhookEnabled := false
 	httpListenHost := "0.0.0.0"
 	httpRedirectHTTPS := false
+	httpsRedirectHost := ""
 	statusAlertWebhookMethod := "POST"
 	statusAlertWebhookHeaders := ""
 	statusAlertWebhookOutageBody := ""
@@ -587,6 +650,9 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	if err := applyBool("httpRedirectHTTPS", &httpRedirectHTTPS); err != nil {
 		cliFprintln(os.Stderr, err)
 		return 1
+	}
+	if value := loadConfigValue("httpsRedirectHost", ""); value != "" {
+		httpsRedirectHost = value
 	}
 	if configured := loadConfigValue("httpPort", "80"); !isExplicit("listen") {
 		port, parseErr := strconv.Atoi(configured)
@@ -807,7 +873,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		cliFprintln(os.Stderr, "已关闭明文 HTTP（httpPort=0），但未配置有效 TLS 证书，无法启动 Web 服务")
 		return 1
 	}
-	if err := serveWebListenersWithOptions(ctx, handler, strings.TrimSpace(*listenAddress), strings.TrimSpace(*httpsListenAddress), certificate, httpRedirectHTTPS, ready); err != nil {
+	if err := serveWebListenersWithRedirectHost(ctx, handler, strings.TrimSpace(*listenAddress), strings.TrimSpace(*httpsListenAddress), certificate, httpRedirectHTTPS, httpsRedirectHost, ready); err != nil {
 		cliFprintln(os.Stderr, "Web listener 退出:", err)
 		return 1
 	}

@@ -21,6 +21,7 @@ param(
     [switch]$NonInteractive,
     [switch]$Uninstall,
     [switch]$Purge,
+    [switch]$SkipChecksum,
     [switch]$Help
 )
 
@@ -29,6 +30,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $Start -and $env:GBC_START -eq '1') { $Start = $true }
 if (-not $Autostart -and $env:GBC_AUTOSTART -eq '1') { $Autostart = $true }
 if (-not $NoPath -and $env:GBC_NO_PATH -eq '1') { $NoPath = $true }
+if (-not $SkipChecksum -and $env:GBC_SKIP_CHECKSUM -eq '1') { $SkipChecksum = $true }
 if (-not $NonInteractive -and ($Yes -or $env:GBC_NONINTERACTIVE -eq '1' -or $env:CI -eq 'true')) {
     $NonInteractive = $true
 }
@@ -65,11 +67,12 @@ Options:
   -NoPath             Do not add InstallDir to the current user's PATH.
   -Uninstall          Stop and remove gbcserver binary, docs, plugins, and PATH entry.
   -Purge              With -Uninstall, also remove the runtime data directory.
+  -SkipChecksum       Skip SHA-256 verification against SHA256SUMS.txt (only for legacy releases).
   -Help               Show this help message.
 
 Environment variables (for irm ... | iex):
   GBC_REPO, GBC_VERSION, GBC_MIRROR, GBC_INSTALL_DIR, GBC_DATA_DIR,
-  GBC_HTTP_PORT, GBC_START=1, GBC_AUTOSTART=1, GBC_NO_PATH=1, GBC_NONINTERACTIVE=1
+  GBC_HTTP_PORT, GBC_START=1, GBC_AUTOSTART=1, GBC_NO_PATH=1, GBC_SKIP_CHECKSUM=1, GBC_NONINTERACTIVE=1
 '@ | Write-Host
 }
 
@@ -402,6 +405,37 @@ try {
     Write-Info "Version: $resolvedVersion"
     Write-Info "Downloading $downloadUrl ..."
     Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 120
+
+    if ($SkipChecksum) {
+        Write-Warn 'Skipping SHA-256 verification (-SkipChecksum).'
+    } else {
+        $sumsRawUrl = "https://github.com/$Repo/releases/download/$resolvedVersion/SHA256SUMS.txt"
+        $sumsUrl = Apply-Mirror $sumsRawUrl
+        $sumsPath = Join-Path $tempDir 'SHA256SUMS.txt'
+        Write-Info 'Downloading and verifying SHA256SUMS.txt ...'
+        try {
+            Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing -TimeoutSec 60
+        } catch {
+            throw "Failed to download SHA256SUMS.txt (pass -SkipChecksum explicitly only for legacy releases without checksums): $($_.Exception.Message)"
+        }
+        $expectedHash = $null
+        foreach ($line in (Get-Content -LiteralPath $sumsPath)) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                if ($Matches[2] -eq $assetName) {
+                    $expectedHash = $Matches[1].ToLowerInvariant()
+                    break
+                }
+            }
+        }
+        if (-not $expectedHash) {
+            throw "No checksum entry found for $assetName in SHA256SUMS.txt."
+        }
+        $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch: expected $expectedHash, got $actualHash"
+        }
+        Write-Info "SHA-256 verified: $actualHash"
+    }
 
     Write-Info 'Extracting package...'
     Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force

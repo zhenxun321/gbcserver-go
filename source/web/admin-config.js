@@ -4,8 +4,10 @@
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
-    'trustedProxies', 'pluginAllowedCIDRs', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'updateCheckAPIBase', 'dbBackupDir'
+    'trustedProxies', 'pluginAllowedCIDRs', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir'
   ]);
+  const readOnlyPathConfigKeys = new Set(['staticDir', 'avatarDir', 'tlsCertFile', 'tlsKeyFile']);
+  let loadedAdminUsername = '';
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
   const status = document.querySelector('#admin-config-status');
@@ -29,8 +31,10 @@
     return data;
   }
 
-  async function requestConfig(method, values) {
-    const payload = method === 'PUT' || values ? { action: 'update', values: values || {} } : { action: 'get' };
+  async function requestConfig(method, values, extra = {}) {
+    const payload = method === 'PUT' || values
+      ? { action: 'update', values: values || {}, ...extra }
+      : { action: 'get' };
     const options = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
@@ -48,16 +52,32 @@
     return responseJSON(response, '更新检测失败');
   }
 
+  function sanitizeExternalHTTPSURL(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
   function renderUpdateStatus(update) {
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.1';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.2';
     if (linkEl) {
-      if (update.releaseUrl) {
-        linkEl.href = update.releaseUrl;
+      const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
+      if (safeURL) {
+        linkEl.href = safeURL;
         linkEl.hidden = false;
       } else {
+        linkEl.removeAttribute('href');
         linkEl.hidden = true;
       }
     }
@@ -679,6 +699,11 @@
   }
 
   function fillConfig(values = {}) {
+    loadedAdminUsername = String(values.adminUsername || '').trim();
+    const currentPasswordInput = document.querySelector('#adminCurrentPassword');
+    const currentTotpInput = document.querySelector('#adminCurrentTotpCode');
+    if (currentPasswordInput) currentPasswordInput.value = '';
+    if (currentTotpInput) currentTotpInput.value = '';
     form?.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
       if (key === 'statusServers' || key === 'statusAPIs' || key === 'mailTemplates') return;
@@ -868,7 +893,7 @@
     const values = {};
     form.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
-      if (key === 'adminTOTPSecret') return;
+      if (key === 'adminTOTPSecret' || readOnlyPathConfigKeys.has(key)) return;
       if (key === 'adminPassword' || key === 'mailPassword') {
         if (input.value !== '') values[key] = input.value;
         return;
@@ -887,10 +912,23 @@
       }
       if (input.value !== '' || clearableConfigKeys.has(key)) values[key] = input.value;
     });
+    const extra = {};
+    const changingCredentials = Boolean(values.adminPassword) ||
+      (values.adminUsername !== undefined && String(values.adminUsername).trim() !== loadedAdminUsername);
+    if (changingCredentials) {
+      const currentPassword = document.querySelector('#adminCurrentPassword')?.value || '';
+      const currentTotpCode = document.querySelector('#adminCurrentTotpCode')?.value?.trim() || '';
+      if (!currentPassword) {
+        setMessage('修改管理员账户或密码时必须填写当前管理员密码');
+        return;
+      }
+      extra.currentPassword = currentPassword;
+      if (currentTotpCode) extra.currentTotpCode = currentTotpCode;
+    }
     const button = form.querySelector('[type="submit"]');
     button.disabled = true;
     try {
-      const result = await requestConfig('PUT', values);
+      const result = await requestConfig('PUT', values, extra);
       fillConfig(result.config || {});
       setMessage(result.reloadRequired
         ? '配置已保存。监听和插件设置需重新加载服务后生效。'

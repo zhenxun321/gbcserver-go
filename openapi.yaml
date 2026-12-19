@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GBC Server API
-  version: 1.1.1
+  version: 1.1.2
   description: >-
-    GBC Server v1.1.1 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
+    GBC Server v1.1.2 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
     默认采用 POST-only 模式（allowLegacyGetAPI=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
     Web（支持 HTTP/2）与内网统一插件端口（默认 127.0.0.1:18094，默认关闭旧版独立 18095 couponListen）使用独立 listener；
     统一插件 GBCPlugin 通过内网 HTTP 接入并采用握手就绪机制（/handshake 与 /heartbeat 动态心跳超时），仅供受信私网连接。
@@ -314,7 +314,7 @@ paths:
     put:
       tags: [Admin]
       summary: 永久保存运行配置
-      description: 配置写入 SQLite；监听器、路径等启动配置需重新加载服务后生效。明文 adminPassword 会在服务端转换为 bcrypt。
+      description: 配置写入 SQLite；监听器、路径等启动配置需重新加载服务后生效。明文 adminPassword 会在服务端转换为 bcrypt。修改 adminUsername 或 adminPassword 时须提供 currentPassword（已启用 TOTP 时还需提供 currentTotpCode），并在保存成功后吊销除当前会话外的其他管理员会话。禁止通过此接口修改 adminTOTPSecret（请改用 /api/admin/totp/*）以及只读路径键 staticDir/avatarDir/tlsCertFile/tlsKeyFile；dbBackupDir 仅允许位于 dataDir 内。
       security: [{ AdminSession: [] }]
       requestBody:
         required: true
@@ -326,10 +326,12 @@ paths:
               properties:
                 httpPort: { type: string, pattern: '^[0-9]{1,5}$' }
                 httpsPort: { type: string, pattern: '^[0-9]{1,5}$' }
+                httpsRedirectHost: { type: string, description: '可选的 HTTPS 308 重定向规范主机（仅域名或 IP，不含端口）；未配置时严格校验请求 Host。' }
                 adminPath: { type: string, minLength: 1 }
                 adminUsername: { type: string, minLength: 1 }
                 adminPassword: { type: string, format: password, minLength: 8, maxLength: 72 }
-                adminTOTPSecret: { type: string }
+                currentPassword: { type: string, format: password, description: '修改 adminUsername 或 adminPassword 时必填的当前管理员密码。' }
+                currentTotpCode: { type: string, pattern: '^[0-9]{6}$', description: '已启用 TOTP 且修改 adminUsername 或 adminPassword 时必填的 6 位动态验证码。' }
                 whitelistListen: { type: string, example: '127.0.0.1:18094', description: 统一内网插件监听地址（GBCPlugin 默认接入端口） }
                 couponListen: { type: string, example: '', description: 历史独立兑换插件监听地址（v1.1.1 起默认留空关闭；统一由 whitelistListen 18094 提供） }
                 bodyLimitBytes: { type: string }

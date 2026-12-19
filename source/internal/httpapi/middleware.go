@@ -476,13 +476,15 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	const cspPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
 		headers.Set("X-Content-Type-Options", "nosniff")
 		headers.Set("X-Frame-Options", "SAMEORIGIN")
 		headers.Set("Referrer-Policy", "same-origin")
 		headers.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		if r.TLS != nil {
+		headers.Set("Content-Security-Policy", cspPolicy)
+		if s.isHTTPSRequest(r) {
 			headers.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -619,7 +620,8 @@ func (s *Server) handleAdminMailTest(w http.ResponseWriter, r *http.Request) {
 		err = sender.Send(sendCtx, rendered.To, rendered.Subject, rendered.TextBody)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试邮件发送失败：" + err.Error()})
+		log.Printf("mail test send failed (to=%s): %v", to, err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试邮件发送失败，请检查 SMTP 配置与服务端日志"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "测试邮件已发送至 " + to})

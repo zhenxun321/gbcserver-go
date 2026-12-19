@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +144,15 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 
 	client := s.Config.UpdateHTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		safeTransport := newSafeOutboundTransport(false, "已拦截私网或本机更新检测目标")
+		defer safeTransport.CloseIdleConnections()
+		client = &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: safeTransport,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -163,11 +172,12 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		log.Printf("[UPDATE] request %s failed: %v", endpoint, err)
 		return s.storeUpdateStatus(UpdateCheckStatus{
 			CurrentVersion: current,
 			Enabled:        enabled,
 			CheckedAt:      time.Now().UnixMilli(),
-			Error:          fmt.Sprintf("连接 GitHub 检测更新失败: %v", err),
+			Error:          "连接更新源检测失败",
 		})
 	}
 	defer resp.Body.Close()
@@ -216,13 +226,27 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 		LatestVersion:  latestVer,
 		LatestTag:      latestTag,
 		ReleaseName:    strings.TrimSpace(release.Name),
-		ReleaseURL:     strings.TrimSpace(release.HTMLURL),
+		ReleaseURL:     sanitizeReleaseURL(release.HTMLURL, s.Config.UpdateCheckRepo),
 		PublishedAt:    strings.TrimSpace(release.PublishedAt),
 		ReleaseNotes:   notes,
 		HasUpdate:      hasUpdate,
 		Enabled:        enabled,
 		CheckedAt:      time.Now().UnixMilli(),
 	})
+}
+
+func sanitizeReleaseURL(rawURL, repo string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed != "" && !strings.ContainsAny(trimmed, "\r\n\t\x00") {
+		if parsed, err := url.Parse(trimmed); err == nil && strings.EqualFold(parsed.Scheme, "https") && strings.TrimSpace(parsed.Host) != "" && parsed.User == nil {
+			return parsed.String()
+		}
+	}
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		repo = version.GitHubRepo
+	}
+	return "https://github.com/" + repo + "/releases"
 }
 
 func (s *Server) storeUpdateStatus(next UpdateCheckStatus) UpdateCheckStatus {

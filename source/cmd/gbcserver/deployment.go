@@ -40,13 +40,13 @@ func bootstrapDeployment(dataDir, _ string) (string, string, error) {
 	}
 	defer db.Close()
 	if err := (store.ConfigStore{DB: db}).SetDefaults(context.Background(), map[string]string{
-		"httpPort": "80", "httpsPort": "443", "httpListenHost": "0.0.0.0", "httpRedirectHTTPS": "false", "adminPath": "/admin",
+		"httpPort": "80", "httpsPort": "443", "httpListenHost": "0.0.0.0", "httpRedirectHTTPS": "false", "httpsRedirectHost": "", "adminPath": "/admin",
 		"whitelistListen": "127.0.0.1:18094", "couponListen": "127.0.0.1:18095", "pluginAllowedCIDRs": "",
 		"staticDir": filepath.Join(absDataDir, "web"), "avatarDir": filepath.Join(absDataDir, "avatars"),
 		"tlsKeyFile": filepath.Join(absDataDir, "server.key"), "tlsCertFile": filepath.Join(absDataDir, "server.pem"),
 		"bodyLimitBytes": "25000000", "serverID": "default", "shopEnabled": "true", "portWebhookEnabled": "false", "webhookPath": "/webhook/update-port",
-		"portWebhookAuthEnabled": "false", "portWebhookSecret": "",
-		"allowLegacyQuerySession": "true", "webLoginThrottleEnabled": "true", "hideLoginUserEnumeration": "true",
+		"portWebhookAuthEnabled": "true", "portWebhookSecret": "",
+		"allowLegacyQuerySession": "false", "webLoginThrottleEnabled": "true", "hideLoginUserEnumeration": "true",
 		"strictLocalAdminSetup": "true", "trustedProxies": "",
 		"dbBackupEnabled": "true", "dbBackupIntervalHours": "24", "dbBackupKeepCount": "7", "dbBackupDir": "",
 		"signTimezoneOffset": "8", "maxOnlineTime": "3214080000000ms", "onlineMode": "false",

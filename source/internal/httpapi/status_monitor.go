@@ -843,13 +843,15 @@ func (s *Server) handleAdminAlertWebhookTest(w http.ResponseWriter, r *http.Requ
 	}
 	body, defaultContentType, err := buildStatusAlertWebhookPayload(event, now.Add(-3*time.Minute), now, sampleTargets, templateBody)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试消息编码失败：" + err.Error()})
+		log.Printf("status alert webhook test payload build failed: %v", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试消息编码失败，请检查模板配置与服务端日志"})
 		return
 	}
 	allowPrivate := s.securityPolicy(r.Context()).AllowPrivateAlertWebhook
 	statusCode, err := sendStatusAlertWebhookWithPolicy(r.Context(), targetURL, normalizedMethod, normalizedHeaders, body, defaultContentType, allowPrivate)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试 Webhook 发送失败：" + err.Error()})
+		log.Printf("status alert webhook test send failed: %v", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "测试 Webhook 发送失败，请检查目标地址、网络策略与服务端日志"})
 		return
 	}
 	if statusCode < 200 || statusCode >= 300 {

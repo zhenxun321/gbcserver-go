@@ -134,7 +134,7 @@ func TestAdminConfigReadsAndPersistsFeatureSettings(t *testing.T) {
 		t.Fatalf("自定义请求头明文不应直接回传给前端: %#v", result.Config)
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"serverID":"changed","shopEnabled":"false","portWebhookEnabled":"true","webhookPath":"/hooks/port","statusAlertWebhookMethod":"PUT"}}`))
+	request = httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"serverID":"changed","shopEnabled":"false","portWebhookEnabled":"true","portWebhookSecret":"webhook-test-secret","webhookPath":"/hooks/port","statusAlertWebhookMethod":"PUT"}}`))
 	request.Header.Set("X-Admin-Session", "test-session")
 	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()

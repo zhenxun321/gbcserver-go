@@ -478,7 +478,10 @@
                 <div class="admin-field"><label for="adminPath">管理员安全入口</label><input id="adminPath" data-key="adminPath" type="text" placeholder="/admin"></div>
                 <div class="admin-field"><label for="adminUsername">管理员账户</label><input id="adminUsername" data-key="adminUsername" type="text" autocomplete="username"></div>
                 <div class="admin-field"><label for="adminPassword">新管理员密码</label><input id="adminPassword" data-key="adminPassword" type="password" minlength="8" autocomplete="new-password" placeholder="留空表示不修改"></div>
+                <div class="admin-field"><label for="adminCurrentPassword">当前管理员密码（修改账户或密码时必填）</label><input id="adminCurrentPassword" type="password" autocomplete="current-password" placeholder="修改管理员账户或密码时需二次验证"></div>
+                <div class="admin-field"><label for="adminCurrentTotpCode">当前双重验证码（已启用 TOTP 且修改凭据时必填）</label><input id="adminCurrentTotpCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 位动态验证码"></div>
                 <div class="admin-field"><label for="httpRedirectHTTPS">HTTP 强制跳转 HTTPS</label><select id="httpRedirectHTTPS" data-key="httpRedirectHTTPS"><option value="false">停用</option><option value="true">开启（308 跳转）</option></select></div>
+                <div class="admin-field"><label for="httpsRedirectHost">HTTPS 规范跳转主机（可选）</label><input id="httpsRedirectHost" data-key="httpsRedirectHost" type="text" placeholder="留空校验请求 Host；推荐填固定域名如 mc.example.com"></div>
                 <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
                 <div class="admin-field"><label for="strictLocalAdminSetup">严格本机初始化管理员</label><select id="strictLocalAdminSetup" data-key="strictLocalAdminSetup"><option value="true">开启（拒绝转发头，推荐）</option><option value="false">停用（允许本机反代）</option></select></div>
               </div>
@@ -893,7 +896,7 @@
           <div class="admin-field wide">
             <label>GitHub 新版本检测（仅检测，不自动升级）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.1.1（尚未检测）</span>
+              <span id="updateCheckStatus" class="admin-muted">当前版本：v1.1.2（尚未检测）</span>
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
             </div>
@@ -908,7 +911,7 @@
           <div class="admin-field"><label for="dbBackupEnabled">定时自动备份（ZIP 压缩）</label><select id="dbBackupEnabled" data-key="dbBackupEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
           <div class="admin-field"><label for="dbBackupIntervalHours">自动备份间隔（小时）</label><input id="dbBackupIntervalHours" data-key="dbBackupIntervalHours" type="number" min="1" max="720" placeholder="24"></div>
           <div class="admin-field"><label for="dbBackupKeepCount">保留最近备份份数</label><input id="dbBackupKeepCount" data-key="dbBackupKeepCount" type="number" min="1" max="365" placeholder="7"></div>
-          <div class="admin-field wide"><label for="dbBackupDir">备份存放目录（可选）</label><input id="dbBackupDir" data-key="dbBackupDir" type="text" placeholder="留空默认存放在数据目录 backups/ 下"></div>
+          <div class="admin-field wide"><label for="dbBackupDir">备份存放目录（可选，限数据目录内）</label><input id="dbBackupDir" data-key="dbBackupDir" type="text" placeholder="留空默认 backups/，仅允许数据目录内子目录（不可越界或使用外部符号链接）"></div>
           <div class="admin-field wide">
             <label>备份管理</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -930,11 +933,12 @@
         </fieldset>
 
         <fieldset class="admin-config-group">
-          <legend>目录与证书</legend>
-          <div class="admin-field"><label for="staticDir">网页目录</label><input id="staticDir" data-key="staticDir" type="text"></div>
-          <div class="admin-field"><label for="avatarDir">头像目录</label><input id="avatarDir" data-key="avatarDir" type="text"></div>
-          <div class="admin-field"><label for="tlsCertFile">TLS 证书链</label><input id="tlsCertFile" data-key="tlsCertFile" type="text" placeholder="gbcserver/server.pem"></div>
-          <div class="admin-field"><label for="tlsKeyFile">TLS 私钥</label><input id="tlsKeyFile" data-key="tlsKeyFile" type="text" placeholder="gbcserver/server.key"></div>
+          <legend>目录与证书（仅本地配置，Web 只读）</legend>
+          <div class="admin-field"><label for="staticDir">网页目录（只读）</label><input id="staticDir" data-key="staticDir" type="text" readonly disabled></div>
+          <div class="admin-field"><label for="avatarDir">头像目录（只读）</label><input id="avatarDir" data-key="avatarDir" type="text" readonly disabled></div>
+          <div class="admin-field"><label for="tlsCertFile">TLS 证书链（只读）</label><input id="tlsCertFile" data-key="tlsCertFile" type="text" placeholder="gbcserver/server.pem" readonly disabled></div>
+          <div class="admin-field"><label for="tlsKeyFile">TLS 私钥（只读）</label><input id="tlsKeyFile" data-key="tlsKeyFile" type="text" placeholder="gbcserver/server.key" readonly disabled></div>
+          <p class="admin-muted wide" style="margin:0;">出于安全隔离考虑，网页目录、头像目录与 TLS 证书路径仅支持通过本地启动参数或配置文件修改，无法通过 Web 后台更改。</p>
         </fieldset>
 
         <div class="admin-actions config-actions">

@@ -44,6 +44,10 @@ func serveWebListenersWithReady(ctx context.Context, handler http.Handler, httpA
 }
 
 func serveWebListenersWithOptions(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate, redirectHTTPS bool, ready chan<- string) error {
+	return serveWebListenersWithRedirectHost(ctx, handler, httpAddress, httpsAddress, certificate, redirectHTTPS, "", ready)
+}
+
+func serveWebListenersWithRedirectHost(ctx context.Context, handler http.Handler, httpAddress, httpsAddress string, certificate *tls.Certificate, redirectHTTPS bool, redirectHost string, ready chan<- string) error {
 	httpAddress = strings.TrimSpace(httpAddress)
 	httpsAddress = strings.TrimSpace(httpsAddress)
 	if httpAddress == "" && certificate == nil {
@@ -82,7 +86,7 @@ func serveWebListenersWithOptions(ctx context.Context, handler http.Handler, htt
 		}
 		httpHandler := handler
 		if certificate != nil && redirectHTTPS {
-			httpHandler = newHTTPSRedirectHandler(httpsPort)
+			httpHandler = newHTTPSRedirectHandler(httpsPort, redirectHost)
 		}
 		servers = append(servers, newWebHTTPServer(httpAddress, httpHandler))
 		listeners = append(listeners, httpListener)
@@ -130,26 +134,129 @@ func serveWebListenersWithOptions(ctx context.Context, handler http.Handler, htt
 	return errors.Join(shutdownErrors...)
 }
 
-func newHTTPSRedirectHandler(httpsPort string) http.Handler {
-	httpsPort = strings.TrimSpace(httpsPort)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := strings.TrimSpace(r.Host)
-		if splitHost, _, err := net.SplitHostPort(host); err == nil {
-			host = splitHost
+func sanitizeRedirectHost(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 255 {
+		return "", false
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return "", false
 		}
-		host = strings.Trim(host, "[]")
-		if host == "" {
-			host = "127.0.0.1"
+	}
+	if strings.ContainsAny(trimmed, "@/\\?#,") {
+		return "", false
+	}
+	host := trimmed
+	if strings.HasPrefix(host, "[") {
+		if splitHost, portText, err := net.SplitHostPort(host); err == nil {
+			if port, portErr := strconv.Atoi(portText); portErr != nil || port < 1 || port > 65535 {
+				return "", false
+			}
+			host = splitHost
+		} else if strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		} else {
+			return "", false
+		}
+	} else if strings.Count(host, ":") == 1 {
+		splitHost, portText, err := net.SplitHostPort(host)
+		if err != nil {
+			return "", false
+		}
+		if port, portErr := strconv.Atoi(portText); portErr != nil || port < 1 || port > 65535 {
+			return "", false
+		}
+		host = splitHost
+	}
+	if host == "" {
+		return "", false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String(), true
+	}
+	dnsName := strings.TrimSuffix(host, ".")
+	if dnsName == "" || len(dnsName) > 253 {
+		return "", false
+	}
+	labels := strings.Split(dnsName, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return "", false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+			isDigit := ch >= '0' && ch <= '9'
+			if !isAlpha && !isDigit && ch != '-' {
+				return "", false
+			}
+		}
+	}
+	return strings.ToLower(dnsName), true
+}
+
+func sanitizeRedirectRequestURI(r *http.Request) (string, bool) {
+	if r == nil || r.URL == nil {
+		return "/", true
+	}
+	rawPath := r.URL.EscapedPath()
+	if strings.ContainsAny(rawPath, "\r\n\\") || strings.ContainsAny(r.URL.RawQuery, "\r\n") {
+		return "", false
+	}
+	for _, rChar := range rawPath {
+		if rChar < 0x20 || rChar == 0x7f {
+			return "", false
+		}
+	}
+	for _, rChar := range r.URL.RawQuery {
+		if rChar < 0x20 || rChar == 0x7f {
+			return "", false
+		}
+	}
+	if rawPath == "" {
+		rawPath = "/"
+	}
+	if !strings.HasPrefix(rawPath, "/") {
+		rawPath = "/" + rawPath
+	}
+	for strings.HasPrefix(rawPath, "//") {
+		rawPath = rawPath[1:]
+	}
+	if r.URL.RawQuery != "" {
+		return rawPath + "?" + r.URL.RawQuery, true
+	}
+	return rawPath, true
+}
+
+func newHTTPSRedirectHandler(httpsPort, canonicalHost string) http.Handler {
+	httpsPort = strings.TrimSpace(httpsPort)
+	fixedHost, hasFixedHost := sanitizeRedirectHost(canonicalHost)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var host string
+		if hasFixedHost {
+			host = fixedHost
+		} else {
+			var ok bool
+			host, ok = sanitizeRedirectHost(r.Host)
+			if !ok {
+				http.Error(w, "invalid host header", http.StatusBadRequest)
+				return
+			}
+		}
+		requestURI, ok := sanitizeRedirectRequestURI(r)
+		if !ok {
+			http.Error(w, "invalid request uri", http.StatusBadRequest)
+			return
 		}
 		targetHost := host
 		if httpsPort != "" && httpsPort != "443" {
 			targetHost = net.JoinHostPort(host, httpsPort)
 		} else if strings.Contains(host, ":") {
 			targetHost = "[" + host + "]"
-		}
-		requestURI := r.URL.RequestURI()
-		if !strings.HasPrefix(requestURI, "/") {
-			requestURI = "/" + requestURI
 		}
 		http.Redirect(w, r, "https://"+targetHost+requestURI, http.StatusPermanentRedirect)
 	})

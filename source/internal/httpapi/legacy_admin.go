@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -434,7 +435,8 @@ func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context
 		return
 	}
 	if _, err := s.DB.ExecContext(ctx, "DELETE FROM users WHERE name_key=?", strings.ToLower(name)); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除用户失败: " + err.Error()})
+		log.Printf("[ADMIN] delete user %q failed: %v", canonical, err)
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除用户失败"})
 		return
 	}
 	if avatar.Valid && s.avatarDir != "" {

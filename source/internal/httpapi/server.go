@@ -251,7 +251,8 @@ type Server struct {
 	backupLastRunAt       int64
 	backupLastFile        string
 	backupLastError       string
-	minecraftItemsBaseURL string
+	minecraftItemsBaseURL    string
+	minecraftItemsHTTPClient *http.Client
 }
 
 type leaderboardCacheEntry struct {
@@ -375,12 +376,7 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	plugins := plugin.NewSQLiteService(db)
 	plugins.ReadDB = config.ReadDB
 	plugins.LoginTimezoneOffsetHours = config.SignTimezoneOffset
-	statusTransport := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		MaxIdleConns:        64,
-		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     60 * time.Second,
-	}
+	statusTransport := newSafeOutboundTransport(false, "已拦截私网或本机状态 API 目标")
 	server := &Server{
 		DB:                   db,
 		ReadDB:               config.ReadDB,
@@ -469,7 +465,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api", s.handleLegacyAPI)
 	s.mux.HandleFunc("/ports", s.handlePorts)
 	if s.avatarDir != "" {
-		avatarHandler := http.StripPrefix("/avatars/", http.FileServer(http.Dir(s.avatarDir)))
+		avatarHandler := http.StripPrefix("/avatars/", http.FileServer(noDirListingFS{base: http.Dir(s.avatarDir)}))
 		s.mux.Handle("/avatars/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			avatarHandler.ServeHTTP(w, r)
@@ -486,7 +482,7 @@ func (s *Server) routes() {
 		default:
 			staticFiles = os.DirFS(s.staticDir)
 		}
-		fileServer = http.FileServer(http.FS(staticFiles))
+		fileServer = http.FileServer(noDirListingFS{base: http.FS(staticFiles)})
 		s.mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/" {
 				http.Redirect(w, r, "/login.html", http.StatusFound)
@@ -1139,15 +1135,13 @@ func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Req
 	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
-	sessionID := request.Header.Get("X-Web-Session")
-	if sessionID == "" {
-		sessionID = request.Header.Get("X-Admin-Session")
+	webSessionID := request.Header.Get("X-Web-Session")
+	if webSessionID == "" && s.allowLegacyQuerySession(request.Context()) {
+		webSessionID = request.URL.Query().Get("session")
 	}
-	if sessionID == "" && s.allowLegacyQuerySession(request.Context()) {
-		sessionID = request.URL.Query().Get("session")
-	}
-	webUser, webOK := s.sessions.Get(sessionID)
-	_, adminOK := s.adminSessions.Get(sessionID)
+	adminSessionID := request.Header.Get("X-Admin-Session")
+	webUser, webOK := s.sessions.Get(webSessionID)
+	_, adminOK := s.adminSessions.Get(adminSessionID)
 	if webOK && !adminOK {
 		if _, active, err := s.ensureActiveWebUser(request.Context(), webUser); err != nil {
 			writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
@@ -1538,9 +1532,6 @@ func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	adminSession := request.Header.Get("X-Admin-Session")
-	if adminSession == "" && s.allowLegacyQuerySession(request.Context()) {
-		adminSession = request.URL.Query().Get("session")
-	}
 	_, isAdmin := s.adminSessions.Get(adminSession)
 	shopEnabled := s.isShopEnabled(request.Context())
 	if !shopEnabled && !isAdmin {
@@ -1646,8 +1637,29 @@ func jsTruthy(value any) bool {
 	}
 }
 
+type noDirListingFS struct {
+	base http.FileSystem
+}
+
+func (f noDirListingFS) Open(name string) (http.File, error) {
+	file, err := f.base.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return nil, statErr
+	}
+	if info.IsDir() {
+		_ = file.Close()
+		return nil, fs.ErrNotExist
+	}
+	return file, nil
+}
+
 func writePlain(writer http.ResponseWriter, status int, value string) {
-	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	writer.WriteHeader(status)
 	_, _ = io.WriteString(writer, value)
 }

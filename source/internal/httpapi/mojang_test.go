@@ -22,6 +22,7 @@ func TestHTTPMojangLookupNormalizesUUID(t *testing.T) {
 	defer server.Close()
 
 	lookup := NewHTTPMojangLookup(server.URL+"/users/profiles/minecraft/", time.Second)
+	lookup.Client = server.Client()
 	got, err := lookup.Lookup(context.Background(), "Notch")
 	if err != nil {
 		t.Fatal(err)

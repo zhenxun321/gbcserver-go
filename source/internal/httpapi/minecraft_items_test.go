@@ -43,6 +43,7 @@ func TestMinecraftItemsCatalog_UnifiedSyncCustomAndPlugin(t *testing.T) {
 	}))
 	defer upstream.Close()
 	server.minecraftItemsBaseURL = upstream.URL
+	server.minecraftItemsHTTPClient = upstream.Client()
 
 	syncReq := httptest.NewRequest(http.MethodPost, "/api/admin/minecraft-items/sync", strings.NewReader(`{}`))
 	syncReq.Header.Set("Content-Type", "application/json")

@@ -23,7 +23,8 @@ func TestCouponListReleasesSingleConnectionBeforeNestedQueries(t *testing.T) {
 	server.adminSessions.Put("admin-regression", "admin", time.Now().Add(time.Hour))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	request := httptest.NewRequest(http.MethodPost, "/api?method=getCoupons&session=admin-regression", nil).WithContext(ctx)
+	request := httptest.NewRequest(http.MethodPost, "/api?method=getCoupons", nil).WithContext(ctx)
+	request.Header.Set("X-Admin-Session", "admin-regression")
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	var body struct {
@@ -58,7 +59,8 @@ func TestAuthorizationCanExtendAndCloseBeforeJoin(t *testing.T) {
 		{"logout", "玩家Player已退出登录！"},
 		{"logout", "玩家Player现在不是登录状态！"},
 	} {
-		request := httptest.NewRequest(http.MethodPost, "/api?method="+check.method+"&name=Player&session=web-regression&time=600000", nil)
+		request := httptest.NewRequest(http.MethodPost, "/api?method="+check.method+"&name=Player&time=600000", nil)
+		request.Header.Set("X-Web-Session", "web-regression")
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), check.message) {

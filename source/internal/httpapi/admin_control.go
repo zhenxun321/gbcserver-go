@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 )
@@ -34,7 +35,8 @@ func (s *Server) handleAdminControl(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Action == "install-autostart" || input.Action == "uninstall-autostart" {
 		if err := s.Config.AdminControl(input.Action); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": err.Error()})
+			log.Printf("[ADMIN] service control %s failed: %v", input.Action, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "配置开机自启失败，请查看服务端日志"})
 			return
 		}
 		message := "已安装当前用户开机自启"

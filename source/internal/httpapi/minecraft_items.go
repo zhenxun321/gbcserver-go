@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -321,9 +322,10 @@ func (s *Server) handleAdminMinecraftItemsSync(w http.ResponseWriter, r *http.Re
 		defer cancel()
 		items, versionLabel, err := s.fetchOnlineMinecraftItems(syncCtx)
 		if err != nil {
+			log.Printf("[ITEMS] online minecraft items sync failed: %v", err)
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"success": false,
-				"message": "在线同步物品库失败：" + err.Error() + "（若服务器无法访问 GitHub，可通过 GBCPlugin 自动同步或手动添加自定义物品 ID）",
+				"message": "在线同步物品库失败（若服务器无法访问 GitHub，可通过 GBCPlugin 自动同步或手动添加自定义物品 ID）",
 			})
 			return
 		}
@@ -416,7 +418,10 @@ func (s *Server) fetchOnlineMinecraftItems(ctx context.Context) ([]string, strin
 	if baseURL == "" {
 		baseURL = defaultPrismarineDataBaseURL
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := s.minecraftItemsHTTPClient
+	if client == nil {
+		client = newSafeOutboundHTTPClient(12*time.Second, false, "物品库上游禁止指向本机或私网地址")
+	}
 
 	pathsBody, err := fetchLimitedJSON(ctx, client, baseURL+"/dataPaths.json", maxMinecraftItemsFetchBytes)
 	if err != nil {

@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.1
+# Gbcserver-Go v1.1.2
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,17 +6,21 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [变更] 内网插件守护进程握手就绪机制：插件端口绑定后进入「监听中 · 等待 MC 握手」状态，需与 Minecraft 端 `GBCPlugin` 完成 `/handshake` 或 `/heartbeat` 握手保活后才标记为就绪；支持动态心跳超时（`max(90s, 3×heartbeatIntervalSeconds)`）、Latest-Wins 活跃事件槽与精准截止定时器，并在邮件/Webhook 告警中明确区分「端口绑定失败」与「MC 握手超时」。
-- [变更] 统一 18094 单端口接入：默认不再启用旧版独立 `18095`（`couponListen`）端口，管理后台令牌签发与配置片段统一指向主插件端口与 `plugin-token`。
-- [加固] `/handshake` 协议校验与插件侧优化：严格校验 `Content-Type: application/json`、拒绝尾随垃圾 JSON，并对 `serverVersion` / `pluginVersion` 执行控制字符剥离与长度截断；`GBCPlugin` 修复重复握手日志刷屏并在重连心跳中携带服务端版本与心跳间隔。
-- [新增] 运行日志体积上限与自动清理：新增跨平台定额轮转写入器（`gbcserver.log`），支持后台配置单文件上限（`logMaxSizeMB`，默认 10 MB）、保留历史份数（`logMaxBackups`，默认 5 份）与自动清理天数（`logMaxAgeDays`，默认 14 天），保存即热生效，同时在启动、轮转与每小时定时任务中自动清理旧日志。
+- [安全] HTTPS 308 重定向防护：新增可选规范主机配置 `httpsRedirectHost`，严格校验 `Host` 请求头并规范化协议相对路径，防止开放重定向与头注入。
+- [安全] 敏感路径与备份目录边界隔离：`staticDir`、`avatarDir`、`tlsCertFile`、`tlsKeyFile` 在 Web 后台改为只读展示（仅限本地 CLI/配置修改）；`dbBackupDir` 强制约束在 `<data-dir>` 内并阻止符号链接逃逸。
+- [安全] 管理员凭据变更二次认证与会话吊销：通过后台修改 `adminUsername` / `adminPassword` 须验证 `currentPassword`（已启用 TOTP 时须同时验证 `currentTotpCode`）并受限流保护，成功后自动吊销其他活跃管理员会话；禁止经 `/api/admin/config` 直接修改 `adminTOTPSecret`。
+- [安全] 外连 SSRF 防护与协议校验：为状态检测备用 API、Mojang 查询、物品库在线同步及 GitHub 更新检测统一接入私网/本机 IP 拨号拦截并禁用重定向；更新检测发布的 `releaseUrl` 在前后端双重限制为合法 `https://` 链接。
+- [安全] 默认策略收紧与响应加固：`portWebhookAuthEnabled` 默认改为 `true`、`allowLegacyQuerySession` 默认改为 `false`；管理员接口不再接受 URL query 中的 `session`；禁用静态与头像目录列举；`writePlain` 改用 `text/plain`；对外错误响应收敛内部异常详情；新增 `Content-Security-Policy` 与可信代理条件下的 HSTS；限制 Minecraft MOTD 嵌套解析深度与长度；白名单管理员 IP 豁免全局登录锁定。
+- [安全] CLI 与安装脚本加固：`admin-password` 支持交互式隐藏回显输入与 `--password-stdin`；`install.ps1` / `install.sh` 默认下载并校验 `SHA256SUMS.txt` 完整性清单。
 
 ## Changelog
 
-- [Change] Handshake-based plugin daemon readiness: binding the internal plugin port now enters a "Listening · Waiting for MC Handshake" state and becomes ready only after a verified `/handshake` or `/heartbeat` from `GBCPlugin`; added dynamic heartbeat timeout (`max(90s, 3×heartbeatIntervalSeconds)`), Latest-Wins activity slot, exact deadline timer, and distinct mail/webhook alert messages for port bind failures vs. MC handshake timeouts.
-- [Change] Unified 18094 listener: disabled the legacy standalone `18095` (`couponListen`) port by default; admin token issuance and config snippets now point uniformly to the primary plugin port and `plugin-token`.
-- [Security] `/handshake` hardening & `GBCPlugin` fixes: enforced `Content-Type: application/json`, rejected trailing JSON payloads, sanitized control characters and length-capped `serverVersion`/`pluginVersion`, fixed repeated handshake log spam in `GBCPlugin`, and included server version & heartbeat interval in heartbeats for reload recovery.
-- [Feature] Configurable log rotation & auto-cleanup: added a cross-platform size-capped rotating log writer for `gbcserver.log` with live-applied admin settings for max file size (`logMaxSizeMB`, default 10 MB), max backup count (`logMaxBackups`, default 5), and max retention days (`logMaxAgeDays`, default 14), plus hourly background cleanup.
+- [Security] HTTPS 308 redirect hardening: added optional canonical `httpsRedirectHost` configuration, strict `Host` header validation, and protocol-relative path normalization to prevent open redirects and header injection.
+- [Security] Sensitive path isolation & backup boundary: made `staticDir`, `avatarDir`, `tlsCertFile`, and `tlsKeyFile` read-only in the Web admin panel (local CLI/config only), and scoped `dbBackupDir` strictly inside `<data-dir>` with symlink traversal checks.
+- [Security] Admin credential re-authentication & session revocation: changing `adminUsername` or `adminPassword` via the admin API now requires `currentPassword` (plus `currentTotpCode` when TOTP is enabled) with rate limiting, revokes all other active admin sessions on success, and blocks direct `adminTOTPSecret` writes via `/api/admin/config`.
+- [Security] Outbound SSRF protection & URL sanitization: added a safe outbound HTTP transport blocking private/loopback IPs and redirects for fallback status APIs, Mojang lookups, online item sync, and update checks; enforced `https://`-only `releaseUrl` validation on both server and client.
+- [Security] Secure-by-default & HTTP response hardening: changed defaults to `portWebhookAuthEnabled=true` and `allowLegacyQuerySession=false`, removed URL query session fallback on admin endpoints, disabled directory listing for static/avatar assets, switched `writePlain` to `text/plain`, sanitized internal error details from HTTP responses, added `Content-Security-Policy` and trusted-proxy-aware HSTS, bounded Minecraft MOTD JSON recursion depth/size, and exempted whitelisted admin IPs from global login lockout.
+- [Security] CLI & installer integrity: added hidden TTY password prompt and `--password-stdin` to `admin-password`; `install.ps1` and `install.sh` now download and verify `SHA256SUMS.txt` by default.
 
 ## 安装与启动
 

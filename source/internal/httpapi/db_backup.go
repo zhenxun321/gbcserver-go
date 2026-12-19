@@ -54,6 +54,71 @@ func (s *Server) dbBackupKeepCount(ctx context.Context) int {
 	return defaultDBBackupKeepCount
 }
 
+func resolveScopedSubdir(baseDir, rawSubdir, defaultRel string) (string, error) {
+	if strings.ContainsAny(rawSubdir, "\r\n\x00") {
+		return "", errors.New("目录路径包含非法字符")
+	}
+	baseDataDir := strings.TrimSpace(baseDir)
+	if baseDataDir == "" {
+		baseDataDir = "."
+	}
+	absBase, err := filepath.Abs(baseDataDir)
+	if err != nil {
+		return "", fmt.Errorf("解析数据目录失败: %w", err)
+	}
+	configured := strings.TrimSpace(rawSubdir)
+	var candidate string
+	if configured == "" {
+		candidate = filepath.Join(absBase, defaultRel)
+	} else if filepath.IsAbs(configured) {
+		candidate = filepath.Clean(configured)
+	} else {
+		candidate = filepath.Join(absBase, configured)
+	}
+	absTarget, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", fmt.Errorf("解析目录路径失败: %w", err)
+	}
+	if !isPathWithinBase(absBase, absTarget) {
+		return "", errors.New("备份目录必须位于数据目录内")
+	}
+	realBase := absBase
+	if resolved, evalErr := filepath.EvalSymlinks(absBase); evalErr == nil {
+		realBase = resolved
+	}
+	ancestor := absTarget
+	for {
+		if _, statErr := os.Lstat(ancestor); statErr == nil {
+			if realAncestor, evalErr := filepath.EvalSymlinks(ancestor); evalErr == nil {
+				if !isPathWithinBase(realBase, realAncestor) {
+					return "", errors.New("备份目录不得通过符号链接指向数据目录外部")
+				}
+			}
+			break
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			break
+		}
+		ancestor = parent
+	}
+	return absTarget, nil
+}
+
+func isPathWithinBase(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	return !filepath.IsAbs(rel)
+}
+
 func (s *Server) resolveBackupDir(ctx context.Context) (string, error) {
 	configured := ""
 	if raw, ok, err := s.configStore.Get(ctx, "dbBackupDir"); err == nil && ok {
@@ -66,20 +131,7 @@ func (s *Server) resolveBackupDir(ctx context.Context) (string, error) {
 	if baseDataDir == "" && strings.TrimSpace(s.staticDir) != "" {
 		baseDataDir = filepath.Dir(s.staticDir)
 	}
-	if configured == "" {
-		if baseDataDir != "" {
-			configured = filepath.Join(baseDataDir, "backups")
-		} else {
-			configured = "backups"
-		}
-	} else if !filepath.IsAbs(configured) && baseDataDir != "" {
-		configured = filepath.Join(baseDataDir, configured)
-	}
-	absDir, err := filepath.Abs(configured)
-	if err != nil {
-		return "", fmt.Errorf("解析备份目录失败: %w", err)
-	}
-	return absDir, nil
+	return resolveScopedSubdir(baseDataDir, configured, "backups")
 }
 
 // RunDatabaseBackup 立即执行一次在线热备（VACUUM INTO + ZIP）并按保留份数清理旧备份。
@@ -258,7 +310,8 @@ func (s *Server) handleAdminBackupsList(w http.ResponseWriter, r *http.Request) 
 	}
 	payload, err := s.buildBackupListPayload(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取备份列表失败: " + err.Error()})
+		log.Printf("[BACKUP] list backups failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取备份列表失败"})
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -275,7 +328,8 @@ func (s *Server) handleAdminBackupsCreate(w http.ResponseWriter, r *http.Request
 	}
 	info, pruned, err := s.RunDatabaseBackup(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "创建数据库备份失败: " + err.Error()})
+		log.Printf("[BACKUP] create backup failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "创建数据库备份失败"})
 		return
 	}
 	payload, listErr := s.buildBackupListPayload(r.Context())
@@ -362,7 +416,8 @@ func (s *Server) handleAdminBackupsDelete(w http.ResponseWriter, r *http.Request
 		if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
 		}
-		writeJSON(w, status, map[string]any{"success": false, "message": "删除备份失败: " + err.Error()})
+		log.Printf("[BACKUP] delete backup %q failed: %v", filename, err)
+		writeJSON(w, status, map[string]any{"success": false, "message": "删除备份失败"})
 		return
 	}
 	resp, listErr := s.buildBackupListPayload(r.Context())

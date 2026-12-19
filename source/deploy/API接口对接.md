@@ -65,7 +65,7 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/serverStatus` | 无 | 返回配置线路状态（直连 TCP 优先，失败再走备用 API，并带预序列化缓存与 singleflight）；每条线路包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。 |
 | `POST /ports` | 无 | 返回端口映射对象。 |
 | `POST <webhookPath>/health` | 无 | 线路端口更新 Webhook 健康探测。仅在 `portWebhookEnabled=true` 时可用，关闭时返回 404；`webhookPath` 默认 `/webhook/update-port`。 |
-| `POST <webhookPath>` | 可选密钥 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。开启 `portWebhookAuthEnabled` 时需在 `X-Webhook-Secret` 或 `Authorization: Bearer` 中携带 `portWebhookSecret`。更新已有 A/AAAA 线路对应的端口；SRV 线路不接受端口更新。 |
+| `POST <webhookPath>` | 默认密钥鉴权 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。默认开启 `portWebhookAuthEnabled=true`，需配置 `portWebhookSecret` 并在 `X-Webhook-Secret` 或 `Authorization: Bearer` 中携带。更新已有 A/AAAA 线路对应的端口；SRV 线路不接受端口更新。 |
 
 English: The administrator setup endpoint accepts requests only over loopback TCP and supports an optional `totpSecret`. Use SSH port forwarding for remote setup. The TOTP begin endpoint accepts an optional custom Base32 `secret`; when omitted or empty, it generates a random secret. Rebinding requires `currentCode`. Pending secrets stay in the current admin session and are persisted only after the confirm code succeeds. Each TOTP time step can be used once. Disabling TOTP requires the administrator password and current code. Administrator login accepts `totp` only when two-factor authentication is enabled.
 
