@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.3
+# Gbcserver-Go v1.1.4
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,17 +6,17 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [清理] 后端无用代码清理：移除 9 个历史演进遗留的未调用内部辅助函数（覆盖 `web_listener.go`、`admin_config.go`、`extras.go`、`security_options.go`、`status_monitor.go`、`verification.go`），精简维护面。
-- [清理] 前端遗留代码与 i18n 词典去重：移除 `player.js` 中自管理端拆分残留的死代码与无效 DOM 引用；清理 `i18n-player.js`（22 处）与 `i18n-admin.js`（6 处）重复翻译键，消除静默覆盖隐患。
-- [安全] 前端外链加固：`login.html` 外部窗口跳转显式补充 `noopener,noreferrer`。
-- [文档] 更新 `README` 玩家登录页预览截图（`source/web/images/readme-login.png`）以匹配最新改版界面。
+- [新增] **L2 多服务器隔离架构**：新增 `0010_multi_server_l2` 数据库迁移与 `ServerStore`，支持统一管理多个 Minecraft 子服节点（`servers`、`server_item_catalogs`、`shop_items.server_id`、`coupons.server_id`），默认零配置向后兼容单服数据。
+- [新增] **跨公网统一控制台与受控插件入口**：新增按 `server_id` 维度的 `NodeTracker` 实时节点追踪（握手、心跳超时、MC/插件版本、在线人数、来源 IP 与多 IP 冲突检测）；新增默认关闭、可热生效的公网插件统一入口（`/plugin-api` 可自定义路径），提供强制 HTTPS、节点 CIDR 白名单、按 IP 限流与鉴权失败自动封禁等适度均衡安全防护。
+- [新增] **GBCPlugin 双模接入升级**：私网/环回地址及 `localhost` 支持 HTTP/HTTPS，公网 IP 或域名强制 HTTPS 并支持带路径前缀的端点拼接。
+- [新增] **管理端 / 玩家端 / 状态页多服全面联动**：管理端新增多服务器节点矩阵、分服令牌签发（支持内网/公网一键生成配置片段）、按服物品目录同步与回退、商品与兑换码分服隔离校验（`UseCoupon` 事务强制校验适用子服）；玩家端支持单服或一键全服授权与多服状态徽章；状态页支持按子服分组展示线路。
 
 ## Changelog
 
-- [Cleanup] Backend dead-code removal: removed 9 unused legacy helper functions across `web_listener.go`, `admin_config.go`, `extras.go`, `security_options.go`, `status_monitor.go`, and `verification.go`.
-- [Cleanup] Frontend residue & i18n deduplication: removed obsolete admin-split code and dead DOM listeners in `player.js`, and deduplicated 22 duplicate keys in `i18n-player.js` plus 6 in `i18n-admin.js` to eliminate silent overrides.
-- [Security] Hardened external link opening in `login.html` with explicit `noopener,noreferrer`.
-- [Docs] Refreshed the README player login screenshot (`source/web/images/readme-login.png`) to match the updated UI.
+- [Feature] **L2 Multi-Server Isolation**: Added migration `0010_multi_server_l2` and `ServerStore` (`servers`, `server_item_catalogs`, `shop_items.server_id`, `coupons.server_id`) with seamless backward compatibility for existing single-server deployments.
+- [Feature] **Unified Remote Console & Public HTTPS Plugin Gateway**: Added per-server `NodeTracker` (handshake, heartbeat timeout, MC/plugin version, online player count, source IP, and multi-IP conflict detection) and an opt-in, hot-reloadable public plugin gateway (customizable path prefix, enforced HTTPS, per-node CIDR allowlists, IP rate limiting, and auth-failure auto-ban).
+- [Feature] **GBCPlugin Dual-Mode Transport**: Supports HTTP/HTTPS for private/loopback/`localhost` endpoints and enforces HTTPS with path-prefix resolution for remote public endpoints.
+- [Feature] **Unified Console, Player & Status UI**: Added an Admin server node matrix, per-server token issuance (LAN/Public config snippet generator), per-server item catalog sync with default fallback, shop/coupon server scoping (enforced in `UseCoupon`), player single-server / one-click all-server authorization with per-server status badges, and per-server status page grouping.
 
 ## 安装与启动
 
