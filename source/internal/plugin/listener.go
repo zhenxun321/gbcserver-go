@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gbcserver/source/internal/store"
 )
 
 // EndpointStatus 描述单个内网插件监听端口的实时就绪与告警状态。
@@ -54,10 +56,28 @@ type ListenerConfig struct {
 	WhitelistAddress        string
 	CouponAddress           string
 	ExpectedServerID        string
+	MultiServer             bool
+	ServerValidator         ServerValidator
+	NodeTracker             *NodeTracker
 	AllowedCIDRs            string
 	SignTimezoneOffsetHours int
 	SignTimezoneExplicit    bool
 	ReadDB                  *sql.DB
+}
+
+// NewSQLiteServerValidator 创建基于 SQLite servers 表的动态多服校验器。
+func NewSQLiteServerValidator(writeDB, readDB *sql.DB) ServerValidator {
+	ss := store.NewServerStore(writeDB, readDB)
+	return func(ctx context.Context, serverID string) (bool, string, error) {
+		rec, ok, err := ss.Get(ctx, serverID)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok || !rec.Enabled {
+			return false, "", nil
+		}
+		return true, rec.AllowedCIDRs, nil
+	}
 }
 
 // ParseAllowedCIDRs 解析插件源 IP 白名单（逗号分隔 IP 或 CIDR；留空表示允许全部私网）。
@@ -172,13 +192,23 @@ func ServeWithReady(ctx context.Context, db *sql.DB, config ListenerConfig, read
 	}()
 	tokens := NewTokenStore(db)
 	tokens.ReadDB = config.ReadDB
+	validator := config.ServerValidator
+	if validator == nil && config.MultiServer {
+		validator = NewSQLiteServerValidator(db, config.ReadDB)
+	}
+	var onActivity func(MCActivity)
+	if config.NodeTracker != nil {
+		onActivity = config.NodeTracker.Record
+	}
 	handler := &Handler{
 		Tokens:           tokens,
 		Whitelist:        service,
 		Coupons:          service,
 		Items:            service,
 		ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
+		ServerValidator:  validator,
 		AllowedPrefixes:  allowedPrefixes,
+		OnMCActivity:     onActivity,
 	}
 	servers := []*http.Server{
 		{Addr: config.WhitelistAddress, Handler: NewWhitelistHTTPHandler(handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024},
@@ -327,15 +357,31 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 	couponAddr := strings.TrimSpace(config.CouponAddress)
 	duplicateAddr := whitelistAddr != "" && couponAddr != "" && strings.EqualFold(whitelistAddr, couponAddr)
 
+	validator := config.ServerValidator
+	if validator == nil && config.MultiServer {
+		validator = NewSQLiteServerValidator(db, config.ReadDB)
+	}
 	newEndpointHandler := func(onActivity func(MCActivity)) *Handler {
+		combined := onActivity
+		if config.NodeTracker != nil {
+			tracker := config.NodeTracker
+			prev := onActivity
+			combined = func(act MCActivity) {
+				tracker.Record(act)
+				if prev != nil {
+					prev(act)
+				}
+			}
+		}
 		return &Handler{
 			Tokens:           tokens,
 			Whitelist:        service,
 			Coupons:          service,
 			Items:            service,
 			ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
+			ServerValidator:  validator,
 			AllowedPrefixes:  allowedPrefixes,
-			OnMCActivity:     onActivity,
+			OnMCActivity:     combined,
 		}
 	}
 

@@ -17,7 +17,7 @@ Gbcserver-Go provides player login, check-ins, a points shop, server status, and
 - Status alerts via email and customizable webhooks (custom method, headers, outage/recovery templates, and one-click testing)
 - Runtime settings, administrator accounts (with optional TOTP 2FA), plugin access token management, and GitHub release update checks
 - Online SQLite auto-backup (`VACUUM INTO` + ZIP archiving) with scheduled retention and Admin UI download/delete controls, plus cross-platform size-capped `gbcserver.log` rotation and auto-cleanup with live Admin UI settings
-- Whitelist, coupon redemption, and automatic item catalog sync through the unified `GBCPlugin` (Spigot/Paper/Purpur/Leaves/Folia; legacy dual plugins are no longer provided or supported since v1.0.9), using a unified `18094` internal listener with MC handshake readiness (`/handshake` + dynamic-timeout `/heartbeat`) and distinct port-bind vs. handshake-timeout alerting
+- Whitelist, coupon redemption, and automatic item catalog sync through the unified `GBCPlugin` (Spigot/Paper/Purpur/Leaves/Folia; legacy dual plugins are no longer provided or supported since v1.0.9), using a unified `18094` internal listener with **L2 multi-server unified console** support (per-server node status matrix, per-server tokens/shop/coupons/item catalogs, player single-server or one-click all-server authorization) and an optional HTTPS public plugin gateway (with per-node CIDR allowlists, IP rate limiting, and auth-failure auto-ban)
 - High-load pure-Go architecture (zero CGO, 23 native cross-platform targets) with SQLite read/write pool separation, in-memory config snapshots, pre-encoded JSON caches, pooled Gzip, and HTTPS HTTP/2
 
 ## Install

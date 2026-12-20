@@ -30,6 +30,7 @@ type statusTarget struct {
 	Host           string
 	Port           int
 	RecordType     string
+	ServerID       string
 	Key            string
 	ResolvedHost   string
 	ResolvedPort   int
@@ -223,6 +224,7 @@ func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
 				Host:       configured.Host,
 				Port:       fallbackPort,
 				RecordType: StatusRecordTypeSRV,
+				ServerID:   strings.TrimSpace(configured.ServerID),
 				Key:        key,
 			})
 			continue
@@ -241,6 +243,7 @@ func (s *Server) statusTargets(ctx context.Context) ([]statusTarget, error) {
 			Host:       configured.Host,
 			Port:       port,
 			RecordType: StatusRecordTypeA,
+			ServerID:   strings.TrimSpace(configured.ServerID),
 			Key:        key,
 		})
 	}
@@ -514,7 +517,7 @@ func (s *Server) evaluateStatusAlert(ctx context.Context, allOffline bool, obser
 	}
 	defer tx.Rollback()
 	var startValue, sentValue sql.NullInt64
-	err = tx.QueryRowContext(ctx, "SELECT outage_started_at,alert_sent_at FROM status_alert_state WHERE id=1").Scan(&startValue, &sentValue)
+	err = tx.QueryRowContext(ctx, "SELECT outage_started_at,alert_sent_at FROM status_alert_state WHERE target_key=?", store.GlobalAlertTargetKey).Scan(&startValue, &sentValue)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", time.Time{}, err
 	}
@@ -556,9 +559,9 @@ func (s *Server) evaluateStatusAlert(ctx context.Context, allOffline bool, obser
 		sentDB = alertSentAt.Int64
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO status_alert_state(id,outage_started_at,alert_sent_at,updated_at) VALUES(1,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET outage_started_at=excluded.outage_started_at,
-		alert_sent_at=excluded.alert_sent_at,updated_at=excluded.updated_at`, startDB, sentDB, nowMillis)
+		INSERT INTO status_alert_state(target_key,outage_started_at,alert_sent_at,updated_at) VALUES(?,?,?,?)
+		ON CONFLICT(target_key) DO UPDATE SET outage_started_at=excluded.outage_started_at,
+		alert_sent_at=excluded.alert_sent_at,updated_at=excluded.updated_at`, store.GlobalAlertTargetKey, startDB, sentDB, nowMillis)
 	if err != nil {
 		return "", time.Time{}, err
 	}

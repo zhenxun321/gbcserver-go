@@ -31,6 +31,7 @@ type pluginRuntimeBridge struct {
 	statuses          []plugin.EndpointStatus
 	alertFn           func(context.Context, plugin.AlertEvent)
 	onLogConfigChange func(logging.Config)
+	nodeTracker       *plugin.NodeTracker
 }
 
 func (b *pluginRuntimeBridge) SetStatuses(items []plugin.EndpointStatus) {
@@ -329,6 +330,7 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 	serviceContext, cancel := context.WithCancel(processContext)
 	bridge := &pluginRuntimeBridge{
 		onLogConfigChange: onLogConfigChange,
+		nodeTracker:       plugin.NewNodeTracker(),
 	}
 	runtime := &managedRuntime{
 		cancel:     cancel,
@@ -343,7 +345,7 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 	}()
 	go func() {
 		defer close(runtime.pluginDone)
-		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, sharedReadDB, plugin.ManagedOptions{
+		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, sharedReadDB, bridge.nodeTracker, plugin.ManagedOptions{
 			OnStatusChange: bridge.SetStatuses,
 			OnAlert:        bridge.DispatchAlert,
 		})

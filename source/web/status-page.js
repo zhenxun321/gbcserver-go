@@ -70,6 +70,9 @@
       ['玩家', `${Number(players.online) || 0} / ${Number(players.max) || 0}`],
       ['描述', server.motd || '--']
     ];
+    if (server.serverId) {
+      values.unshift(['所属子服', String(server.serverId)]);
+    }
     if (String(server.recordType || '').toLowerCase() === 'srv') {
       const resolvedTarget = server.resolvedHost
         ? String(server.resolvedHost)
@@ -157,7 +160,23 @@
         globalStatus.lastElementChild.textContent = offlineCount
           ? `${offlineCount} 条线路离线`
           : '所有线路正常';
-        data.servers.forEach(server => board.appendChild(renderServer(server)));
+        const distinctServerIds = new Set(data.servers.map(s => String(s.serverId || '').trim()).filter(Boolean));
+        if (distinctServerIds.size > 1) {
+          const groups = new Map();
+          data.servers.forEach(server => {
+            const key = String(server.serverId || '').trim() || '__ungrouped__';
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(server);
+          });
+          groups.forEach((items, key) => {
+            const section = element('section', 'server-group');
+            section.appendChild(element('h3', 'server-group-title', key === '__ungrouped__' ? '通用线路' : `子服节点：${key}`));
+            items.forEach(server => section.appendChild(renderServer(server)));
+            board.appendChild(section);
+          });
+        } else {
+          data.servers.forEach(server => board.appendChild(renderServer(server)));
+        }
       }
       lastCheckedAt = Math.max(0, ...data.servers.map(server => Number(server.checkedAt) || 0));
       updatedAt.textContent = lastCheckedAt ? formatTime(lastCheckedAt) : '--';

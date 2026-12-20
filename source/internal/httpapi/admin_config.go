@@ -26,10 +26,12 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"httpPort": {}, "httpsPort": {}, "httpListenHost": {}, "httpRedirectHTTPS": {}, "httpsRedirectHost": {},
 	"adminPath": {}, "adminUsername": {},
 	"whitelistListen": {}, "couponListen": {}, "pluginAllowedCIDRs": {},
+	"pluginPublicAccessEnabled": {}, "pluginPublicPath": {}, "pluginPublicRequireHTTPS": {},
+	"pluginAuthMaxFailures": {}, "pluginAuthFailureWindowSec": {}, "pluginAuthLockSec": {},
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
-	"trustedProxies": {},
+	"trustedProxies":      {},
 	"webLoginMaxFailures": {}, "webLoginFailureWindowSec": {}, "webLoginLockSec": {}, "webAccountMaxFailures": {},
 	"adminLoginMaxFailures": {}, "adminLoginFailureWindowSec": {}, "adminLoginLockSec": {}, "adminGlobalMaxFailures": {},
 	"verifyMaxFailures": {}, "verifyCodeTTLSec": {}, "mailSendCooldownSec": {},
@@ -42,7 +44,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"logMaxSizeMB": {}, "logMaxBackups": {}, "logMaxAgeDays": {},
 	"signTimezoneOffset": {}, "maxOnlineTime": {}, "onlineMode": {},
 	"mailEnabled": {}, "mailHost": {}, "mailPort": {}, "mailUsername": {}, "mailPassword": {}, "mailFromName": {}, "mailFromAddress": {}, "mailSecure": {},
-	"mailTemplates": {},
+	"mailTemplates":        {},
 	"statusMonitorEnabled": {}, "statusServers": {}, "statusAPIs": {}, "statusTimeout": {}, "statusCacheTTL": {}, "mojangEndpoint": {}, "mojangTimeout": {},
 	"statusMonitorInterval": {}, "statusAlertAfter": {}, "statusAlertEmailEnabled": {}, "statusAlertEmail": {},
 	"statusAlertWebhookEnabled": {}, "statusAlertWebhookURL": {}, "statusAlertWebhookMethod": {},
@@ -59,16 +61,16 @@ var adminReadOnlyConfigKeys = map[string]struct{}{
 }
 
 var statusMonitorConfigDefaults = map[string]string{
-	"httpListenHost":           "0.0.0.0",
-	"httpRedirectHTTPS":        "false",
-	"httpsRedirectHost":        "",
-	"shopEnabled":              "true",
-	"mailEnabled":              "false",
-	"portWebhookEnabled":       "false",
-	"portWebhookAuthEnabled":   "true",
-	"webhookPath":              "/webhook/update-port",
-	"allowLegacyQuerySession":  "false",
-	"allowLegacyGetApi":        "false",
+	"httpListenHost":              "0.0.0.0",
+	"httpRedirectHTTPS":           "false",
+	"httpsRedirectHost":           "",
+	"shopEnabled":                 "true",
+	"mailEnabled":                 "false",
+	"portWebhookEnabled":          "false",
+	"portWebhookAuthEnabled":      "true",
+	"webhookPath":                 "/webhook/update-port",
+	"allowLegacyQuerySession":     "false",
+	"allowLegacyGetApi":           "false",
 	"webLoginThrottleEnabled":     "true",
 	"webLoginMaxFailures":         "8",
 	"webLoginFailureWindowSec":    "600",
@@ -94,18 +96,24 @@ var statusMonitorConfigDefaults = map[string]string{
 	"ipBlacklist":                 "",
 	"ipWhitelist":                 "",
 	"pluginAllowedCIDRs":          "",
-	"updateCheckEnabled":       "true",
-	"updateCheckIntervalHours": "12",
-	"updateCheckAPIBase":       "",
-	"dbBackupEnabled":          "true",
-	"dbBackupIntervalHours":    "24",
-	"dbBackupKeepCount":        "7",
-	"dbBackupDir":              "",
-	"logMaxSizeMB":             "10",
-	"logMaxBackups":            "5",
-	"logMaxAgeDays":            "14",
-	"statusMonitorEnabled":     "true",
-	"statusMonitorInterval":    "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
+	"pluginPublicAccessEnabled":   "false",
+	"pluginPublicPath":            "/plugin-api",
+	"pluginPublicRequireHTTPS":    "true",
+	"pluginAuthMaxFailures":       "15",
+	"pluginAuthFailureWindowSec":  "600",
+	"pluginAuthLockSec":           "900",
+	"updateCheckEnabled":          "true",
+	"updateCheckIntervalHours":    "12",
+	"updateCheckAPIBase":          "",
+	"dbBackupEnabled":             "true",
+	"dbBackupIntervalHours":       "24",
+	"dbBackupKeepCount":           "7",
+	"dbBackupDir":                 "",
+	"logMaxSizeMB":                "10",
+	"logMaxBackups":               "5",
+	"logMaxAgeDays":               "14",
+	"statusMonitorEnabled":        "true",
+	"statusMonitorInterval":       "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
 	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
 	"statusAlertWebhookOutageBody": "", "statusAlertWebhookRecoveryBody": "",
@@ -388,6 +396,8 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("线路端口更新 Webhook 路径必须是非根路径，且不能包含空格、? 或 #")
 		}
 		return webhookPath, nil
+	case "pluginPublicPath":
+		return normalizePluginPublicPath(trimmed)
 	case "adminUsername", "serverID", "mojangEndpoint":
 		if trimmed == "" {
 			return "", fmt.Errorf("%s 不能为空", key)
@@ -432,6 +442,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 		return duration.String(), nil
 	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
 		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "hideVerificationEnumeration", "allowPrivateAlertWebhook",
+		"pluginPublicAccessEnabled", "pluginPublicRequireHTTPS",
 		"updateCheckEnabled", "dbBackupEnabled",
 		"statusMonitorEnabled", "statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
@@ -451,7 +462,13 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", fmt.Errorf("%s 必须是 0-500 之间的整数（0 表示关闭）", key)
 		}
 		return strconv.Itoa(v), nil
-	case "webLoginFailureWindowSec", "webLoginLockSec", "adminLoginFailureWindowSec", "adminLoginLockSec":
+	case "pluginAuthMaxFailures":
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < 1 || v > 200 {
+			return "", errors.New("pluginAuthMaxFailures 必须是 1-200 之间的整数")
+		}
+		return strconv.Itoa(v), nil
+	case "webLoginFailureWindowSec", "webLoginLockSec", "adminLoginFailureWindowSec", "adminLoginLockSec", "pluginAuthFailureWindowSec", "pluginAuthLockSec":
 		v, err := strconv.Atoi(trimmed)
 		if err != nil || v < 30 || v > 86400 {
 			return "", fmt.Errorf("%s 必须是 30-86400 之间的整数秒", key)

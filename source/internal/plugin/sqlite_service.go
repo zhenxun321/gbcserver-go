@@ -561,7 +561,7 @@ func (s *SQLiteService) UseCoupon(ctx context.Context, serverID, username, code,
 		return CouponResult{}, err
 	}
 
-	result, err := s.consumeCoupon(ctx, tx, username, code)
+	result, err := s.consumeCoupon(ctx, tx, serverID, username, code)
 	if err != nil {
 		return CouponResult{}, err
 	}
@@ -582,19 +582,23 @@ func (s *SQLiteService) UseCoupon(ctx context.Context, serverID, username, code,
 	return result, nil
 }
 
-func (s *SQLiteService) consumeCoupon(ctx context.Context, tx *sql.Tx, username, code string) (CouponResult, error) {
+func (s *SQLiteService) consumeCoupon(ctx context.Context, tx *sql.Tx, serverID, username, code string) (CouponResult, error) {
 	var designatedPlayer sql.NullString
-	var expiresAt string
+	var expiresAt, couponServerID string
 	var oneTimeUse, used bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT designated_player, expires_at, one_time_use, used
+		SELECT designated_player, expires_at, one_time_use, used, COALESCE(server_id, '')
 		FROM coupons WHERE code = ? LIMIT 1`, code).
-		Scan(&designatedPlayer, &expiresAt, &oneTimeUse, &used)
+		Scan(&designatedPlayer, &expiresAt, &oneTimeUse, &used, &couponServerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return couponDenied("兑换码无效"), nil
 	}
 	if err != nil {
 		return CouponResult{}, err
+	}
+	couponServerID = strings.TrimSpace(couponServerID)
+	if couponServerID != "" && couponServerID != "*" && !strings.EqualFold(couponServerID, serverID) {
+		return couponDenied("该兑换码仅限服务器 " + couponServerID + " 使用"), nil
 	}
 	parsedExpiry, err := time.Parse(time.RFC3339Nano, expiresAt)
 	if err != nil {
@@ -732,19 +736,40 @@ func (s *SQLiteService) SyncItemCatalog(ctx context.Context, serverID, serverVer
 	if detail == "" {
 		detail = "Minecraft 插件"
 	}
-	payload, err := json.Marshal(syncedItemCatalogPayload{
+	nowTime := s.now().UTC()
+	targetServerID := strings.TrimSpace(serverID)
+	if targetServerID == "" {
+		targetServerID = store.DefaultServerID
+	}
+	serverStore := store.NewServerStore(s.DB, s.ReadDB)
+	serverRegistered := true
+	if err := serverStore.UpsertItemCatalog(ctx, store.ServerItemCatalog{
+		ServerID:     targetServerID,
 		Items:        normalized,
 		Source:       "plugin",
 		SourceDetail: detail,
-		ServerID:     strings.TrimSpace(serverID),
-		UpdatedAt:    s.now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
+		UpdatedAt:    nowTime.UnixMilli(),
+	}); errors.Is(err, store.ErrServerNotFound) {
+		serverRegistered = false
+	} else if err != nil {
 		return 0, err
 	}
-	cfgStore := store.NewConfigStore(s.DB, s.ReadDB)
-	if err := cfgStore.Set(ctx, "minecraftItemsCatalog", string(payload)); err != nil {
-		return 0, err
+	defaultID, _ := serverStore.DefaultServerID(ctx, store.DefaultServerID)
+	if !serverRegistered || defaultID == "" || targetServerID == defaultID || targetServerID == store.DefaultServerID {
+		payload, err := json.Marshal(syncedItemCatalogPayload{
+			Items:        normalized,
+			Source:       "plugin",
+			SourceDetail: detail,
+			ServerID:     targetServerID,
+			UpdatedAt:    nowTime.Format(time.RFC3339),
+		})
+		if err != nil {
+			return 0, err
+		}
+		cfgStore := store.NewConfigStore(s.DB, s.ReadDB)
+		if err := cfgStore.Set(ctx, "minecraftItemsCatalog", string(payload)); err != nil {
+			return 0, err
+		}
 	}
 	return len(normalized), nil
 }

@@ -1,5 +1,6 @@
-# GBCPlugin 统一内网插件配置
-# 仅填写内网或 loopback 地址；默认对接服务端主插件端口（18094），单端口同时提供白名单与兑换接口。
+# GBCPlugin 统一插件配置
+# 同机/内网直连示例（允许 HTTP 或 HTTPS）：http://127.0.0.1:18094
+# 跨网/异地节点统一控制台示例（公网或域名强制 HTTPS，可带自定义路径前缀）：https://your-domain.com/plugin-api
 api-url: "http://127.0.0.1:18094"
 # 推荐使用 scope=all 的统一令牌；若只启用单个模块，也可填写对应的 whitelist 或 coupon.redeem 令牌。
 plugin-token: "CHANGE_ME"

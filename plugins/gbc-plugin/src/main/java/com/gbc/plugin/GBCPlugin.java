@@ -123,7 +123,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         }
 
         try {
-            apiBase = validatePrivateApiUrl(config.getString("api-url", "http://127.0.0.1:18094"));
+            apiBase = validateApiUrl(config.getString("api-url", "http://127.0.0.1:18094"));
         } catch (IllegalArgumentException exception) {
             getLogger().severe(exception.getMessage());
             getServer().getPluginManager().disablePlugin(this);
@@ -217,7 +217,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
                 }
             }
             String encodedName = URLEncoder.encode(event.getName(), "UTF-8").replace("+", "%20");
-            URI endpoint = apiBase.resolve("/check/" + encodedName);
+            URI endpoint = resolveEndpoint("/check/" + encodedName);
             HttpResult response = postJson(endpoint, null, null, null, requestTimeoutMillis, MAX_WHITELIST_RESPONSE_BYTES);
             if (response.statusCode != 200) {
                 pendingLoginAttempts.remove(event.getUniqueId());
@@ -300,7 +300,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     private boolean confirmJoin(PendingLogin pending) {
         try {
             String encodedName = URLEncoder.encode(pending.playerName, "UTF-8").replace("+", "%20");
-            URI endpoint = apiBase.resolve("/join/" + encodedName);
+            URI endpoint = resolveEndpoint("/join/" + encodedName);
             for (int attempt = 0; attempt < 3 && System.currentTimeMillis() < pending.expiresAt; attempt++) {
                 try {
                     HttpResult response = postJson(endpoint, pending.attemptId, null, null, requestTimeoutMillis, MAX_WHITELIST_RESPONSE_BYTES);
@@ -328,7 +328,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     private void sendLogout(String playerName) {
         try {
             String encodedName = URLEncoder.encode(playerName, "UTF-8").replace("+", "%20");
-            URI endpoint = apiBase.resolve("/logout/" + encodedName);
+            URI endpoint = resolveEndpoint("/logout/" + encodedName);
             HttpResult response = postJson(endpoint, null, null, null, requestTimeoutMillis, MAX_WHITELIST_RESPONSE_BYTES);
             if (response.statusCode != 200) {
                 getLogger().warning("白名单服务未确认玩家 " + playerName + " 的离线状态，HTTP " + response.statusCode + "。");
@@ -343,7 +343,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         final int intervalSec = heartbeatIntervalSeconds;
         runAsync(() -> {
             try {
-                URI endpoint = apiBase.resolve("/handshake");
+                URI endpoint = resolveEndpoint("/handshake");
                 String payload = new JSONObject()
                         .put("serverVersion", serverVersion)
                         .put("pluginVersion", pluginVersion)
@@ -377,7 +377,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
                 if (items.length() == 0) {
                     return;
                 }
-                URI endpoint = apiBase.resolve("/items/sync");
+                URI endpoint = resolveEndpoint("/items/sync");
                 String payload = new JSONObject()
                         .put("serverVersion", serverVersion)
                         .put("items", items)
@@ -428,7 +428,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             names.put(player.name);
         }
         try {
-            URI endpoint = apiBase.resolve("/heartbeat");
+            URI endpoint = resolveEndpoint("/heartbeat");
             String payload = new JSONObject()
                     .put("players", names)
                     .put("serverVersion", serverVersion)
@@ -623,7 +623,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     }
 
     private CouponResponse requestCoupon(String playerName, String couponCode, String requestId) throws IOException {
-        URI endpoint = apiBase.resolve("/api");
+        URI endpoint = resolveEndpoint("/api");
         String payload = new JSONObject()
                 .put("method", "useCoupon")
                 .put("username", playerName)
@@ -1072,17 +1072,33 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         return statusCode == 408 || statusCode == 425 || statusCode == 429 || statusCode >= 500;
     }
 
-    private URI validatePrivateApiUrl(String value) {
+    private URI resolveEndpoint(String relativePath) {
+        String base = apiBase.toString();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        String suffix = relativePath.startsWith("/") ? relativePath : "/" + relativePath;
+        return URI.create(base + suffix);
+    }
+
+    private URI validateApiUrl(String value) {
         try {
             String trimmed = value == null ? "" : value.trim();
             while (trimmed.endsWith("/")) {
                 trimmed = trimmed.substring(0, trimmed.length() - 1);
             }
+            if (trimmed.isEmpty()) {
+                throw new IllegalArgumentException("api-url 不能为空。");
+            }
             URI uri = URI.create(trimmed);
             String scheme = uri.getScheme();
             String host = uri.getHost();
-            if (host == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
+            if (host == null || host.trim().isEmpty() || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
                 throw new IllegalArgumentException("api-url 配置不合法。");
+            }
+            String path = uri.getPath();
+            if (path != null && (path.contains("..") || path.contains("\\"))) {
+                throw new IllegalArgumentException("api-url 路径不能包含 .. 或反斜杠。");
             }
             if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
                 throw new IllegalArgumentException("api-url 只支持 HTTP 或 HTTPS。");
@@ -1092,17 +1108,25 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             if (addressText.startsWith("[") && addressText.endsWith("]")) {
                 addressText = addressText.substring(1, addressText.length() - 1);
             }
-            if (!isIPv4Literal(addressText) && !isIPv6Literal(addressText)) {
-                throw new IllegalArgumentException("GBCPlugin api-url 必须使用规范的私网 IP 字面地址，不能使用域名。");
+            if ("localhost".equalsIgnoreCase(addressText)) {
+                return uri;
             }
-
-            InetAddress address = InetAddress.getByName(addressText);
-            if (!isPrivateAddress(address)) {
-                throw new IllegalArgumentException("GBCPlugin api-url 必须是 loopback、RFC1918、IPv6 ULA 或 link-local 地址。");
+            if (isIPv4Literal(addressText) || isIPv6Literal(addressText)) {
+                InetAddress address = InetAddress.getByName(addressText);
+                if (isPrivateAddress(address)) {
+                    return uri;
+                }
+                if (!"https".equalsIgnoreCase(scheme)) {
+                    throw new IllegalArgumentException("公网 IP 模式的 api-url 必须使用 HTTPS。");
+                }
+                return uri;
+            }
+            if (!"https".equalsIgnoreCase(scheme)) {
+                throw new IllegalArgumentException("跨网/域名模式的 api-url 必须使用 HTTPS（例如 https://your-domain.com/plugin-api）。");
             }
             return uri;
-        } catch (UnknownHostException | IllegalArgumentException exception) {
-            throw new IllegalArgumentException("GBCPlugin api-url 必须是有效的私网 IP 地址。", exception);
+        } catch (UnknownHostException exception) {
+            throw new IllegalArgumentException("GBCPlugin api-url 地址无法解析。", exception);
         }
     }
 

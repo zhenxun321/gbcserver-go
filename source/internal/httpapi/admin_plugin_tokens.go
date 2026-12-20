@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gbcserver/source/internal/plugin"
+	"gbcserver/source/internal/store"
 )
 
 func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +48,10 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": true, "serverID": serverID, "tokens": items,
 			"whitelistURL": whitelistURL, "couponURL": whitelistURL,
-			"pluginListeners": s.pluginStatuses(),
+			"publicPluginEnabled": s.pluginPublicAccessEnabled(r.Context()),
+			"publicPluginURL":     s.buildPluginPublicURL(r, ""),
+			"pluginListeners":     s.pluginStatuses(),
+			"pluginNodes":         s.PluginNodes(),
 		})
 	}
 	if r.Method == http.MethodGet {
@@ -68,6 +72,8 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 	var input struct {
 		Action    string `json:"action"`
 		Scope     string `json:"scope"`
+		ServerID  string `json:"serverId"`
+		Transport string `json:"transport"`
 		APIHost   string `json:"apiHost"`
 		ExpiresAt string `json:"expiresAt"`
 		TokenID   string `json:"tokenId"`
@@ -99,10 +105,27 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "令牌权限无效"})
 		return
 	}
-	serverID, err := s.pluginServerID(r)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件服务 ID 失败"})
-		return
+	serverID := strings.TrimSpace(input.ServerID)
+	if serverID != "" {
+		validatedID, vErr := store.ValidateServerID(serverID)
+		if vErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": vErr.Error()})
+			return
+		}
+		if _, exists, getErr := s.serverStore().Get(r.Context(), validatedID); getErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "校验服务器节点失败"})
+			return
+		} else if !exists {
+			writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "目标服务器节点不存在"})
+			return
+		}
+		serverID = validatedID
+	} else {
+		serverID, err = s.pluginServerID(r)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件服务 ID 失败"})
+			return
+		}
 	}
 	// 自 v1.0.9 起统一使用主插件端口（默认 18094）供 GBCPlugin 接入，不再指向 18095。
 	listen, err := s.pluginConfigValue(r, "whitelistListen", "127.0.0.1:18094")
@@ -110,10 +133,16 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取插件监听地址失败"})
 		return
 	}
-	apiURL, err := pluginURLForHost(listen, scope, input.APIHost)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
-		return
+	var apiURL string
+	publicURL := s.buildPluginPublicURL(r, input.APIHost)
+	if strings.EqualFold(strings.TrimSpace(input.Transport), "public") {
+		apiURL = publicURL
+	} else {
+		apiURL, err = pluginURLForHost(listen, scope, input.APIHost)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
 	}
 	var expiresAt *time.Time
 	if strings.TrimSpace(input.ExpiresAt) != "" {
@@ -133,7 +162,13 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "签发插件令牌失败"})
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"success": true, "apiURL": apiURL, "token": issued})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success":   true,
+		"apiURL":    apiURL,
+		"publicURL": publicURL,
+		"serverId":  serverID,
+		"token":     issued,
+	})
 }
 
 func (s *Server) handleAdminPluginToken(w http.ResponseWriter, r *http.Request) {

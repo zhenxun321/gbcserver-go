@@ -483,6 +483,15 @@
                     meta.appendChild(pts);
                     meta.appendChild(amt);
                     meta.appendChild(st);
+                    if (item.serverId || (Array.isArray(window.__publicServers) && window.__publicServers.length > 1)) {
+                        const srvTag = document.createElement('span');
+                        srvTag.className = 'item-stock';
+                        const sid = String(item.serverId || '').trim();
+                        const matched = (window.__publicServers || []).find(srv => srv.serverId === sid);
+                        const label = !sid ? '全服通用' : (matched ? `${matched.name || sid}` : sid);
+                        safeSetText(srvTag, `适用: ${label}`);
+                        meta.appendChild(srvTag);
+                    }
 
                     const actions = document.createElement('div');
                     actions.className = 'item-actions';
@@ -982,10 +991,15 @@
                         showNotification('会话已过期，请重新登录', 'error');
                         return;
                     }
+                    const targetSelect = document.getElementById('player-target-server');
+                    const targetWrap = document.getElementById('player-server-selector-wrap');
+                    const selectedServerId = (targetWrap && !targetWrap.hidden && targetSelect) ? String(targetSelect.value || '').trim() : '';
+                    const loginBody = { method: 'login', name: userData.username };
+                    if (selectedServerId) loginBody.serverId = selectedServerId;
                     const response = await fetch(API_BASE_URL, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-Web-Session': session },
-                        body: JSON.stringify({ method: 'login', name: userData.username })
+                        body: JSON.stringify(loginBody)
                     });
                     const result = await response.text();
 
@@ -1019,10 +1033,17 @@
                         showNotification('会话已过期，请重新登录', 'error');
                         return;
                     }
+                    const targetSelect = document.getElementById('player-target-server');
+                    const targetWrap = document.getElementById('player-server-selector-wrap');
+                    const selectedServerId = (targetWrap && !targetWrap.hidden && targetSelect && targetSelect.value !== 'all')
+                        ? String(targetSelect.value || '').trim()
+                        : '';
+                    const logoutBody = { method: 'logout', name: userData.username };
+                    if (selectedServerId) logoutBody.serverId = selectedServerId;
                     const response = await fetch(API_BASE_URL, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-Web-Session': session },
-                        body: JSON.stringify({ method: 'logout', name: userData.username })
+                        body: JSON.stringify(logoutBody)
                     });
                     const result = await response.text();
 
@@ -1074,6 +1095,7 @@
                     userData.onlineTime = data.onlineTime || 0;
                     userData.lastLogin = data.lastLogin || '';
                     userData.serverStatus = data.serverStatus || 'offline';
+                    userData.serverStatuses = (data.serverStatuses && typeof data.serverStatuses === 'object') ? data.serverStatuses : {};
                     userData.points = data.points || 0;
 
                     // 更新页面显示
@@ -1084,6 +1106,7 @@
 
                     // 更新服务器状态显示
                     updateServerStatus(userData.serverStatus);
+                    renderPlayerServerBadges(userData.serverStatuses);
 
                     // 更新头像
                     if (data.avatarPath) {
@@ -1144,6 +1167,69 @@
                     if (button) button.disabled = false;
                 }
             }
+            function renderPlayerServerBadges(statuses = {}) {
+                const container = document.getElementById('player-server-badges');
+                if (!container) return;
+                const servers = Array.isArray(window.__publicServers) ? window.__publicServers : [];
+                const entries = servers.length > 1
+                    ? servers.map(srv => ({
+                        id: srv.serverId,
+                        name: srv.name || srv.serverId,
+                        status: statuses[srv.serverId] || 'offline'
+                    }))
+                    : Object.keys(statuses).length > 1
+                        ? Object.entries(statuses).map(([id, status]) => ({ id, name: id, status }))
+                        : [];
+                if (entries.length <= 1) {
+                    container.hidden = true;
+                    container.textContent = '';
+                    return;
+                }
+                container.textContent = '';
+                entries.forEach(item => {
+                    const badge = document.createElement('span');
+                    badge.className = 'item-stock';
+                    const stText = item.status === 'online' ? '在线' : item.status === 'authorized' ? '已授权' : '未登录';
+                    safeSetText(badge, `${item.name}: ${stText}`);
+                    container.appendChild(badge);
+                });
+                container.hidden = false;
+            }
+
+            function applyPublicServers(servers, defaultServerId) {
+                const list = Array.isArray(servers) ? servers : [];
+                window.__publicServers = list;
+                window.__defaultServerId = defaultServerId || (list[0]?.serverId || 'default');
+                const wrap = document.getElementById('player-server-selector-wrap');
+                const select = document.getElementById('player-target-server');
+                if (!wrap || !select) return;
+                if (list.length <= 1) {
+                    wrap.hidden = true;
+                    return;
+                }
+                const prev = select.value;
+                select.textContent = '';
+                const optAll = document.createElement('option');
+                optAll.value = 'all';
+                optAll.textContent = '全部服务器（一键全服授权）';
+                select.appendChild(optAll);
+                list.forEach(srv => {
+                    const opt = document.createElement('option');
+                    opt.value = srv.serverId;
+                    opt.textContent = `${srv.name || srv.serverId}${srv.isDefault ? '（默认）' : ''}`;
+                    select.appendChild(opt);
+                });
+                if ([...select.options].some(opt => opt.value === prev)) {
+                    select.value = prev;
+                } else {
+                    select.value = 'all';
+                }
+                wrap.hidden = false;
+                if (userData?.serverStatuses) {
+                    renderPlayerServerBadges(userData.serverStatuses);
+                }
+            }
+
             // 根据网页授权和插件在线租约分别显示状态。
             function updateServerStatus(status) {
                 const icon = document.getElementById('server-status-icon');
@@ -1808,6 +1894,9 @@
                         }
                         if (cfg && cfg.success && typeof cfg.statusMonitorEnabled === 'boolean') {
                             applyStatusMonitorEnabledState(cfg.statusMonitorEnabled);
+                        }
+                        if (cfg && cfg.success && Array.isArray(cfg.servers)) {
+                            applyPublicServers(cfg.servers, cfg.defaultServerId);
                         }
                         const avatarLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxAvatarBytes;
                         const itemImageLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxItemImageBytes;

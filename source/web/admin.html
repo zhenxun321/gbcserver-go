@@ -262,6 +262,13 @@
                                     </select>
                                 </label>
                                 <label class="shop-filter">
+                                    <i class="fas fa-server" aria-hidden="true"></i>
+                                    <select id="shop-server-filter" onchange="applyShopFilters()">
+                                        <option value="all">全部服务器</option>
+                                        <option value="__global__">全服通用</option>
+                                    </select>
+                                </label>
+                                <label class="shop-filter">
                                     <i class="fas fa-arrow-down-a-z" aria-hidden="true"></i>
                                     <select id="shop-sort" onchange="applyShopFilters()">
                                         <option value="default">默认排序</option>
@@ -298,6 +305,13 @@
                                         <option value="expired">已过期</option>
                                     </select>
                                 </label>
+                                <label class="shop-filter">
+                                    <i class="fas fa-server" aria-hidden="true"></i>
+                                    <select id="coupon-server-filter" onchange="applyCouponFilters()">
+                                        <option value="all">全部服务器</option>
+                                        <option value="__global__">全服通用</option>
+                                    </select>
+                                </label>
                             </div>
                             <div class="coupon-table-wrap">
                                 <table class="user-table" id="coupons-table">
@@ -305,6 +319,7 @@
                                         <tr>
                                             <th>兑换码</th>
                                             <th>商品</th>
+                                            <th>适用服务器</th>
                                             <th>指定玩家</th>
                                             <th>有效期至</th>
                                             <th>状态</th>
@@ -358,6 +373,12 @@
                                 </div>
                                 <div class="group"><input class="input" id="coupon-expires" required type="date"><span class="highlight"></span><span class="bar"></span><label for="coupon-expires">过期时间</label></div>
                                 <div class="group"><input class="input" id="coupon-designated" placeholder=" " title="玩家用户名" type="text"><span class="highlight"></span><span class="bar"></span><label for="coupon-designated">指定玩家（可选）</label></div>
+                                <div class="input-group">
+                                    <label for="coupon-server-id">适用服务器</label>
+                                    <select id="coupon-server-id" onchange="onModalServerScopeChange(this)">
+                                        <option value="">全服通用（不限子服）</option>
+                                    </select>
+                                </div>
                                 <div class="input-group">
                                     <label for="coupon-one-time">使用限制</label>
                                     <select id="coupon-one-time">
@@ -414,6 +435,12 @@
                                 <div class="group item-field-number"><input class="input" id="item-amount" min="1" placeholder=" " title="输入物品数量" type="number" value="1"><span class="highlight"></span><span class="bar"></span><label for="item-amount">物品数量</label></div>
                                 <div class="group item-field-number"><input class="input" id="item-points" placeholder=" " title="输入积分值" type="number"><span class="highlight"></span><span class="bar"></span><label for="item-points">所需积分</label></div>
                                 <div class="group item-field-number item-field-stock"><input class="input" id="item-stock" placeholder=" " title="输入库存数量" type="number"><span class="highlight"></span><span class="bar"></span><label for="item-stock">库存数量</label></div>
+                                <div class="input-group">
+                                    <label for="item-server-id">适用服务器</label>
+                                    <select id="item-server-id" onchange="onModalServerScopeChange(this)">
+                                        <option value="">全服通用（不限子服）</option>
+                                    </select>
+                                </div>
                                 <input id="item-image" type="hidden" value="">
                                 <div class="item-image-upload">
                                     <label class="server-button small" for="item-image-upload">
@@ -561,6 +588,11 @@
                 <div class="admin-field wide"><label for="ipWhitelist">IP 白名单（支持 IP / CIDR，逗号分隔）</label><input id="ipWhitelist" data-key="ipWhitelist" type="text" placeholder="命中后跳过黑名单与接口限流，例如 127.0.0.1,192.168.1.0/24"></div>
                 <div class="admin-field wide"><label for="trustedProxies">可信反向代理 IP/CIDR</label><input id="trustedProxies" data-key="trustedProxies" type="text" placeholder="留空不信任代理转发头；多个用逗号分隔，例如 127.0.0.1,10.0.0.0/8"></div>
                 <div class="admin-field wide"><label for="pluginAllowedCIDRs">插件源 IP 白名单（CIDR）</label><input id="pluginAllowedCIDRs" data-key="pluginAllowedCIDRs" type="text" placeholder="留空允许全部私网；多个用逗号分隔，例如 127.0.0.1,10.20.0.0/24"></div>
+                <div class="admin-field"><label for="pluginPublicEnabled">启用远程公网插件统一入口</label><select id="pluginPublicEnabled" data-key="pluginPublicEnabled"><option value="false">关闭（仅私网端口监听，推荐）</option><option value="true">开启（支持跨公网 HTTPS 接入）</option></select></div>
+                <div class="admin-field"><label for="pluginPublicPathPrefix">公网插件入口路径前缀</label><input id="pluginPublicPathPrefix" data-key="pluginPublicPathPrefix" type="text" placeholder="/plugin-api"></div>
+                <div class="admin-field wide"><label for="pluginPublicBaseURL">公网插件对外 HTTPS 基址（可选）</label><input id="pluginPublicBaseURL" data-key="pluginPublicBaseURL" type="url" placeholder="例如 https://console.example.com（留空则按当前访问域名自动推导）"></div>
+                <div class="admin-field"><label for="pluginPublicRateLimit">公网插件单 IP 每分钟请求上限</label><input id="pluginPublicRateLimit" data-key="pluginPublicRateLimit" type="number" min="10" max="6000" placeholder="120"></div>
+                <div class="admin-field"><label for="pluginPublicMaxFailPerMin">公网插件鉴权失败封禁阈值（次/分）</label><input id="pluginPublicMaxFailPerMin" data-key="pluginPublicMaxFailPerMin" type="number" min="3" max="1000" placeholder="10"></div>
               </div>
             </div>
           </div>
@@ -968,22 +1000,68 @@
       </form>
     </section><p id="admin-config-status" class="admin-message" role="status" aria-live="polite"></p><p id="message" class="admin-message" role="status" aria-live="polite"></p></div>
             <div id="plugin-tokens" class="page-content plugin-token-page" style="display: none;">
+                <section class="admin-panel" id="server-nodes-panel">
+                    <div class="admin-panel-heading">
+                        <div>
+                            <span class="admin-panel-kicker">MULTI-SERVER NODES</span>
+                            <h2>多服务器节点矩阵</h2>
+                            <p class="admin-muted">统一管理本地与异地 Minecraft 子服节点，查看实时心跳、在线人数与来源 IP 状态。</p>
+                        </div>
+                        <button id="refresh-server-nodes" class="admin-button secondary" type="button">刷新节点</button>
+                    </div>
+                    <div class="plugin-token-form server-node-form">
+                        <div class="admin-field">
+                            <label for="node-server-id">节点 ID（serverId）</label>
+                            <input id="node-server-id" type="text" autocomplete="off" placeholder="例如 survival / skyblock">
+                        </div>
+                        <div class="admin-field">
+                            <label for="node-name">节点显示名称</label>
+                            <input id="node-name" type="text" autocomplete="off" placeholder="例如 生存主服">
+                        </div>
+                        <div class="admin-field">
+                            <label for="node-description">节点描述（可选）</label>
+                            <input id="node-description" type="text" autocomplete="off" placeholder="例如 1.21.4 Paper 生存服">
+                        </div>
+                        <div class="admin-field">
+                            <label for="node-allowed-cidrs">节点源 IP 白名单（CIDR，可选）</label>
+                            <input id="node-allowed-cidrs" type="text" autocomplete="off" placeholder="留空不限，例如 203.0.113.10/32">
+                        </div>
+                        <div class="admin-field plugin-token-submit">
+                            <button id="create-server-node" class="admin-button primary" type="button">新增节点</button>
+                        </div>
+                    </div>
+                    <p id="server-node-status" class="admin-message" role="status" aria-live="polite"></p>
+                    <div id="server-nodes-list" class="plugin-token-list" aria-live="polite"></div>
+                </section>
                 <section class="admin-panel">
                     <div class="admin-panel-heading">
                         <div>
                             <span class="admin-panel-kicker">PLUGIN ACCESS</span>
-                            <p class="admin-muted">服务 ID：<strong id="plugin-server-id">读取中</strong></p>
+                            <p class="admin-muted">默认服务 ID：<strong id="plugin-server-id">读取中</strong></p>
                         </div>
                     </div>
                     <div id="plugin-listener-status" class="plugin-listener-status-list" aria-live="polite"></div>
                     <div class="plugin-token-form">
+                        <div class="admin-field">
+                            <label for="plugin-token-server-id">目标服务器节点</label>
+                            <select id="plugin-token-server-id">
+                                <option value="default">default</option>
+                            </select>
+                        </div>
+                        <div class="admin-field">
+                            <label for="plugin-token-transport">接入方式</label>
+                            <select id="plugin-token-transport">
+                                <option value="lan">内网私网直连（LAN HTTP）</option>
+                                <option value="public">跨公网统一入口（Public HTTPS）</option>
+                            </select>
+                        </div>
                         <div class="admin-field">
                             <label for="plugin-token-scope">插件权限</label>
                             <select id="plugin-token-scope">
                                 <option value="all">统一插件 GBCPlugin（白名单 + 兑换码）</option>
                             </select>
                         </div>
-                        <div class="admin-field">
+                        <div class="admin-field" id="plugin-api-host-field">
                             <label for="plugin-api-host">游戏服可访问的服务端私网 IP</label>
                             <input id="plugin-api-host" type="text" inputmode="url" autocomplete="off" placeholder="10.20.0.5">
                         </div>

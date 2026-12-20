@@ -828,9 +828,11 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		mojangLookup = httpapi.NewHTTPMojangLookup(*mojangEndpoint, *mojangTimeout)
 	}
 	var pluginStatusProvider func() []plugin.EndpointStatus
+	var pluginNodeTracker *plugin.NodeTracker
 	var onLogConfigChange func(logging.Config)
 	if pluginBridge != nil {
 		pluginStatusProvider = pluginBridge.Statuses
+		pluginNodeTracker = pluginBridge.nodeTracker
 		onLogConfigChange = pluginBridge.onLogConfigChange
 	}
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
@@ -857,6 +859,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		ReadDB:               readDB,
 		DBPath:               *dbPath,
 		PluginStatusProvider: pluginStatusProvider,
+		PluginNodeTracker:    pluginNodeTracker,
 		OnLogConfigChange:    onLogConfigChange,
 	})
 	if err != nil {
@@ -1100,6 +1103,7 @@ type statusServerJSON struct {
 	RecordType  string          `json:"recordType"`
 	Type        string          `json:"type"`
 	UseSRV      bool            `json:"useSRV"`
+	ServerID    string          `json:"serverId"`
 }
 
 type statusAPIJSON struct {
@@ -1173,7 +1177,13 @@ func parseStatusServersJSON(value string) ([]httpapi.StatusServerConfig, bool, e
 		} else if port < 1 || port > 65535 {
 			return nil, true, fmt.Errorf("状态目标 %s 端口必须是 1-65535", name)
 		}
-		servers = append(servers, httpapi.StatusServerConfig{Name: name, Host: host, DefaultPort: port, RecordType: recordType})
+		servers = append(servers, httpapi.StatusServerConfig{
+			Name:        name,
+			Host:        host,
+			DefaultPort: port,
+			RecordType:  recordType,
+			ServerID:    strings.TrimSpace(entry.ServerID),
+		})
 	}
 	return servers, true, nil
 }
@@ -1558,7 +1568,7 @@ func runPluginServeWithDB(args []string, ctx context.Context, ready chan<- strin
 	return 0
 }
 
-func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedReadDB *sql.DB, opts plugin.ManagedOptions) {
+func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedReadDB *sql.DB, nodeTracker *plugin.NodeTracker, opts plugin.ManagedOptions) {
 	flags := newCommandFlags("plugin-serve", "[--data-dir <data目录>] [--db <SQLite>] [--whitelist-listen <IP:端口>] [--coupon-listen <IP:端口>]")
 	dataDir := flags.String("data-dir", defaultDataDir(), "data 文件夹本身；未指定时按平台选择")
 	dbPath := flags.String("db", "", "规范化 SQLite 文件路径；未指定时为 <data-dir>/gbcserver.db")
@@ -1641,10 +1651,15 @@ func runPluginServeManaged(args []string, ctx context.Context, sharedDB, sharedR
 		} else if ok {
 			pluginAllowedCIDRs = strings.TrimSpace(configured)
 		}
+		if strings.TrimSpace(expectedServerID) != "" {
+			_, _ = store.NewServerStore(db, readDB).Ensure(ctx, expectedServerID, expectedServerID)
+		}
 		return plugin.ListenerConfig{
 			WhitelistAddress:        wl,
 			CouponAddress:           cp,
 			ExpectedServerID:        expectedServerID,
+			MultiServer:             true,
+			NodeTracker:             nodeTracker,
 			AllowedCIDRs:            pluginAllowedCIDRs,
 			SignTimezoneOffsetHours: signTimezoneOffset,
 			SignTimezoneExplicit:    signTimezoneExplicit,

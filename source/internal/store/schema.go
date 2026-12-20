@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -55,9 +56,11 @@ CREATE TABLE shop_items (
     stock INTEGER CHECK (stock IS NULL OR stock >= 0),
     image TEXT NOT NULL,
     description TEXT NOT NULL,
+    server_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT
 );
+CREATE INDEX idx_shop_items_server ON shop_items(server_id);
 CREATE TABLE coupons (
     code TEXT PRIMARY KEY COLLATE NOCASE,
     type TEXT NOT NULL CHECK (type IN ('item', 'bundle')),
@@ -65,9 +68,11 @@ CREATE TABLE coupons (
     expires_at TEXT NOT NULL,
     one_time_use INTEGER NOT NULL CHECK (one_time_use IN (0, 1)),
     used INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1)),
+    server_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE INDEX idx_coupons_server ON coupons(server_id);
 CREATE TABLE coupon_items (
     coupon_code TEXT NOT NULL REFERENCES coupons(code) ON DELETE CASCADE,
     position INTEGER NOT NULL,
@@ -145,11 +150,37 @@ CREATE TABLE status_samples (
 CREATE INDEX idx_status_samples_checked_at ON status_samples(checked_at);
 CREATE INDEX idx_status_samples_key_checked_online ON status_samples(server_key, checked_at DESC, online);
 CREATE TABLE status_alert_state (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+    target_key TEXT PRIMARY KEY,
     outage_started_at INTEGER,
     alert_sent_at INTEGER,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE servers (
+    server_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    allowed_cidrs TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE server_item_catalogs (
+    server_id TEXT PRIMARY KEY REFERENCES servers(server_id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'plugin',
+    source_detail TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE user_server_stats (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    server_id TEXT NOT NULL REFERENCES servers(server_id) ON DELETE CASCADE,
+    online_time_ms INTEGER NOT NULL DEFAULT 0 CHECK (online_time_ms >= 0),
+    last_login TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, server_id)
+);
+CREATE INDEX idx_user_server_stats_server_online ON user_server_stats(server_id, online_time_ms DESC);
 CREATE INDEX idx_sign_history_date ON sign_history(sign_date);
 CREATE INDEX idx_users_status_online ON users(status, online_time_ms DESC);
 CREATE INDEX idx_sign_accounts_points ON sign_accounts(points DESC);
@@ -158,9 +189,9 @@ CREATE INDEX idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_ex
 
 const (
 	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
-	SchemaVersion = "0009_compact_status_samples"
+	SchemaVersion = "0010_multi_server_l2"
 	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
-	SchemaUserVersion = 9
+	SchemaUserVersion = 10
 )
 
 type schemaMigrationStep struct {
@@ -216,6 +247,11 @@ var orderedSchemaMigrations = []schemaMigrationStep{
 		Version:     "0009_compact_status_samples",
 		UserVersion: 9,
 		Apply:       applyMigration0009,
+	},
+	{
+		Version:     "0010_multi_server_l2",
+		UserVersion: 10,
+		Apply:       applyMigration0010,
 	},
 }
 
@@ -436,6 +472,13 @@ func createInitialSchema(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
+	}
+	nowMillis := time.Now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO servers(server_id, name, description, enabled, sort_order, allowed_cidrs, created_at, updated_at)
+		VALUES(?, ?, '', 1, 0, '', ?, ?)`,
+		DefaultServerID, DefaultServerName, nowMillis, nowMillis); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO schema_migrations(version, applied_at) VALUES(?, unixepoch('subsec') * 1000)",
@@ -679,5 +722,226 @@ func applyMigration0009(ctx context.Context, tx *sql.Tx) error {
 		  )`); err != nil {
 		return err
 	}
+	return nil
+}
+
+func applyMigration0010(ctx context.Context, tx *sql.Tx) error {
+	nowMillis := time.Now().UnixMilli()
+
+	// 1. 创建多服务器节点表、按服物品目录表与按服在线统计表。
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS servers (
+			server_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			allowed_cidrs TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS server_item_catalogs (
+			server_id TEXT PRIMARY KEY REFERENCES servers(server_id) ON DELETE CASCADE,
+			source TEXT NOT NULL DEFAULT 'plugin',
+			source_detail TEXT NOT NULL DEFAULT '',
+			items_json TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS user_server_stats (
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			server_id TEXT NOT NULL REFERENCES servers(server_id) ON DELETE CASCADE,
+			online_time_ms INTEGER NOT NULL DEFAULT 0 CHECK (online_time_ms >= 0),
+			last_login TEXT,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (user_id, server_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_server_stats_server_online ON user_server_stats(server_id, online_time_ms DESC)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+
+	// 2. 自动迁移默认服务器与历史上已出现的 server_id。
+	defaultID := DefaultServerID
+	hasAppConfig, err := tableExists(ctx, tx, "app_config")
+	if err != nil {
+		return err
+	}
+	if hasAppConfig {
+		var configuredID string
+		err := tx.QueryRowContext(ctx, "SELECT value FROM app_config WHERE key = 'serverID' LIMIT 1").Scan(&configuredID)
+		if err == nil && strings.TrimSpace(configuredID) != "" {
+			defaultID = strings.TrimSpace(configuredID)
+		} else if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO servers(server_id, name, description, enabled, sort_order, allowed_cidrs, created_at, updated_at)
+		VALUES(?, ?, '', 1, 0, '', ?, ?)`,
+		defaultID, DefaultServerName, nowMillis, nowMillis); err != nil {
+		return err
+	}
+
+	sortOrder := 1
+	for _, srcTable := range []string{"plugin_tokens", "plugin_online_sessions", "plugin_login_attempts", "plugin_coupon_requests"} {
+		exists, err := tableExists(ctx, tx, srcTable)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT server_id FROM "+srcTable+" WHERE TRIM(server_id) != ''")
+		if err != nil {
+			return err
+		}
+		var discovered []string
+		for rows.Next() {
+			var sid string
+			if scanErr := rows.Scan(&sid); scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			sid = strings.TrimSpace(sid)
+			if sid != "" {
+				discovered = append(discovered, sid)
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			rows.Close()
+			return rowsErr
+		}
+		rows.Close()
+		for _, sid := range discovered {
+			res, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO servers(server_id, name, description, enabled, sort_order, allowed_cidrs, created_at, updated_at)
+				VALUES(?, ?, '', 1, ?, '', ?, ?)`,
+				sid, sid, sortOrder, nowMillis, nowMillis)
+			if err != nil {
+				return err
+			}
+			if affected, _ := res.RowsAffected(); affected > 0 {
+				sortOrder++
+			}
+		}
+	}
+
+	// 3. 若 app_config 已存在历史物品目录，则同步迁移到对应节点的 server_item_catalogs。
+	if hasAppConfig {
+		var rawCatalog string
+		err := tx.QueryRowContext(ctx, "SELECT value FROM app_config WHERE key = 'minecraftItemsCatalog' LIMIT 1").Scan(&rawCatalog)
+		if err == nil && strings.TrimSpace(rawCatalog) != "" {
+			var legacy struct {
+				Items        []string `json:"items"`
+				Source       string   `json:"source"`
+				SourceDetail string   `json:"sourceDetail"`
+				ServerID     string   `json:"serverId"`
+				UpdatedAt    string   `json:"updatedAt"`
+			}
+			if unmarshalErr := json.Unmarshal([]byte(rawCatalog), &legacy); unmarshalErr == nil && len(legacy.Items) > 0 {
+				targetServerID := strings.TrimSpace(legacy.ServerID)
+				if targetServerID == "" {
+					targetServerID = defaultID
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT OR IGNORE INTO servers(server_id, name, description, enabled, sort_order, allowed_cidrs, created_at, updated_at)
+					VALUES(?, ?, '', 1, ?, '', ?, ?)`,
+					targetServerID, targetServerID, sortOrder, nowMillis, nowMillis); err != nil {
+					return err
+				}
+				itemsBytes, marshalErr := json.Marshal(legacy.Items)
+				if marshalErr == nil {
+					source := strings.TrimSpace(legacy.Source)
+					if source == "" {
+						source = "plugin"
+					}
+					updatedAt := nowMillis
+					if parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(legacy.UpdatedAt)); parseErr == nil {
+						updatedAt = parsed.UnixMilli()
+					}
+					if _, err := tx.ExecContext(ctx, `
+						INSERT OR IGNORE INTO server_item_catalogs(server_id, source, source_detail, items_json, updated_at)
+						VALUES(?, ?, ?, ?, ?)`,
+						targetServerID, source, strings.TrimSpace(legacy.SourceDetail), string(itemsBytes), updatedAt); err != nil {
+						return err
+					}
+				}
+			}
+		} else if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+	}
+
+	// 4. 为 shop_items 与 coupons 增加 server_id 作用域列（空字符串表示全服通用）。
+	for _, spec := range []struct {
+		table string
+		index string
+	}{
+		{table: "shop_items", index: "idx_shop_items_server"},
+		{table: "coupons", index: "idx_coupons_server"},
+	} {
+		exists, err := tableExists(ctx, tx, spec.table)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		hasCol, err := columnExists(ctx, tx, spec.table, "server_id")
+		if err != nil {
+			return err
+		}
+		if !hasCol {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+spec.table+" ADD COLUMN server_id TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS "+spec.index+" ON "+spec.table+"(server_id)"); err != nil {
+			return err
+		}
+	}
+
+	// 5. 将 status_alert_state 从单行 (id=1) 重构为按 target_key 独立追踪告警状态。
+	hasAlertTable, err := tableExists(ctx, tx, "status_alert_state")
+	if err != nil {
+		return err
+	}
+	if !hasAlertTable {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE status_alert_state (
+			target_key TEXT PRIMARY KEY,
+			outage_started_at INTEGER,
+			alert_sent_at INTEGER,
+			updated_at INTEGER NOT NULL
+		)`); err != nil {
+			return err
+		}
+	} else {
+		hasTargetKey, err := columnExists(ctx, tx, "status_alert_state", "target_key")
+		if err != nil {
+			return err
+		}
+		if !hasTargetKey {
+			for _, statement := range []string{
+				`CREATE TABLE status_alert_state_new (
+					target_key TEXT PRIMARY KEY,
+					outage_started_at INTEGER,
+					alert_sent_at INTEGER,
+					updated_at INTEGER NOT NULL
+				)`,
+				`INSERT INTO status_alert_state_new(target_key, outage_started_at, alert_sent_at, updated_at)
+				 SELECT '` + GlobalAlertTargetKey + `', outage_started_at, alert_sent_at, updated_at
+				 FROM status_alert_state`,
+				`DROP TABLE status_alert_state`,
+				`ALTER TABLE status_alert_state_new RENAME TO status_alert_state`,
+			} {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	return nil
 }

@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gbcserver/source/internal/store"
 )
 
 const (
@@ -44,6 +46,8 @@ type shopItemHint struct {
 type minecraftItemsMeta struct {
 	Source       string `json:"source"`
 	SourceDetail string `json:"sourceDetail"`
+	ServerID     string `json:"serverId,omitempty"`
+	Fallback     bool   `json:"fallback,omitempty"`
 	UpdatedAt    string `json:"updatedAt"`
 	Count        int    `json:"count"`
 	CustomCount  int    `json:"customCount"`
@@ -154,12 +158,54 @@ func (s *Server) loadCustomMinecraftItems(ctx context.Context) []string {
 	return normalizeMinecraftItemList(items)
 }
 
+func (s *Server) loadServerMinecraftCatalog(ctx context.Context, serverID string) (storedMinecraftItemCatalog, bool) {
+	serverID = strings.TrimSpace(serverID)
+	if serverID == "" || s.DB == nil {
+		return storedMinecraftItemCatalog{}, false
+	}
+	rec, exists, err := s.serverStore().GetItemCatalog(ctx, serverID)
+	if err != nil || !exists || len(rec.Items) == 0 {
+		return storedMinecraftItemCatalog{}, false
+	}
+	updatedAt := ""
+	if rec.UpdatedAt > 0 {
+		updatedAt = time.UnixMilli(rec.UpdatedAt).UTC().Format(time.RFC3339)
+	}
+	return storedMinecraftItemCatalog{
+		Items:        rec.Items,
+		Source:       rec.Source,
+		SourceDetail: rec.SourceDetail,
+		ServerID:     rec.ServerID,
+		UpdatedAt:    updatedAt,
+	}, true
+}
+
 func (s *Server) buildMinecraftItemsPayload(ctx context.Context) map[string]any {
-	catalog, hasSynced := s.loadStoredMinecraftCatalog(ctx)
+	return s.buildMinecraftItemsPayloadForServer(ctx, "")
+}
+
+func (s *Server) buildMinecraftItemsPayloadForServer(ctx context.Context, serverID string) map[string]any {
+	serverID = strings.TrimSpace(serverID)
+	var catalog storedMinecraftItemCatalog
+	var hasSynced bool
+	fallback := false
+	if serverID != "" {
+		if serverCat, ok := s.loadServerMinecraftCatalog(ctx, serverID); ok {
+			catalog = serverCat
+			hasSynced = true
+		} else {
+			fallback = true
+			catalog, hasSynced = s.loadStoredMinecraftCatalog(ctx)
+		}
+	} else {
+		catalog, hasSynced = s.loadStoredMinecraftCatalog(ctx)
+	}
 	var baseItems []string
 	meta := minecraftItemsMeta{
 		Source:       "builtin",
 		SourceDetail: "内置静态列表",
+		ServerID:     serverID,
+		Fallback:     fallback,
 	}
 	if hasSynced {
 		baseItems = catalog.Items
@@ -265,6 +311,16 @@ func (s *Server) handleAdminMinecraftItems(w http.ResponseWriter, r *http.Reques
 	if !s.requireAdminAuth(w, r) {
 		return
 	}
+	serverID := strings.TrimSpace(r.URL.Query().Get("serverId"))
+	if serverID != "" {
+		validatedID, err := store.ValidateServerID(serverID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.buildMinecraftItemsPayloadForServer(r.Context(), validatedID))
+		return
+	}
 	payload, err := s.cachedMinecraftItemsJSON(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "生成物品库失败"})
@@ -285,6 +341,7 @@ func (s *Server) handleAdminMinecraftItemsSync(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req struct {
+		ServerID     string   `json:"serverId"`
 		Items        []string `json:"items"`
 		SourceDetail string   `json:"sourceDetail"`
 	}
@@ -335,6 +392,38 @@ func (s *Server) handleAdminMinecraftItemsSync(w http.ResponseWriter, r *http.Re
 			SourceDetail: "Minecraft " + versionLabel,
 			UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
 		}
+	}
+
+	targetServerID := strings.TrimSpace(req.ServerID)
+	if targetServerID != "" {
+		validatedID, vErr := store.ValidateServerID(targetServerID)
+		if vErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": vErr.Error()})
+			return
+		}
+		targetServerID = validatedID
+		catalog.ServerID = targetServerID
+		if err := s.serverStore().UpsertItemCatalog(r.Context(), store.ServerItemCatalog{
+			ServerID:     targetServerID,
+			Items:        catalog.Items,
+			Source:       catalog.Source,
+			SourceDetail: catalog.SourceDetail,
+			UpdatedAt:    time.Now().UnixMilli(),
+		}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存子服物品库失败"})
+			return
+		}
+		defaultID, _ := s.serverStore().DefaultServerID(r.Context(), s.Config.ServerID)
+		if defaultID == "" || targetServerID == defaultID {
+			if encoded, mErr := json.Marshal(catalog); mErr == nil {
+				_ = s.configStore.Set(r.Context(), configKeyMinecraftItemsCatalog, string(encoded))
+			}
+		}
+		s.invalidateMinecraftItemsCache()
+		payload := s.buildMinecraftItemsPayloadForServer(r.Context(), targetServerID)
+		payload["message"] = fmt.Sprintf("子服 %s 物品库已同步，共 %d 项", targetServerID, len(catalog.Items))
+		writeJSON(w, http.StatusOK, payload)
+		return
 	}
 
 	encoded, err := json.Marshal(catalog)

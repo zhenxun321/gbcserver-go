@@ -4,7 +4,7 @@
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
-    'trustedProxies', 'pluginAllowedCIDRs', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir'
+    'trustedProxies', 'pluginAllowedCIDRs', 'pluginPublicBaseURL', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir'
   ]);
   const readOnlyPathConfigKeys = new Set(['staticDir', 'avatarDir', 'tlsCertFile', 'tlsKeyFile']);
   let loadedAdminUsername = '';
@@ -246,6 +246,7 @@
       const recordType = normalizeRecordType(item);
       return {
         name: String(item?.name ?? '').trim(),
+        serverId: String(item?.serverId ?? item?.server_id ?? '').trim(),
         recordType,
         host: endpoint.host,
         port: parsePort(item?.port ?? item?.defaultPort ?? endpoint.port)
@@ -318,6 +319,7 @@
         const typeControl = createRecordTypeSelect(item.recordType);
         row.append(
           createListInput('名称', 'name', item.name, 'text', '电信线路'),
+          createListInput('所属子服 ID（可选）', 'serverId', item.serverId, 'text', '例如 survival'),
           typeControl,
           createListInput('主机', 'host', item.host, 'text'),
           createListInput('端口', 'port', item.port, 'number')
@@ -368,6 +370,7 @@
       row.querySelectorAll('[data-field]').forEach(input => { item[input.dataset.field] = input.value.trim(); });
       if (key === 'statusServers') {
         item.recordType = item.recordType === 'srv' ? 'srv' : 'a';
+        if (!item.serverId) delete item.serverId;
         const parsedPort = parsePort(item.port);
         if (item.recordType === 'srv') {
           if (parsedPort) item.port = parsedPort;

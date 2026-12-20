@@ -1,5 +1,8 @@
 (() => {
   const sessionKey = 'adminSession';
+  const serverSelect = document.querySelector('#plugin-token-server-id');
+  const transportSelect = document.querySelector('#plugin-token-transport');
+  const apiHostField = document.querySelector('#plugin-api-host-field');
   const scope = document.querySelector('#plugin-token-scope');
   const apiHost = document.querySelector('#plugin-api-host');
   const expiresAt = document.querySelector('#plugin-token-expiry');
@@ -7,7 +10,17 @@
   const list = document.querySelector('#plugin-token-list');
   const issuedPanel = document.querySelector('#issued-plugin-token');
   const snippet = document.querySelector('#plugin-config-snippet');
+
+  const nodeServerIdInput = document.querySelector('#node-server-id');
+  const nodeNameInput = document.querySelector('#node-name');
+  const nodeDescInput = document.querySelector('#node-description');
+  const nodeCIDRsInput = document.querySelector('#node-allowed-cidrs');
+  const nodeStatusEl = document.querySelector('#server-node-status');
+  const nodeListEl = document.querySelector('#server-nodes-list');
+
   let tokenData = null;
+  let serverNodes = [];
+  let defaultServerId = 'default';
   let apiHostChanged = false;
 
   function setStatus(message, isError = false) {
@@ -16,20 +29,26 @@
     status.classList.toggle('error', isError);
   }
 
+  function setNodeStatus(message, isError = false) {
+    if (!nodeStatusEl) return;
+    nodeStatusEl.textContent = message || '';
+    nodeStatusEl.classList.toggle('error', isError);
+  }
+
   async function request(path, method = 'POST', body) {
     const options = {
       method,
       cache: 'no-store',
       headers: { 'X-Admin-Session': localStorage.getItem(sessionKey) || '' }
     };
-    if (body) {
+    if (body !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
     }
     const response = await fetch(path, options);
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.success === false) {
-      const error = new Error(data.message || '插件令牌操作失败');
+      const error = new Error(data.message || '操作失败');
       error.status = response.status;
       throw error;
     }
@@ -38,16 +57,207 @@
 
   function defaultURL() {
     if (!tokenData) return '';
-    return scope.value === 'coupon.redeem' ? tokenData.couponURL : tokenData.whitelistURL;
+    return scope?.value === 'coupon.redeem' ? tokenData.couponURL : tokenData.whitelistURL;
   }
 
   function defaultHost() {
     const value = defaultURL();
     if (!value) return '';
-    return new URL(value).hostname.replace(/^\[|\]$/g, '');
+    try {
+      return new URL(value).hostname.replace(/^\[|\]$/g, '');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncTransportUI() {
+    if (!transportSelect || !apiHostField) return;
+    const isPublic = transportSelect.value === 'public';
+    apiHostField.style.display = isPublic ? 'none' : '';
+  }
+
+  function syncServerSelectors() {
+    if (serverSelect) {
+      const prev = serverSelect.value;
+      serverSelect.textContent = '';
+      const items = serverNodes.length ? serverNodes : [{ serverId: defaultServerId || 'default', name: defaultServerId || 'default', enabled: true }];
+      for (const node of items) {
+        const option = document.createElement('option');
+        option.value = node.serverId;
+        const suffix = node.enabled === false ? '（已停用）' : node.isDefault ? '（默认）' : '';
+        option.textContent = `${node.name || node.serverId} [${node.serverId}]${suffix}`;
+        serverSelect.appendChild(option);
+      }
+      if (items.some(item => item.serverId === prev)) {
+        serverSelect.value = prev;
+      } else if (items.some(item => item.serverId === defaultServerId)) {
+        serverSelect.value = defaultServerId;
+      }
+    }
+    window.dispatchEvent(new CustomEvent('gbcserver:serversupdated', {
+      detail: { servers: serverNodes.slice(), defaultServerId }
+    }));
+  }
+
+  function renderServerNodes(nodes) {
+    if (!nodeListEl) return;
+    nodeListEl.textContent = '';
+    if (!nodes.length) {
+      const empty = document.createElement('p');
+      empty.className = 'plugin-token-empty';
+      empty.textContent = '暂无服务器节点。';
+      nodeListEl.append(empty);
+      return;
+    }
+
+    for (const node of nodes) {
+      const row = document.createElement('div');
+      row.className = 'plugin-token-row server-node-row';
+
+      const identity = document.createElement('span');
+      const flags = [];
+      if (node.isDefault) flags.push('默认');
+      if (!node.enabled) flags.push('已停用');
+      const flagText = flags.length ? ` [${flags.join(' / ')}]` : '';
+      identity.textContent = `${node.name || node.serverId} (${node.serverId})${flagText}`;
+
+      const live = document.createElement('span');
+      const rt = node.runtime || {};
+      if (rt.online) {
+        const ver = [rt.mcVersion, rt.pluginVersion ? `GBC ${rt.pluginVersion}` : ''].filter(Boolean).join(' · ');
+        const ipWarn = rt.ipConflict ? ' · ⚠多IP冲突' : '';
+        live.textContent = `在线 · ${rt.onlinePlayers ?? 0} 人${ver ? ` · ${ver}` : ''}${rt.remoteIp ? ` · ${rt.remoteIp}` : ''}${ipWarn}`;
+      } else {
+        live.textContent = rt.lastSeenAt ? `离线（上次活跃 ${new Date(rt.lastSeenAt).toLocaleString()}）` : '离线（未握手）';
+      }
+
+      const meta = document.createElement('span');
+      const cidrText = node.allowedCidrs ? `CIDR: ${node.allowedCidrs}` : 'CIDR: 跟随全局';
+      meta.textContent = `有效令牌 ${node.activeTokens ?? 0} · ${node.hasItemCatalog ? '已同步物品库' : '回退默认物品库'} · ${cidrText}`;
+
+      const actions = document.createElement('div');
+      actions.className = 'server-node-actions';
+
+      if (!node.isDefault && node.enabled) {
+        const setDefBtn = document.createElement('button');
+        setDefBtn.className = 'admin-button secondary';
+        setDefBtn.type = 'button';
+        setDefBtn.textContent = '设为默认';
+        setDefBtn.addEventListener('click', async () => {
+          setDefBtn.disabled = true;
+          try {
+            await request(`/api/admin/servers/${encodeURIComponent(node.serverId)}`, 'POST', { action: 'update', setDefault: true });
+            await loadServerNodes();
+            setNodeStatus(`已将 ${node.serverId} 设为默认服务器节点。`);
+          } catch (error) {
+            setNodeStatus(error.message, true);
+          } finally {
+            setDefBtn.disabled = false;
+          }
+        });
+        actions.append(setDefBtn);
+      }
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.className = 'admin-button secondary';
+      toggleBtn.type = 'button';
+      toggleBtn.textContent = node.enabled ? '停用' : '启用';
+      toggleBtn.addEventListener('click', async () => {
+        toggleBtn.disabled = true;
+        try {
+          await request(`/api/admin/servers/${encodeURIComponent(node.serverId)}`, 'POST', { action: 'update', enabled: !node.enabled });
+          await loadServerNodes();
+          setNodeStatus(`节点 ${node.serverId} 已${node.enabled ? '停用' : '启用'}。`);
+        } catch (error) {
+          setNodeStatus(error.message, true);
+        } finally {
+          toggleBtn.disabled = false;
+        }
+      });
+      actions.append(toggleBtn);
+
+      const snippetBtn = document.createElement('button');
+      snippetBtn.className = 'admin-button secondary';
+      snippetBtn.type = 'button';
+      snippetBtn.textContent = '配置片段';
+      snippetBtn.addEventListener('click', async () => {
+        snippetBtn.disabled = true;
+        try {
+          const transport = transportSelect?.value === 'public' ? 'public' : 'lan';
+          const result = await request('/api/admin/servers', 'POST', {
+            action: 'configSnippet',
+            serverId: node.serverId,
+            transport,
+            apiHost: apiHost?.value.trim() || ''
+          });
+          if (snippet && issuedPanel) {
+            snippet.textContent = result.snippet || '';
+            issuedPanel.hidden = false;
+          }
+          setNodeStatus(`已生成节点 ${node.serverId} 的 ${transport === 'public' ? '公网 HTTPS' : '内网'} GBCPlugin 配置片段。`);
+        } catch (error) {
+          setNodeStatus(error.message, true);
+        } finally {
+          snippetBtn.disabled = false;
+        }
+      });
+      actions.append(snippetBtn);
+
+      if (nodes.length > 1) {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'admin-button danger';
+        delBtn.type = 'button';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', async () => {
+          const ok = await (window.confirmAdminAction
+            ? window.confirmAdminAction({
+              title: '确认删除服务器节点',
+              message: `确定要删除服务器节点 ${node.name || node.serverId} (${node.serverId}) 吗？`,
+              confirmText: '确认删除',
+              tone: 'danger'
+            })
+            : Promise.resolve(window.confirm(`确定删除节点 ${node.serverId}？`)));
+          if (!ok) return;
+          delBtn.disabled = true;
+          try {
+            await request(`/api/admin/servers/${encodeURIComponent(node.serverId)}`, 'POST', { action: 'delete' });
+            await loadServerNodes();
+            setNodeStatus(`节点 ${node.serverId} 已删除。`);
+          } catch (error) {
+            delBtn.disabled = false;
+            setNodeStatus(error.message, true);
+          }
+        });
+        actions.append(delBtn);
+      }
+
+      row.append(identity, live, meta, actions);
+      nodeListEl.append(row);
+    }
+  }
+
+  async function loadServerNodes() {
+    if (!localStorage.getItem(sessionKey)) return [];
+    try {
+      const data = await request('/api/admin/servers', 'POST', { action: 'list' });
+      serverNodes = Array.isArray(data.servers) ? data.servers : [];
+      defaultServerId = data.defaultServerId || defaultServerId || 'default';
+      renderServerNodes(serverNodes);
+      syncServerSelectors();
+      setNodeStatus('');
+      return serverNodes;
+    } catch (error) {
+      setNodeStatus(error.message, true);
+      if (error.status === 401) {
+        localStorage.removeItem(sessionKey);
+        window.logout?.();
+      }
+      return [];
+    }
   }
 
   function renderTokens(items) {
+    if (!list) return;
     list.textContent = '';
     if (!items.length) {
       const empty = document.createElement('p');
@@ -61,7 +271,7 @@
       row.className = 'plugin-token-row';
 
       const identity = document.createElement('span');
-      identity.textContent = `${item.token_id}  ${item.server_id}`;
+      identity.textContent = `${item.token_id}  [${item.server_id}]`;
       const permission = document.createElement('span');
       permission.textContent = item.scope === 'all' ? '统一插件' : item.scope === 'whitelist' ? '白名单' : '兑换码';
       const state = document.createElement('span');
@@ -84,7 +294,7 @@
           const ok = await (window.confirmAdminAction
             ? window.confirmAdminAction({
               title: '确认撤销插件令牌',
-              message: `确定要撤销令牌 ${item.token_id} 吗？使用该令牌的游戏服插件将立即失去访问权限。`,
+              message: `确定要撤销令牌 ${item.token_id}（节点 ${item.server_id}）吗？使用该令牌的游戏服插件将立即失去访问权限。`,
               confirmText: '确认撤销',
               tone: 'danger'
             })
@@ -108,10 +318,24 @@
 
   async function loadTokens() {
     try {
-      tokenData = await request('/api/admin/plugin-tokens', 'POST', { action: 'list' });
-      document.querySelector('#plugin-server-id').textContent = tokenData.serverID;
+      const [data] = await Promise.all([
+        request('/api/admin/plugin-tokens', 'POST', { action: 'list' }),
+        loadServerNodes()
+      ]);
+      tokenData = data;
+      const serverIdLabel = document.querySelector('#plugin-server-id');
+      if (serverIdLabel) serverIdLabel.textContent = tokenData.serverID || defaultServerId;
       window.renderPluginListenerStatuses?.(document.querySelector('#plugin-listener-status'), tokenData.pluginListeners);
-      if (!apiHostChanged) apiHost.value = defaultHost();
+      if (transportSelect) {
+        const publicOpt = transportSelect.querySelector('option[value="public"]');
+        if (publicOpt) {
+          publicOpt.textContent = tokenData.publicPluginEnabled
+            ? `跨公网统一入口（${tokenData.publicPluginURL || 'Public HTTPS'}）`
+            : '跨公网统一入口（需先在运行配置开启）';
+        }
+      }
+      if (!apiHostChanged && apiHost) apiHost.value = defaultHost();
+      syncTransportUI();
       renderTokens(tokenData.tokens || []);
       setStatus('');
     } catch (error) {
@@ -124,27 +348,76 @@
   }
 
   window.loadPluginTokens = loadTokens;
+  window.loadAdminServerNodes = loadServerNodes;
+  window.getAdminServersList = () => serverNodes.slice();
+
   document.querySelector('#refresh-plugin-tokens')?.addEventListener('click', loadTokens);
+  document.querySelector('#refresh-server-nodes')?.addEventListener('click', loadServerNodes);
   apiHost?.addEventListener('input', () => { apiHostChanged = true; });
   scope?.addEventListener('change', () => {
-    if (!apiHostChanged) apiHost.value = defaultHost();
+    if (!apiHostChanged && apiHost) apiHost.value = defaultHost();
+  });
+  transportSelect?.addEventListener('change', syncTransportUI);
+
+  document.querySelector('#create-server-node')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const serverId = nodeServerIdInput?.value.trim() || '';
+    const name = nodeNameInput?.value.trim() || '';
+    const description = nodeDescInput?.value.trim() || '';
+    const allowedCidrs = nodeCIDRsInput?.value.trim() || '';
+    if (!serverId) {
+      setNodeStatus('请填写节点 ID（仅允许字母、数字、下划线或短横线）。', true);
+      nodeServerIdInput?.focus();
+      return;
+    }
+    button.disabled = true;
+    setNodeStatus('');
+    try {
+      await request('/api/admin/servers', 'POST', {
+        action: 'create',
+        serverId,
+        name: name || serverId,
+        description,
+        allowedCidrs
+      });
+      if (nodeServerIdInput) nodeServerIdInput.value = '';
+      if (nodeNameInput) nodeNameInput.value = '';
+      if (nodeDescInput) nodeDescInput.value = '';
+      if (nodeCIDRsInput) nodeCIDRsInput.value = '';
+      await loadServerNodes();
+      setNodeStatus(`节点 ${serverId} 创建成功。`);
+    } catch (error) {
+      setNodeStatus(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   document.querySelector('#issue-plugin-token')?.addEventListener('click', async event => {
     const button = event.currentTarget;
     button.disabled = true;
-    issuedPanel.hidden = true;
-    snippet.textContent = '';
+    if (issuedPanel) issuedPanel.hidden = true;
+    if (snippet) snippet.textContent = '';
     setStatus('');
     try {
-      const payload = { scope: scope.value, apiHost: apiHost.value.trim() };
-      if (expiresAt.value) payload.expiresAt = new Date(expiresAt.value).toISOString();
+      const transport = transportSelect?.value === 'public' ? 'public' : 'lan';
+      const targetServerId = serverSelect?.value || defaultServerId || 'default';
+      const payload = {
+        scope: scope?.value || 'all',
+        serverId: targetServerId,
+        transport,
+        apiHost: transport === 'lan' ? (apiHost?.value.trim() || '') : ''
+      };
+      if (expiresAt?.value) payload.expiresAt = new Date(expiresAt.value).toISOString();
       const result = await request('/api/admin/plugin-tokens', 'POST', payload);
       const issued = result.token;
-      snippet.textContent = `api-url: ${JSON.stringify(result.apiURL)}\nplugin-token: ${JSON.stringify(issued.secret)}`;
-      issuedPanel.hidden = false;
+      const apiURL = transport === 'public' && result.publicURL ? result.publicURL : result.apiURL;
+      if (snippet) {
+        snippet.textContent = `# 目标服务器节点: ${result.serverId || targetServerId}\napi-url: ${JSON.stringify(apiURL)}\nplugin-token: ${JSON.stringify(issued.secret)}`;
+      }
+      if (issuedPanel) issuedPanel.hidden = false;
       await loadTokens();
-      setStatus('令牌已签发。明文只显示这一次，请立即保存配置。');
+      setStatus(`已为节点 ${result.serverId || targetServerId} 签发令牌。明文只显示这一次，请立即保存配置。`);
     } catch (error) {
       setStatus(error.message, true);
       if (error.status === 401) {
@@ -158,7 +431,7 @@
 
   document.querySelector('#copy-plugin-config')?.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(snippet.textContent);
+      await navigator.clipboard.writeText(snippet?.textContent || '');
       setStatus('插件配置已复制。');
     } catch (_) {
       setStatus('浏览器未允许复制，请手动复制配置。', true);

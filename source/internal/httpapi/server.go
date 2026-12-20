@@ -115,6 +115,7 @@ type Config struct {
 	DBBackupKeepCount                int
 	DBBackupDir                      string
 	PluginStatusProvider             func() []plugin.EndpointStatus
+	PluginNodeTracker                *plugin.NodeTracker
 	OnLogConfigChange                func(logging.Config)
 }
 
@@ -145,6 +146,7 @@ type StatusServerConfig struct {
 	Name, Host  string
 	DefaultPort int
 	RecordType  string
+	ServerID    string
 }
 
 // StatusAPIConfig 描述一个可替换的第三方 Minecraft 状态接口。
@@ -187,72 +189,74 @@ type RichMailSender interface {
 
 // Server 提供 Go Web 服务的 HTTP 路由和旧 /api 参数解析基础。
 type Server struct {
-	DB                   *sql.DB
-	ReadDB               *sql.DB
-	Config               Config
-	staticDir            string
-	avatarDir            string
-	staticFS             fs.FS
-	mux                  *http.ServeMux
-	handler              http.Handler
-	rateLimiter          *ipRateLimiter
-	sessions             *sessionStore
-	adminSessions        *sessionStore
-	plugins              *plugin.SQLiteService
-	adminSetupMu         sync.Mutex
-	adminConfigMu        sync.RWMutex
-	failureMu            sync.Mutex
-	adminFailures        map[string]adminFailure
-	webFailureMu         sync.Mutex
-	webLoginFailures     map[string]adminFailure
-	adminTOTPEnrollMu    sync.Mutex
-	adminTOTPEnrollments map[string]adminTOTPEnrollment
-	configStore          store.ConfigStore
-	trustedProxyMu       sync.RWMutex
-	trustedProxyVer      uint64
-	trustedProxyInit     bool
-	trustedProxyCache    []netip.Prefix
-	securityPolicyMu     sync.RWMutex
-	securityPolicyVer    uint64
-	securityPolicyInit   bool
-	securityPolicyCache  securityPolicy
-	mailCooldownMu       sync.Mutex
-	mailCooldowns        map[string]time.Time
-	verificationMu       sync.Mutex
-	verifications        map[string]verificationRecord
-	statusHTTPClient     *http.Client
-	statusMu             sync.Mutex
-	statusCache          map[string]statusCacheEntry
-	statusRespMu            sync.RWMutex
-	statusRespJSON          []byte
-	statusRespExpiresAt     time.Time
-	minecraftItemsMu        sync.RWMutex
-	minecraftItemsJSON      []byte
-	minecraftItemsExpiresAt time.Time
-	statusMonitorStarted   bool
-	statusMonitorStartedAt int64
-	statusFlightMu       sync.Mutex
-	statusFlights        map[string]*statusFlightCall
-	leaderboardMu        sync.Mutex
-	leaderboardGen       uint64
-	leaderboardCache     map[string]leaderboardCacheEntry
-	leaderboardFlights   map[string]*leaderboardFlightCall
-	shopCacheMu          sync.RWMutex
-	shopCacheGen         uint64
-	shopCacheItemsJSON   []byte
-	shopCacheExpiresAt   time.Time
-	shopItemSeq          atomic.Int64
-	cleanupMu            sync.Mutex
-	cleanupStarted       bool
-	updateMu             sync.Mutex
-	updateStatus         UpdateCheckStatus
-	updateCheckerStarted bool
-	backupMu             sync.Mutex
-	backupOpMu           sync.Mutex
-	backupStarted        bool
-	backupLastRunAt       int64
-	backupLastFile        string
-	backupLastError       string
+	DB                       *sql.DB
+	ReadDB                   *sql.DB
+	Config                   Config
+	staticDir                string
+	avatarDir                string
+	staticFS                 fs.FS
+	mux                      *http.ServeMux
+	handler                  http.Handler
+	rateLimiter              *ipRateLimiter
+	sessions                 *sessionStore
+	adminSessions            *sessionStore
+	plugins                  *plugin.SQLiteService
+	pluginNodes              *plugin.NodeTracker
+	publicPluginHandler      *plugin.Handler
+	adminSetupMu             sync.Mutex
+	adminConfigMu            sync.RWMutex
+	failureMu                sync.Mutex
+	adminFailures            map[string]adminFailure
+	webFailureMu             sync.Mutex
+	webLoginFailures         map[string]adminFailure
+	adminTOTPEnrollMu        sync.Mutex
+	adminTOTPEnrollments     map[string]adminTOTPEnrollment
+	configStore              store.ConfigStore
+	trustedProxyMu           sync.RWMutex
+	trustedProxyVer          uint64
+	trustedProxyInit         bool
+	trustedProxyCache        []netip.Prefix
+	securityPolicyMu         sync.RWMutex
+	securityPolicyVer        uint64
+	securityPolicyInit       bool
+	securityPolicyCache      securityPolicy
+	mailCooldownMu           sync.Mutex
+	mailCooldowns            map[string]time.Time
+	verificationMu           sync.Mutex
+	verifications            map[string]verificationRecord
+	statusHTTPClient         *http.Client
+	statusMu                 sync.Mutex
+	statusCache              map[string]statusCacheEntry
+	statusRespMu             sync.RWMutex
+	statusRespJSON           []byte
+	statusRespExpiresAt      time.Time
+	minecraftItemsMu         sync.RWMutex
+	minecraftItemsJSON       []byte
+	minecraftItemsExpiresAt  time.Time
+	statusMonitorStarted     bool
+	statusMonitorStartedAt   int64
+	statusFlightMu           sync.Mutex
+	statusFlights            map[string]*statusFlightCall
+	leaderboardMu            sync.Mutex
+	leaderboardGen           uint64
+	leaderboardCache         map[string]leaderboardCacheEntry
+	leaderboardFlights       map[string]*leaderboardFlightCall
+	shopCacheMu              sync.RWMutex
+	shopCacheGen             uint64
+	shopCacheItemsJSON       []byte
+	shopCacheExpiresAt       time.Time
+	shopItemSeq              atomic.Int64
+	cleanupMu                sync.Mutex
+	cleanupStarted           bool
+	updateMu                 sync.Mutex
+	updateStatus             UpdateCheckStatus
+	updateCheckerStarted     bool
+	backupMu                 sync.Mutex
+	backupOpMu               sync.Mutex
+	backupStarted            bool
+	backupLastRunAt          int64
+	backupLastFile           string
+	backupLastError          string
 	minecraftItemsBaseURL    string
 	minecraftItemsHTTPClient *http.Client
 }
@@ -406,6 +410,7 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
+	server.initPublicPluginHandler()
 	server.routes()
 	server.handler = server.buildHandler(server.mux)
 	return server, nil
@@ -446,6 +451,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/alert/webhook/test", s.handleAdminAlertWebhookTest)
 	s.mux.HandleFunc("/api/admin/plugin-tokens", s.handleAdminPluginTokens)
 	s.mux.HandleFunc("/api/admin/plugin-tokens/", s.handleAdminPluginToken)
+	s.mux.HandleFunc("/api/admin/servers", s.handleAdminServers)
+	s.mux.HandleFunc("/api/admin/servers/", s.handleAdminServerItem)
 	s.mux.HandleFunc("/api/admin/control", s.handleAdminControl)
 	s.mux.HandleFunc("/api/admin/update", s.handleAdminUpdate)
 	s.mux.HandleFunc("/api/admin/backups/list", s.handleAdminBackupsList)
@@ -600,11 +607,25 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
+	publicServers := make([]map[string]any, 0)
+	defaultServerID := s.resolveDefaultServerID(request.Context())
+	if list, err := s.serverStore().List(request.Context(), true); err == nil {
+		for _, srv := range list {
+			publicServers = append(publicServers, map[string]any{
+				"serverId":    srv.ServerID,
+				"name":        srv.Name,
+				"description": srv.Description,
+				"isDefault":   srv.ServerID == defaultServerID,
+			})
+		}
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"success":              true,
 		"version":              s.currentAppVersion(),
 		"shopEnabled":          s.isShopEnabled(request.Context()),
 		"statusMonitorEnabled": s.isStatusMonitorEnabled(request.Context()),
+		"defaultServerId":      defaultServerID,
+		"servers":              publicServers,
 		"limits": map[string]any{
 			"maxAvatarBytes":              s.Config.MaxAvatarBytes,
 			"maxItemImageBytes":           s.Config.MaxItemImageBytes,
@@ -840,20 +861,35 @@ func (s *Server) handleAuthorize(writer http.ResponseWriter, request *http.Reque
 	if requested, err := parseInteger(params["time"]); err == nil && requested > 0 && requested <= int64(s.Config.MaxOnlineTime/time.Millisecond) {
 		duration = time.Duration(requested) * time.Millisecond
 	}
-	var previouslyAuthorized bool
-	if err := s.DB.QueryRowContext(request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM plugin_online_sessions WHERE server_id=? AND user_id=? AND authorized_until>?)",
-		s.Config.ServerID, userID, time.Now().UnixMilli()).Scan(&previouslyAuthorized); err != nil {
-		writePlain(writer, http.StatusOK, "服务器内部错误")
+	rawServerID := strings.TrimSpace(paramString(params["serverId"]))
+	if rawServerID == "" {
+		rawServerID = strings.TrimSpace(paramString(params["server_id"]))
+	}
+	targetServerIDs, resolveErr := s.resolveLoginTargetServers(request.Context(), rawServerID)
+	if resolveErr != nil {
+		writePlain(writer, http.StatusOK, "登录失败："+resolveErr.Error())
 		return
 	}
-	if err := s.plugins.AuthorizePlayer(request.Context(), s.Config.ServerID, canonicalName, duration); err != nil {
-		if err.Error() == "账号当前不可登录" {
-			writePlain(writer, http.StatusOK, "登录失败：账号未激活，请联系管理员！")
-		} else {
+	var previouslyAuthorized bool
+	for _, targetServerID := range targetServerIDs {
+		var wasAuthorized bool
+		if err := s.DB.QueryRowContext(request.Context(),
+			"SELECT EXISTS(SELECT 1 FROM plugin_online_sessions WHERE server_id=? AND user_id=? AND authorized_until>?)",
+			targetServerID, userID, time.Now().UnixMilli()).Scan(&wasAuthorized); err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
+			return
 		}
-		return
+		if wasAuthorized {
+			previouslyAuthorized = true
+		}
+		if err := s.plugins.AuthorizePlayer(request.Context(), targetServerID, canonicalName, duration); err != nil {
+			if err.Error() == "账号当前不可登录" {
+				writePlain(writer, http.StatusOK, "登录失败：账号未激活，请联系管理员！")
+			} else {
+				writePlain(writer, http.StatusOK, "服务器内部错误")
+			}
+			return
+		}
 	}
 	loginAt := time.Now()
 	if _, err := s.DB.ExecContext(request.Context(),
@@ -864,9 +900,56 @@ func (s *Server) handleAuthorize(writer http.ResponseWriter, request *http.Reque
 	}
 	if previouslyAuthorized {
 		writePlain(writer, http.StatusOK, "你的再次登录已确认，时间已延长，当前在线时间"+formatDuration(duration))
+	} else if len(targetServerIDs) > 1 {
+		writePlain(writer, http.StatusOK, "玩家名称"+canonicalName+"已确认登录（已授权 "+strconv.Itoa(len(targetServerIDs))+" 个服务器）"+formatDuration(duration))
 	} else {
 		writePlain(writer, http.StatusOK, "玩家名称"+canonicalName+"已确认登录"+formatDuration(duration))
 	}
+}
+
+func (s *Server) resolveDefaultServerID(ctx context.Context) string {
+	if s.DB != nil {
+		if id, err := s.serverStore().DefaultServerID(ctx, s.Config.ServerID); err == nil && strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	if strings.TrimSpace(s.Config.ServerID) != "" {
+		return strings.TrimSpace(s.Config.ServerID)
+	}
+	return store.DefaultServerID
+}
+
+func (s *Server) resolveLoginTargetServers(ctx context.Context, rawServerID string) ([]string, error) {
+	trimmed := strings.TrimSpace(rawServerID)
+	if trimmed == "" {
+		return []string{s.resolveDefaultServerID(ctx)}, nil
+	}
+	if strings.EqualFold(trimmed, "all") || trimmed == "*" {
+		enabledServers, err := s.serverStore().List(ctx, true)
+		if err != nil {
+			return nil, errors.New("读取服务器列表失败")
+		}
+		if len(enabledServers) == 0 {
+			return []string{s.resolveDefaultServerID(ctx)}, nil
+		}
+		ids := make([]string, 0, len(enabledServers))
+		for _, srv := range enabledServers {
+			ids = append(ids, srv.ServerID)
+		}
+		return ids, nil
+	}
+	validated, err := store.ValidateServerID(trimmed)
+	if err != nil {
+		return nil, errors.New("目标服务器 ID 无效")
+	}
+	enabled, err := s.serverStore().IsEnabled(ctx, validated)
+	if err != nil {
+		return nil, errors.New("校验目标服务器失败")
+	}
+	if !enabled {
+		return nil, errors.New("目标服务器不存在或未启用！")
+	}
+	return []string{validated}, nil
 }
 
 func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request, params map[string]any) {
@@ -876,12 +959,51 @@ func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request,
 		writePlain(writer, http.StatusOK, "会话无效或已过期，请重新登录")
 		return
 	}
-	result, err := s.plugins.Logout(request.Context(), s.Config.ServerID, username)
-	if err != nil {
-		writePlain(writer, http.StatusOK, "服务器内部错误")
-		return
+	rawServerID := strings.TrimSpace(paramString(params["serverId"]))
+	if rawServerID == "" {
+		rawServerID = strings.TrimSpace(paramString(params["server_id"]))
 	}
-	if !result.AuthorizationClosed {
+	var targetServerIDs []string
+	if rawServerID == "" || strings.EqualFold(rawServerID, "all") || rawServerID == "*" {
+		seen := make(map[string]struct{})
+		if rows, err := s.readDB().QueryContext(request.Context(), `
+			SELECT DISTINCT pos.server_id
+			FROM plugin_online_sessions pos
+			JOIN users u ON u.id = pos.user_id
+			WHERE u.name_key = ?`, strings.ToLower(username)); err == nil {
+			for rows.Next() {
+				var sid string
+				if rows.Scan(&sid) == nil && strings.TrimSpace(sid) != "" {
+					seen[sid] = struct{}{}
+					targetServerIDs = append(targetServerIDs, sid)
+				}
+			}
+			rows.Close()
+		}
+		defaultID := s.resolveDefaultServerID(request.Context())
+		if _, exists := seen[defaultID]; !exists {
+			targetServerIDs = append(targetServerIDs, defaultID)
+		}
+	} else {
+		validated, err := store.ValidateServerID(rawServerID)
+		if err != nil {
+			writePlain(writer, http.StatusOK, "目标服务器 ID 无效")
+			return
+		}
+		targetServerIDs = []string{validated}
+	}
+	anyClosed := false
+	for _, targetServerID := range targetServerIDs {
+		result, err := s.plugins.Logout(request.Context(), targetServerID, username)
+		if err != nil {
+			writePlain(writer, http.StatusOK, "服务器内部错误")
+			return
+		}
+		if result.AuthorizationClosed {
+			anyClosed = true
+		}
+	}
+	if !anyClosed {
 		writePlain(writer, http.StatusOK, "玩家"+username+"现在不是登录状态！")
 		return
 	}
@@ -1467,6 +1589,37 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	} else if authorized > 0 {
 		serverStatus = "authorized"
 	}
+	serverStatuses := make(map[string]string)
+	if enabledServers, listErr := s.serverStore().List(request.Context(), true); listErr == nil {
+		for _, srv := range enabledServers {
+			serverStatuses[srv.ServerID] = "offline"
+		}
+	}
+	if rows, qErr := s.readDB().QueryContext(request.Context(), `
+		SELECT server_id,
+		       COALESCE(CASE WHEN lease_expires_at > ? THEN 1 ELSE 0 END, 0),
+		       COALESCE(CASE WHEN authorized_until > ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?) THEN 1 ELSE 0 END, 0)
+		FROM plugin_online_sessions
+		WHERE user_id = ?`, now, now, now, userID); qErr == nil {
+		for rows.Next() {
+			var sid string
+			var isOnline, isAuth int
+			if rows.Scan(&sid, &isOnline, &isAuth) == nil {
+				st := "offline"
+				if isOnline > 0 {
+					st = "online"
+					serverStatus = "online"
+				} else if isAuth > 0 {
+					st = "authorized"
+					if serverStatus != "online" {
+						serverStatus = "authorized"
+					}
+				}
+				serverStatuses[sid] = st
+			}
+		}
+		rows.Close()
+	}
 	var avatarPath any
 	if avatar.Valid && avatar.String != "" {
 		avatarPath = "/avatars/" + filepath.Base(avatar.String)
@@ -1474,7 +1627,7 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"success": true, "username": username, "points": points, "joinDate": joinDate,
 		"onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "avatarPath": avatarPath,
-		"serverStatus": serverStatus,
+		"serverStatus": serverStatus, "serverStatuses": serverStatuses,
 	})
 }
 
@@ -1503,7 +1656,7 @@ func (s *Server) getShopItemsJSON(ctx context.Context) (json.RawMessage, error) 
 	s.shopCacheMu.RUnlock()
 
 	rows, err := s.readDB().QueryContext(ctx, `
-		SELECT id,name,item_id,amount,points,stock,image,description,created_at,updated_at
+		SELECT id,name,item_id,amount,points,stock,image,description,COALESCE(server_id,''),created_at,updated_at
 		FROM shop_items ORDER BY rowid`)
 	if err != nil {
 		return nil, err
@@ -1511,18 +1664,18 @@ func (s *Server) getShopItemsJSON(ctx context.Context) (json.RawMessage, error) 
 	defer rows.Close()
 	items := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, name, itemID, image, description, createdAt string
+		var id, name, itemID, image, description, serverID, createdAt string
 		var amount, points int64
 		var stock sql.NullInt64
 		var updatedAt sql.NullString
-		if err := rows.Scan(&id, &name, &itemID, &amount, &points, &stock, &image, &description, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&id, &name, &itemID, &amount, &points, &stock, &image, &description, &serverID, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		var stockValue any
 		if stock.Valid {
 			stockValue = stock.Int64
 		}
-		item := map[string]any{"id": id, "name": name, "itemId": itemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "createdAt": createdAt}
+		item := map[string]any{"id": id, "name": name, "itemId": itemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "serverId": serverID, "createdAt": createdAt}
 		if updatedAt.Valid {
 			item["updatedAt"] = updatedAt.String
 		}

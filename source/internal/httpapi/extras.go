@@ -441,7 +441,7 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		item := map[string]any{
 			"name": target.Name, "host": target.Host, "port": effectivePort,
-			"recordType": target.RecordType, "address": displayAddress,
+			"recordType": target.RecordType, "serverId": target.ServerID, "address": displayAddress,
 			"checkedAt": checkedAt, "availabilityPercent": history.AvailabilityPercent,
 			"sampleCount7d": history.SampleCount7d, "samples": history.Samples,
 		}

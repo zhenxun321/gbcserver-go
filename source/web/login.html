@@ -256,6 +256,13 @@
                                             <span class="stat-value" id="last-login">从未登录</span>
                                         </div>
                                     </div>
+                                    <div class="connection-account" id="player-server-selector-wrap" hidden>
+                                        <label for="player-target-server">目标服务器</label>
+                                        <select id="player-target-server" class="input" style="max-width: 240px;">
+                                            <option value="all">全部服务器（一键全服授权）</option>
+                                        </select>
+                                    </div>
+                                    <div class="player-server-badges" id="player-server-badges" hidden style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;"></div>
                                     <div class="server-actions connection-actions" id="server-action-buttons">
                                         <button type="button" class="server-button primary" id="server-login-btn">登录服务器</button>
                                         <button type="button" class="server-button" id="server-logout-btn">退出服务器</button>

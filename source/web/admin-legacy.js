@@ -318,9 +318,87 @@
                     openDialog('admin-confirm-modal', '#admin-confirm-cancel');
                 });
             };
-            // 打开商品弹窗
+            let latestAdminServers = [];
+
+            function formatServerScopeLabel(serverId) {
+                const sid = String(serverId || '').trim();
+                if (!sid || sid === '*' || sid.toLowerCase() === 'all') return '全服通用';
+                const found = latestAdminServers.find(item => item.serverId === sid);
+                return found ? `${found.name || sid} (${sid})` : sid;
+            }
+
+            function populateAdminServerSelects(servers = latestAdminServers) {
+                if (Array.isArray(servers)) latestAdminServers = servers.slice();
+                const filterIds = ['shop-server-filter', 'coupon-server-filter'];
+                filterIds.forEach(id => {
+                    const select = document.getElementById(id);
+                    if (!select) return;
+                    const prev = select.value;
+                    select.innerHTML = '';
+                    const optAll = document.createElement('option');
+                    optAll.value = 'all';
+                    optAll.textContent = '全部服务器';
+                    const optGlobal = document.createElement('option');
+                    optGlobal.value = '__global__';
+                    optGlobal.textContent = '全服通用';
+                    select.append(optAll, optGlobal);
+                    latestAdminServers.forEach(srv => {
+                        const opt = document.createElement('option');
+                        opt.value = srv.serverId;
+                        opt.textContent = `${srv.name || srv.serverId} (${srv.serverId})`;
+                        select.appendChild(opt);
+                    });
+                    if ([...select.options].some(opt => opt.value === prev)) {
+                        select.value = prev;
+                    }
+                });
+                const modalIds = ['item-server-id', 'coupon-server-id'];
+                modalIds.forEach(id => {
+                    const select = document.getElementById(id);
+                    if (!select) return;
+                    const prev = select.value;
+                    select.innerHTML = '';
+                    const optGlobal = document.createElement('option');
+                    optGlobal.value = '';
+                    optGlobal.textContent = '全服通用（不限子服）';
+                    select.appendChild(optGlobal);
+                    latestAdminServers.forEach(srv => {
+                        const opt = document.createElement('option');
+                        opt.value = srv.serverId;
+                        opt.textContent = `${srv.name || srv.serverId} (${srv.serverId})`;
+                        select.appendChild(opt);
+                    });
+                    if ([...select.options].some(opt => opt.value === prev)) {
+                        select.value = prev;
+                    }
+                });
+            }
+
+            window.addEventListener('gbcserver:serversupdated', event => {
+                populateAdminServerSelects(event?.detail?.servers || []);
+                if (Array.isArray(latestShopItems) && latestShopItems.length) renderShopItems(latestShopItems);
+                if (Array.isArray(latestShopCoupons) && latestShopCoupons.length) renderCoupons(latestShopCoupons);
+            });
+
+            function ensureAdminServersLoaded() {
+                const cached = typeof window.getAdminServersList === 'function' ? window.getAdminServersList() : [];
+                if (cached.length) {
+                    populateAdminServerSelects(cached);
+                    return;
+                }
+                if (typeof window.loadAdminServerNodes === 'function') {
+                    window.loadAdminServerNodes().then(list => populateAdminServerSelects(list || [])).catch(() => {});
+                }
+            }
+
+            function onModalServerScopeChange(selectEl) {
+                const serverId = String(selectEl?.value || '').trim();
+                loadMinecraftItems({ force: true, serverId });
+            }
+
             // 打开商品弹窗
             function openItemModal(item = null) {
+                ensureAdminServersLoaded();
                 currentEditingItem = item;
                 const modal = document.getElementById('item-modal');
                 const title = document.getElementById('item-modal-title');
@@ -337,6 +415,8 @@
                     document.getElementById('item-stock').value = (item.stock === null ? '' : (item.stock ?? ''));
                     document.getElementById('item-image').value = item.image || '';
                     document.getElementById('item-description').value = item.description || '';
+                    const serverSelect = document.getElementById('item-server-id');
+                    if (serverSelect) serverSelect.value = item.serverId || '';
                 } else {
                     title.textContent = '添加商品';
                     document.getElementById('item-name').value = '';
@@ -346,10 +426,13 @@
                     document.getElementById('item-stock').value = '';
                     document.getElementById('item-image').value = '';
                     document.getElementById('item-description').value = '';
+                    const serverSelect = document.getElementById('item-server-id');
+                    if (serverSelect) serverSelect.value = '';
                 }
                 updateItemImagePreview(document.getElementById('item-image').value);
                 setItemImageUploadStatus(item ? '当前图片已保存，可选择新文件替换' : '未选择图片，保存时使用默认图片');
-                loadMinecraftItems();
+                const selectedServerId = document.getElementById('item-server-id')?.value || '';
+                loadMinecraftItems({ force: Boolean(selectedServerId), serverId: selectedServerId });
                 attachMinecraftItemPicker(document.getElementById('item-id'));
 
                 openDialog('item-modal', '#item-name');
@@ -406,9 +489,10 @@
                 }
 
                 const method = currentEditingItem ? 'updateShopItem' : 'addShopItem';
+                const serverId = String(document.getElementById('item-server-id')?.value || '').trim();
                 const body = currentEditingItem
-                    ? { id: currentEditingItem.id, name, itemId, amount, points, stock, image, description }
-                    : { name, itemId, amount, points, stock, image, description };
+                    ? { id: currentEditingItem.id, name, itemId, amount, points, stock, image, description, serverId }
+                    : { name, itemId, amount, points, stock, image, description, serverId };
 
                 try {
                     showLoading(true);
@@ -571,18 +655,22 @@
                 });
             }
 
-            async function loadMinecraftItems({ force = false } = {}) {
-                if (!force && latestMinecraftItems.length) {
+            async function loadMinecraftItems({ force = false, serverId = '' } = {}) {
+                const normalizedServerId = String(serverId || '').trim();
+                if (!force && !normalizedServerId && latestMinecraftItems.length) {
                     updateMinecraftCatalogBars();
                     return latestMinecraftItems;
                 }
-                if (!force && minecraftItemsPromise) return minecraftItemsPromise;
+                if (!force && !normalizedServerId && minecraftItemsPromise) return minecraftItemsPromise;
 
                 const session = getAdminSession();
                 const loader = (async () => {
                     if (session) {
                         try {
-                            const response = await fetch('/api/admin/minecraft-items', {
+                            const url = normalizedServerId
+                                ? `/api/admin/minecraft-items?serverId=${encodeURIComponent(normalizedServerId)}`
+                                : '/api/admin/minecraft-items';
+                            const response = await fetch(url, {
                                 cache: 'no-store',
                                 headers: { 'X-Admin-Session': session }
                             });
@@ -628,13 +716,15 @@
                     btn.classList.add('is-syncing');
                 });
                 try {
+                    const modal = triggerBtn?.closest?.('.modal');
+                    const modalServerId = String(modal?.querySelector('#item-server-id, #coupon-server-id')?.value || '').trim();
                     const response = await fetch('/api/admin/minecraft-items/sync', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
                             'X-Admin-Session': session
                         },
-                        body: '{}'
+                        body: JSON.stringify(modalServerId ? { serverId: modalServerId } : {})
                     });
                     const data = await response.json().catch(() => ({}));
                     if (response.ok && data.success) {
@@ -1161,6 +1251,7 @@
 
                 const search = String(document.getElementById('shop-item-search')?.value || '').trim().toLowerCase();
                 const stockFilter = document.getElementById('shop-stock-filter')?.value || 'all';
+                const serverFilter = document.getElementById('shop-server-filter')?.value || 'all';
                 const sortMode = document.getElementById('shop-sort')?.value || 'default';
                 const sourceItems = Array.isArray(items) ? items : [];
                 const visibleItems = sourceItems.filter(item => {
@@ -1173,7 +1264,11 @@
                         || (stockFilter === 'unlimited' && unlimited)
                         || (stockFilter === 'available' && (unlimited || stock > 0))
                         || (stockFilter === 'soldout' && !unlimited && (!Number.isFinite(stock) || stock <= 0));
-                    return matchesSearch && matchesStock;
+                    const itemServer = String(item.serverId || '').trim();
+                    const matchesServer = serverFilter === 'all'
+                        || (serverFilter === '__global__' && !itemServer)
+                        || itemServer === serverFilter;
+                    return matchesSearch && matchesStock && matchesServer;
                 });
 
                 visibleItems.sort((a, b) => {
@@ -1243,9 +1338,14 @@
                     const unlimited = (item.stock === null || item.stock === undefined || item.stock === '');
                     safeSetText(st, `库存: ${unlimited ? '无限' : String(item.stock)}`);
 
+                    const srvBadge = document.createElement('span');
+                    srvBadge.className = 'item-stock item-server-badge';
+                    safeSetText(srvBadge, `适用: ${formatServerScopeLabel(item.serverId)}`);
+
                     meta.appendChild(pts);
                     meta.appendChild(amt);
                     meta.appendChild(st);
+                    meta.appendChild(srvBadge);
 
                     const actions = document.createElement('div');
                     actions.className = 'item-actions';
@@ -1321,14 +1421,21 @@
 
                 const search = String(document.getElementById('coupon-search')?.value || '').trim().toLowerCase();
                 const statusFilter = document.getElementById('coupon-status-filter')?.value || 'all';
+                const serverFilter = document.getElementById('coupon-server-filter')?.value || 'all';
                 const sourceCoupons = Array.isArray(coupons) ? coupons : [];
                 const visibleCoupons = sourceCoupons.filter(coupon => {
                     const status = getCouponStatus(coupon);
                     const itemText = (coupon.items || []).map(item => getMinecraftItemLabel(item.itemId)).join(' ');
                     const playerText = coupon.designatedPlayer || '未指定';
-                    const searchable = `${coupon.code || ''} ${itemText} ${playerText}`.toLowerCase();
+                    const serverText = formatServerScopeLabel(coupon.serverId);
+                    const searchable = `${coupon.code || ''} ${itemText} ${playerText} ${serverText}`.toLowerCase();
+                    const couponServer = String(coupon.serverId || '').trim();
+                    const matchesServer = serverFilter === 'all'
+                        || (serverFilter === '__global__' && !couponServer)
+                        || couponServer === serverFilter;
                     return (!search || searchable.includes(search))
-                        && (statusFilter === 'all' || status.key === statusFilter);
+                        && (statusFilter === 'all' || status.key === statusFilter)
+                        && matchesServer;
                 });
 
                 const countNode = document.getElementById('coupon-visible-count');
@@ -1352,6 +1459,9 @@
 
                     const tdItems = document.createElement('td');
                     safeSetText(tdItems, itemInfo);
+
+                    const tdServer = document.createElement('td');
+                    safeSetText(tdServer, formatServerScopeLabel(coupon.serverId));
 
                     const tdPlayer = document.createElement('td');
                     safeSetText(tdPlayer, playerUsed);
@@ -1402,6 +1512,7 @@
 
                     row.appendChild(tdCode);
                     row.appendChild(tdItems);
+                    row.appendChild(tdServer);
                     row.appendChild(tdPlayer);
                     row.appendChild(tdExp);
                     row.appendChild(tdStatus);
@@ -1427,12 +1538,15 @@
                     showNotification('管理员会话已过期，请重新登录', 'error');
                     return;
                 }
+                ensureAdminServersLoaded();
 
                 document.getElementById('coupon-type').value = 'item';
                 document.getElementById('coupon-expires').min = getDateInputValue(0);
                 document.getElementById('coupon-expires').value = getDateInputValue(3);
                 document.getElementById('coupon-designated').value = '';
                 document.getElementById('coupon-one-time').value = 'true';
+                const couponServerSelect = document.getElementById('coupon-server-id');
+                if (couponServerSelect) couponServerSelect.value = '';
                 document.getElementById('coupon-item-id').value = '';
                 document.getElementById('coupon-item-amount').value = 1;
                 loadMinecraftItems();
@@ -1480,6 +1594,7 @@
                 const expires = document.getElementById('coupon-expires').value;
                 const designatedPlayer = document.getElementById('coupon-designated').value || '';
                 const oneTimeUse = document.getElementById('coupon-one-time').value === 'true';
+                const serverId = String(document.getElementById('coupon-server-id')?.value || '').trim();
 
                 let items = [];
 
@@ -1541,7 +1656,7 @@
                             'X-Admin-Session': session
                         },
                         body: JSON.stringify({
-                            type, items, designatedPlayer, expiresAt: expires, oneTimeUse
+                            type, items, designatedPlayer, expiresAt: expires, oneTimeUse, serverId
                         })
                     });
 
@@ -1685,6 +1800,7 @@
     document.getElementById('admin-user-management').style.display = 'block';
     document.querySelectorAll('.admin-only').forEach(element => { element.style.display = ''; });
     await loadAdminUserData();
+    ensureAdminServersLoaded();
     switchPage('user-center');
     showNotification('管理员登录成功');
 }

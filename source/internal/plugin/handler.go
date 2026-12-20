@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,18 +76,31 @@ type MCActivity struct {
 	ServerVersion            string
 	PluginVersion            string
 	HeartbeatIntervalSeconds int
+	OnlinePlayers            int
+	RemoteIP                 string
+	Transport                string // "lan" | "public"
 	Event                    string // "handshake" | "heartbeat"
 	OccurredAt               time.Time
 }
 
-// Handler 是白名单内网端口和兑换码 /api 端点的协议适配层。
+// ServerValidator 校验 server_id 是否已在统一控制台注册且启用，并返回该节点可选的独立 IP/CIDR 白名单。
+type ServerValidator func(ctx context.Context, serverID string) (enabled bool, allowedCIDRs string, err error)
+
+// Handler 是白名单内网端口和兑换码 /api 端点的协议适配层，同时支持挂载到 Web HTTPS 作为公网统一插件入口。
 type Handler struct {
 	Tokens                *TokenStore
 	Whitelist             WhitelistService
 	Coupons               CouponService
 	Items                 ItemCatalogService
 	ExpectedServerID      string
+	ServerValidator       ServerValidator
 	AllowedPrefixes       []netip.Prefix
+	PublicMode            bool
+	RequireHTTPS          bool
+	RequireHTTPSFunc      func(context.Context) bool
+	ClientIPFunc          func(*http.Request) string
+	IsHTTPSFunc           func(*http.Request) bool
+	AuthThrottle          *AuthFailureThrottle
 	MaxBodyBytes          int64
 	CouponRateLimit       int
 	CurrentProtocol       int
@@ -97,15 +112,22 @@ type Handler struct {
 	versionWarnedAt       map[string]time.Time
 }
 
-func (h *Handler) notifyMCActivity(serverID, serverVersion, pluginVersion string, heartbeatIntervalSeconds int, event string) {
+func (h *Handler) notifyMCActivity(r *http.Request, serverID, serverVersion, pluginVersion string, heartbeatIntervalSeconds, onlinePlayers int, event string) {
 	if h == nil || h.OnMCActivity == nil {
 		return
+	}
+	transport := "lan"
+	if h.PublicMode {
+		transport = "public"
 	}
 	h.OnMCActivity(MCActivity{
 		ServerID:                 strings.TrimSpace(serverID),
 		ServerVersion:            sanitizePluginMeta(serverVersion, 128),
 		PluginVersion:            sanitizePluginMeta(pluginVersion, 64),
 		HeartbeatIntervalSeconds: clampHeartbeatInterval(heartbeatIntervalSeconds),
+		OnlinePlayers:            onlinePlayers,
+		RemoteIP:                 h.clientIP(r),
+		Transport:                transport,
 		Event:                    event,
 		OccurredAt:               time.Now(),
 	})
@@ -329,7 +351,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if result.RejectedPlayers == nil {
 		result.RejectedPlayers = []string{}
 	}
-	h.notifyMCActivity(principal.ServerID, request.ServerVersion, r.Header.Get(HeaderPluginVersion), request.HeartbeatIntervalSeconds, "heartbeat")
+	h.notifyMCActivity(r, principal.ServerID, request.ServerVersion, r.Header.Get(HeaderPluginVersion), request.HeartbeatIntervalSeconds, len(request.Players), "heartbeat")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rejectedPlayers": result.RejectedPlayers})
 }
 
@@ -387,7 +409,7 @@ func (h *Handler) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	if pluginVersion == "" {
 		pluginVersion = strings.TrimSpace(r.Header.Get(HeaderPluginVersion))
 	}
-	h.notifyMCActivity(principal.ServerID, req.ServerVersion, pluginVersion, req.HeartbeatIntervalSeconds, "handshake")
+	h.notifyMCActivity(r, principal.ServerID, req.ServerVersion, pluginVersion, req.HeartbeatIntervalSeconds, -1, "handshake")
 	protocol, _ := h.effectiveProtocols()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
@@ -612,12 +634,23 @@ func (h *Handler) authenticateAnyScope(w http.ResponseWriter, r *http.Request, s
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "reason": "service_unavailable"})
 		return Principal{}, false
 	}
+	if h.PublicMode && h.mustRequireHTTPS(r.Context()) && !h.isHTTPS(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "reason": "https_required"})
+		return Principal{}, false
+	}
+	clientIP := h.clientIP(r)
+	if locked, retryAfter := h.AuthThrottle.CheckLocked(clientIP); locked {
+		writeRetryAfter(w, retryAfter)
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "reason": "too_many_auth_failures"})
+		return Principal{}, false
+	}
 	var lastErr error
 	for _, scope := range scopes {
 		principal, err := h.Tokens.AuthenticateRequest(r.Context(), r, scope)
 		if err == nil {
-			if expected := strings.TrimSpace(h.ExpectedServerID); expected != "" && principal.ServerID != expected {
-				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "reason": "server_id_mismatch"})
+			h.AuthThrottle.Reset(clientIP)
+			if status, reason, ok := h.validateServerAccess(r, clientIP, principal.ServerID); !ok {
+				writeJSON(w, status, map[string]any{"ok": false, "reason": reason})
 				return Principal{}, false
 			}
 			return principal, true
@@ -632,6 +665,11 @@ func (h *Handler) authenticateAnyScope(w http.ResponseWriter, r *http.Request, s
 		return Principal{}, false
 	}
 	if errors.Is(lastErr, ErrMissingToken) || errors.Is(lastErr, ErrInvalidToken) || errors.Is(lastErr, ErrRevokedToken) || errors.Is(lastErr, ErrExpiredToken) {
+		if locked, retryAfter := h.AuthThrottle.RecordFailure(clientIP); locked {
+			writeRetryAfter(w, retryAfter)
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "reason": "too_many_auth_failures"})
+			return Principal{}, false
+		}
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "reason": "authentication_failed"})
 		return Principal{}, false
 	}
@@ -644,10 +682,21 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, scope Sco
 		writeAuthFailure(w, scope, endpoint, http.StatusServiceUnavailable, "service_unavailable")
 		return Principal{}, false
 	}
+	if h.PublicMode && h.mustRequireHTTPS(r.Context()) && !h.isHTTPS(r) {
+		writeAuthFailure(w, scope, endpoint, http.StatusForbidden, "https_required")
+		return Principal{}, false
+	}
+	clientIP := h.clientIP(r)
+	if locked, retryAfter := h.AuthThrottle.CheckLocked(clientIP); locked {
+		writeRetryAfter(w, retryAfter)
+		writeAuthFailure(w, scope, endpoint, http.StatusTooManyRequests, "too_many_auth_failures")
+		return Principal{}, false
+	}
 	principal, err := h.Tokens.AuthenticateRequest(r.Context(), r, scope)
 	if err == nil {
-		if expected := strings.TrimSpace(h.ExpectedServerID); expected != "" && principal.ServerID != expected {
-			writeAuthFailure(w, scope, endpoint, http.StatusForbidden, "server_id_mismatch")
+		h.AuthThrottle.Reset(clientIP)
+		if status, reason, ok := h.validateServerAccess(r, clientIP, principal.ServerID); !ok {
+			writeAuthFailure(w, scope, endpoint, status, reason)
 			return Principal{}, false
 		}
 		return principal, true
@@ -657,11 +706,101 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, scope Sco
 		return Principal{}, false
 	}
 	if errors.Is(err, ErrMissingToken) || errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrRevokedToken) || errors.Is(err, ErrExpiredToken) {
+		if locked, retryAfter := h.AuthThrottle.RecordFailure(clientIP); locked {
+			writeRetryAfter(w, retryAfter)
+			writeAuthFailure(w, scope, endpoint, http.StatusTooManyRequests, "too_many_auth_failures")
+			return Principal{}, false
+		}
 		writeAuthFailure(w, scope, endpoint, http.StatusUnauthorized, "authentication_failed")
 		return Principal{}, false
 	}
 	writeAuthFailure(w, scope, endpoint, http.StatusServiceUnavailable, "service_unavailable")
 	return Principal{}, false
+}
+
+func (h *Handler) validateServerAccess(r *http.Request, clientIP, serverID string) (int, string, bool) {
+	if h.ServerValidator != nil {
+		enabled, allowedCIDRs, err := h.ServerValidator(r.Context(), serverID)
+		if err != nil {
+			return http.StatusServiceUnavailable, "service_unavailable", false
+		}
+		if !enabled {
+			return http.StatusForbidden, "server_disabled", false
+		}
+		if strings.TrimSpace(allowedCIDRs) != "" {
+			prefixes, parseErr := ParseAllowedCIDRs(allowedCIDRs)
+			if parseErr != nil || !ipMatchesPrefixes(clientIP, prefixes) {
+				return http.StatusForbidden, "source_not_allowed", false
+			}
+		}
+		return 0, "", true
+	}
+	if expected := strings.TrimSpace(h.ExpectedServerID); expected != "" && serverID != expected {
+		return http.StatusForbidden, "server_id_mismatch", false
+	}
+	return 0, "", true
+}
+
+func (h *Handler) mustRequireHTTPS(ctx context.Context) bool {
+	if h.RequireHTTPSFunc != nil {
+		return h.RequireHTTPSFunc(ctx)
+	}
+	return h.RequireHTTPS
+}
+
+func (h *Handler) isHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if h.IsHTTPSFunc != nil {
+		return h.IsHTTPSFunc(r)
+	}
+	return r.TLS != nil
+}
+
+func (h *Handler) clientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if h.PublicMode && h.ClientIPFunc != nil {
+		if ip := strings.TrimSpace(h.ClientIPFunc(r)); ip != "" {
+			return strings.Trim(ip, "[]")
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(strings.TrimSpace(r.RemoteAddr), "[]")
+}
+
+func writeRetryAfter(w http.ResponseWriter, d time.Duration) {
+	secs := int(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+}
+
+func ipMatchesPrefixes(rawIP string, prefixes []netip.Prefix) bool {
+	if len(prefixes) == 0 {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(rawIP), "[]"))
+	if ip == nil {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeAuthFailure(w http.ResponseWriter, scope Scope, endpoint string, status int, reason string) {
@@ -677,10 +816,17 @@ func writeAuthFailure(w http.ResponseWriter, scope Scope, endpoint string, statu
 }
 
 func (h *Handler) allowedSource(r *http.Request) bool {
-	// 两类 listener 都只允许内网 TCP 对端，不读取 X-Forwarded-For。
 	if r == nil {
 		return false
 	}
+	if h.PublicMode {
+		clientIP := h.clientIP(r)
+		if net.ParseIP(clientIP) == nil {
+			return false
+		}
+		return ipMatchesPrefixes(clientIP, h.AllowedPrefixes)
+	}
+	// 内网 listener 只允许私网 TCP 对端，不读取 X-Forwarded-For。
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
@@ -695,17 +841,7 @@ func (h *Handler) allowedSource(r *http.Request) bool {
 	if len(h.AllowedPrefixes) == 0 {
 		return true
 	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	for _, prefix := range h.AllowedPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return ipMatchesPrefixes(host, h.AllowedPrefixes)
 }
 
 func isPrivateAddress(ip net.IP) bool {

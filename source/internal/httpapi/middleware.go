@@ -431,6 +431,7 @@ func (s *Server) gzipMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) buildHandler(base http.Handler) http.Handler {
 	wrapped := s.rateLimitMiddleware(base)
+	wrapped = s.publicPluginMiddleware(wrapped)
 	wrapped = s.ipAccessControlMiddleware(wrapped)
 	wrapped = s.securityHeadersMiddleware(wrapped)
 	wrapped = s.gzipMiddleware(wrapped)
