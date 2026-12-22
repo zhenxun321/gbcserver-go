@@ -1,6 +1,6 @@
 # Gbcserver-Go · Cloudflare Workers 免费版部署指南
 
-[![Deploy to Cloudflare](https://deploy.cloudflare.com/button)](https://deploy.cloudflare.com/?url=https://github.com/zhenxun321/gbcserver-go/tree/cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zhenxun321/gbcserver-go/tree/cloudflare)
 
 `cloudflare` 分支是专为**大多数 Minecraft 服主**设计的零服务器、零运维托管版本，可直接部署到 **Cloudflare Workers 免费版（Free Plan）**，完整复用 `source/web/` 前端页面并与 `GBCPlugin`（含 L2 多服务器架构）完全兼容。
 
@@ -20,7 +20,7 @@
 
 ### 方式一：一键部署（最简单，无需命令行）
 
-1. 点击本页顶部的 **Deploy to Cloudflare** 按钮（或直接访问：`https://deploy.cloudflare.com/?url=https://github.com/zhenxun321/gbcserver-go/tree/cloudflare`）。
+1. 点击本页顶部的 **Deploy to Cloudflare** 按钮（或直接访问：`https://deploy.workers.cloudflare.com/?url=https://github.com/zhenxun321/gbcserver-go/tree/cloudflare`）。
 2. 登录你的 Cloudflare 账号，授权 GitHub 仓库（Cloudflare 会自动在你的 GitHub 账号下 Fork 一份仓库）。
 3. 保持默认配置直接点击 **Deploy**，等待约 1 分钟即可完成上线。
 
