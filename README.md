@@ -2,8 +2,15 @@
   <img src="source/web/images/logo-readme.png" alt="Gbcserver-Go logo" width="180">
   <h1>Gbcserver-Go</h1>
   <p>面向 Minecraft Java 服务器的玩家网页、管理和插件服务。</p>
-  <p><a href="README.en.md">English</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">下载与更新日志</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">轻量便携版（纯插件）</a></p>
+  <p><a href="README.en.md">English</a> | <a href="https://github.com/zhenxun321/gbcserver-go/tree/cloudflare">Cloudflare Workers 免费部署版</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">下载与更新日志</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">轻量便携版（纯插件）</a></p>
 </div>
+
+> [!TIP]
+> **没有独立服务器 / 不想折腾反代和证书？**
+> 本项目提供专门的 [**`cloudflare` 分支（Cloudflare Workers 免费版）**](https://github.com/zhenxun321/gbcserver-go/tree/cloudflare)，免服务器、免绑卡即可直接部署上线，完整复用前端与 `GBCPlugin` 多服协议：
+>
+> [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zhenxun321/gbcserver-go/tree/cloudflare)  
+> 详细部署步骤、自定义域名（国内必看）与插件接入指南请查看 [**`cloudflare` 分支完整说明**](https://github.com/zhenxun321/gbcserver-go/tree/cloudflare)。
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态查看和管理员配置功能，并支持白名单与兑换码插件。
 
