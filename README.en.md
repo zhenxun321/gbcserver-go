@@ -2,7 +2,7 @@
   <img src="source/web/images/logo-readme.png" alt="Gbcserver-Go logo" width="180">
   <h1>Gbcserver-Go</h1>
   <p>Player pages, administration, and plugin services for Minecraft Java servers.</p>
-  <p><a href="README.md">简体中文</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">Downloads and changelogs</a></p>
+  <p><a href="README.md">简体中文</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">Downloads and changelogs</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">Lightweight Plugin Edition</a></p>
 </div>
 
 Gbcserver-Go provides player login, check-ins, a points shop, server status, and administrator settings for Minecraft Java servers. The unified `GBCPlugin` provides whitelist synchronization, coupon redemption, and live item catalog sync.
@@ -75,3 +75,5 @@ Windows binaries use a self-signed code-signing certificate. Windows does not tr
 ## Help
 
 See the [release notes](source/deploy/gbcserver-go发布说明.md), [deployment guide](source/deploy/部署说明.md), [API integration guide](source/deploy/API接口对接.md), [plugin guide](plugins/gbc-plugin/插件说明.md), and [contributing guide](CONTRIBUTING.md).
+
+If you run a single small server and prefer not to host a standalone Go daemon, try the single-JAR lightweight edition [GBCServerPlugin](https://github.com/zhenxun321/gbcserver-plugins) with embedded SQLite and a built-in Web portal.

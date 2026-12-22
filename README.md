@@ -2,7 +2,7 @@
   <img src="source/web/images/logo-readme.png" alt="Gbcserver-Go logo" width="180">
   <h1>Gbcserver-Go</h1>
   <p>面向 Minecraft Java 服务器的玩家网页、管理和插件服务。</p>
-  <p><a href="README.en.md">English</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">下载与更新日志</a></p>
+  <p><a href="README.en.md">English</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">下载与更新日志</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">轻量便携版（纯插件）</a></p>
 </div>
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态查看和管理员配置功能，并支持白名单与兑换码插件。
@@ -75,3 +75,5 @@ Windows 程序使用自签名代码签名证书。Windows 默认不信任该证�
 ## 获取帮助
 
 请查看 [发布说明](source/deploy/gbcserver-go发布说明.md)、[部署指南](source/deploy/部署说明.md)、[API 对接说明](source/deploy/API接口对接.md)、[插件说明](plugins/gbc-plugin/插件说明.md) 与 [开发协作规范](CONTRIBUTING.md)。
+
+如果只需给单台小型服务器快速部署、不想单独运行 Go 服务端，可使用单 JAR 轻量便携版 [GBCServerPlugin](https://github.com/zhenxun321/gbcserver-plugins)（内嵌 SQLite 与轻量 Web 门户）。
