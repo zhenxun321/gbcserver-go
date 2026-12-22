@@ -2,7 +2,7 @@
   <img src="source/web/images/logo-readme.png" alt="Gbcserver-Go logo" width="180">
   <h1>Gbcserver-Go</h1>
   <p>面向 Minecraft Java 服务器的玩家网页、管理和插件服务。</p>
-  <p><a href="README.en.md">English</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">下载与更新日志</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">轻量便携版（纯插件）</a></p>
+  <p><a href="README.en.md">English</a> | <a href="README_CLOUDFLARE.md">Cloudflare Workers 免费部署</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">下载与更新日志</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">轻量便携版（纯插件）</a></p>
 </div>
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态查看和管理员配置功能，并支持白名单与兑换码插件。

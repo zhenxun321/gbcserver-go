@@ -1,0 +1,59 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gbcserver",
+  "main": "cloudflare/src/index.ts",
+  "compatibility_date": "2025-09-06",
+  "compatibility_flags": ["nodejs_compat"],
+  // 静态前端直接复用 main 分支的 source/web，免费不计入 Worker 请求额度
+  "assets": {
+    "directory": "./source/web",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "run_worker_first": [
+      "/",
+      "/api/*",
+      "/plugin-api/*",
+      "/healthz",
+      "/ports",
+      "/avatars/*",
+      "/items/*",
+      "/admin.html",
+      "/admin.css",
+      "/admin-config.js",
+      "/admin-legacy.js",
+      "/admin-tokens.js",
+      "/i18n-admin.js",
+      "/embed.go"
+    ]
+  },
+  // 单例 SQLite-backed Durable Object（Workers Free 免费支持，提供同步强一致事务与内存态）
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "GBC_STORE",
+        "class_name": "GbcStoreDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["GbcStoreDO"]
+    }
+  ],
+  // 合并为 1 个 Cron Trigger（Free 限 3 个/Worker）：状态监控采样 + 过期会话/租约清理
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "vars": {
+    "APP_VERSION": "1.1.4-cf.1"
+  }
+  // 可选：如已开通 Cloudflare R2（需绑卡，享 10GB 免费额度），取消下方注释即可自动切换为 R2 存图；
+  // 未绑定时自动回退至 SQLite media_blobs（零绑卡开箱即用）。
+  // ,"r2_buckets": [
+  //   {
+  //     "binding": "MEDIA_BUCKET",
+  //     "bucket_name": "gbcserver-media"
+  //   }
+  // ]
+}

@@ -474,6 +474,10 @@
         </div>
         <span class="admin-badge success">已连接</span>
       </div>
+      <div id="cf-hosting-banner" data-cf-only="true" hidden style="margin-bottom: 16px; padding: 12px 16px; border-radius: 10px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); font-size: 13px; line-height: 1.6;">
+        <strong style="display: block; margin-bottom: 4px;">Cloudflare Workers 免费托管模式已激活</strong>
+        <span id="cf-hosting-summary" class="admin-muted">当前运行在 Cloudflare Workers + SQLite Durable Object 架构下，公网插件入口与 HTTPS 均由 Cloudflare 边缘自动接管，无需手动配置本地端口或证书。</span>
+      </div>
       <form id="configForm" class="admin-config-form">
         <fieldset class="admin-config-group">
           <legend>基础服务与运行参数</legend>
@@ -665,8 +669,8 @@
           </div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
-          <legend>SMTP 邮件服务</legend>
+        <fieldset class="admin-config-group" id="mail-config-group">
+          <legend id="mail-config-legend">SMTP 邮件服务</legend>
           <div class="feature-toggle-card wide" data-feature-card="mailEnabled">
             <div class="feature-toggle-header">
               <div class="feature-toggle-copy">
@@ -680,13 +684,17 @@
             </div>
             <div class="feature-toggle-body" data-toggle-body="mailEnabled" hidden>
               <div class="feature-toggle-grid">
-                <div class="admin-field"><label for="mailHost">SMTP 主机</label><input id="mailHost" data-key="mailHost" type="text" placeholder="smtp.example.com"></div>
-                <div class="admin-field"><label for="mailPort">SMTP 端口</label><input id="mailPort" data-key="mailPort" type="number" min="1" max="65535"></div>
-                <div class="admin-field"><label for="mailUsername">SMTP 用户名</label><input id="mailUsername" data-key="mailUsername" type="text"></div>
-                <div class="admin-field"><label for="mailPassword">SMTP 新密码</label><input id="mailPassword" data-key="mailPassword" type="password" autocomplete="new-password" placeholder="留空表示不修改"></div>
+                <div class="admin-field" data-cf-only="true" hidden><label for="mailProvider">HTTP 发信通道（Cloudflare）</label><select id="mailProvider" data-key="mailProvider"><option value="disabled">停用发信</option><option value="resend">Resend API（推荐，免费 3000 封/月）</option><option value="webhook">自定义 HTTP Webhook</option></select></div>
+                <div class="admin-field" data-cf-only="true" hidden><label for="mailApiKey">Resend API Key</label><input id="mailApiKey" data-key="mailApiKey" type="password" autocomplete="new-password" placeholder="re_...（留空表示不修改）"></div>
+                <div class="admin-field wide" data-cf-only="true" hidden><label for="mailWebhookUrl">邮件 Webhook URL</label><input id="mailWebhookUrl" data-key="mailWebhookUrl" type="url" placeholder="https://your-mailer.example.com/send"></div>
+                <div class="admin-field" data-cf-only="true" hidden><label for="mailWebhookSecret">Webhook 密钥（可选）</label><input id="mailWebhookSecret" data-key="mailWebhookSecret" type="password" autocomplete="new-password" placeholder="留空表示不修改"></div>
+                <div class="admin-field" data-smtp-only="true"><label for="mailHost">SMTP 主机</label><input id="mailHost" data-key="mailHost" type="text" placeholder="smtp.example.com"></div>
+                <div class="admin-field" data-smtp-only="true"><label for="mailPort">SMTP 端口</label><input id="mailPort" data-key="mailPort" type="number" min="1" max="65535"></div>
+                <div class="admin-field" data-smtp-only="true"><label for="mailUsername">SMTP 用户名</label><input id="mailUsername" data-key="mailUsername" type="text"></div>
+                <div class="admin-field" data-smtp-only="true"><label for="mailPassword">SMTP 新密码</label><input id="mailPassword" data-key="mailPassword" type="password" autocomplete="new-password" placeholder="留空表示不修改"></div>
                 <div class="admin-field"><label for="mailFromName">发件人名称</label><input id="mailFromName" data-key="mailFromName" type="text"></div>
                 <div class="admin-field"><label for="mailFromAddress">发件地址</label><input id="mailFromAddress" data-key="mailFromAddress" type="email" placeholder="noreply@example.com"></div>
-                <div class="admin-field"><label for="mailSecure">SMTP 安全</label><select id="mailSecure" data-key="mailSecure"><option value="true">开启</option><option value="false">停用</option></select></div>
+                <div class="admin-field" data-smtp-only="true"><label for="mailSecure">SMTP 安全</label><select id="mailSecure" data-key="mailSecure"><option value="true">开启</option><option value="false">停用</option></select></div>
               </div>
               <div class="feature-subpanel" id="mailTemplateSettings">
                 <div class="feature-subpanel-header">

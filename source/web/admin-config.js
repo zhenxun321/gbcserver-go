@@ -2,12 +2,49 @@
   const sessionKey = 'adminSession';
   const clearableConfigKeys = new Set([
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
+    'mailProvider', 'mailWebhookUrl',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
     'trustedProxies', 'pluginAllowedCIDRs', 'pluginPublicBaseURL', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir'
   ]);
   const readOnlyPathConfigKeys = new Set(['staticDir', 'avatarDir', 'tlsCertFile', 'tlsKeyFile']);
   let loadedAdminUsername = '';
+  let lastCloudflareMeta = null;
+
+  function applyDeploymentModeUI(meta) {
+    const mode = meta?.deploymentMode || meta?.config?.deploymentMode;
+    if (mode !== 'cloudflare-workers') return;
+    const mediaMode = meta?.mediaMode || meta?.config?.mediaMode;
+    lastCloudflareMeta = {
+      ...(lastCloudflareMeta || {}),
+      deploymentMode: mode,
+      ...(mediaMode ? { mediaMode } : {}),
+      ...(meta?.quota ? { quota: meta.quota } : {})
+    };
+    document.querySelectorAll('[data-cf-only="true"]').forEach(el => {
+      el.hidden = false;
+    });
+    document.querySelectorAll('[data-smtp-only="true"]').forEach(el => {
+      el.hidden = true;
+    });
+    const mailLegend = document.querySelector('#mail-config-legend');
+    if (mailLegend) mailLegend.textContent = '邮件服务（Cloudflare HTTP 通道）';
+    const summaryEl = document.querySelector('#cf-hosting-summary');
+    if (summaryEl) {
+      const mediaText = lastCloudflareMeta.mediaMode === 'r2'
+        ? 'R2 对象存储（已绑定 MEDIA_BUCKET）'
+        : 'SQLite 内置存储（免绑卡免费模式，总上限 200 MB）';
+      const parts = [
+        `媒体存储：${mediaText}`,
+        'HTTPS 与公网插件入口由 Cloudflare 边缘自动接管，无需配置本地端口/证书'
+      ];
+      const q = lastCloudflareMeta.quota;
+      if (q && typeof q.requests === 'number') {
+        parts.push(`今日估算用量（${q.date || 'UTC'}）：请求 ${q.requests} / ${q.freeRequestLimit || 100000}，写入 ${q.estimatedWrites || 0} / ${q.freeWriteLimit || 100000}`);
+      }
+      summaryEl.textContent = parts.join(' ｜ ');
+    }
+  }
   const form = document.querySelector('#configForm');
   const message = document.querySelector('#message');
   const status = document.querySelector('#admin-config-status');
@@ -183,6 +220,7 @@
       cache: 'no-store',
       headers: { 'X-Admin-Session': currentSession() }
     }), '无法读取双重验证状态');
+    applyDeploymentModeUI(result);
     setTOTPState(Boolean(result.totpEnabled));
     return Boolean(result.totpEnabled);
   }
@@ -754,7 +792,7 @@
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
       }
-      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
+      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'mailApiKey', 'mailWebhookSecret', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
         input.value = '';
         if (key === 'portWebhookSecret') input.type = 'password';
         return;
@@ -773,6 +811,10 @@
     if (password) password.placeholder = translate(values.adminPasswordConfigured ? '留空表示不修改' : '请设置管理员密码');
     if (totp) totp.placeholder = translate(values.adminTOTPConfigured ? '留空表示不修改' : '请填写 TOTP 密钥');
     if (mail) mail.placeholder = translate(values.mailPasswordConfigured ? '留空表示不修改' : 'SMTP 密码');
+    const mailApiKeyInput = form?.querySelector('[data-key="mailApiKey"]');
+    const mailWebhookSecretInput = form?.querySelector('[data-key="mailWebhookSecret"]');
+    if (mailApiKeyInput) mailApiKeyInput.placeholder = translate(values.mailApiKeyConfigured ? '已配置，留空表示不修改' : 're_...');
+    if (mailWebhookSecretInput) mailWebhookSecretInput.placeholder = translate(values.mailWebhookSecretConfigured ? '已配置，留空表示不修改' : '可选 Bearer Token');
     if (portWebhookSecret) portWebhookSecret.placeholder = translate(values.portWebhookSecretConfigured ? '已配置，留空表示不修改' : '请设置或点击随机生成密钥');
     const webhook = form?.querySelector('[data-key="statusAlertWebhookURL"]');
     if (webhook) webhook.placeholder = translate(values.statusAlertWebhookConfigured ? '已配置，留空表示不修改' : 'https://example.com/webhook');
@@ -903,6 +945,7 @@
 
   async function loadConfig() {
     const result = await requestConfig('GET');
+    applyDeploymentModeUI(result);
     fillConfig(result.config || {});
     window.renderPluginListenerStatuses?.(document.querySelector('#config-plugin-listener-status'), result.pluginListeners);
     await refreshTOTPState();
@@ -937,7 +980,7 @@
     form.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
       if (key === 'adminTOTPSecret' || readOnlyPathConfigKeys.has(key)) return;
-      if (key === 'adminPassword' || key === 'mailPassword') {
+      if (key === 'adminPassword' || key === 'mailPassword' || key === 'mailApiKey' || key === 'mailWebhookSecret') {
         if (input.value !== '') values[key] = input.value;
         return;
       }
@@ -1691,6 +1734,7 @@
     if (setupPanel) setupPanel.style.display = 'none';
     try {
       const result = await responseJSON(await fetch('/api/admin/status', { method: 'POST', cache: 'no-store' }), '无法读取管理员状态');
+      applyDeploymentModeUI(result);
       if (result.initialized) {
         if (loginCard) loginCard.style.display = '';
         if (status) status.textContent = '管理员已初始化，请登录。';

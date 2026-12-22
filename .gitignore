@@ -37,6 +37,12 @@ source/package.ps1
 source/.smoke/
 **/node_modules/
 
+# Cloudflare Workers 本地开发与构建产物
+.wrangler/
+.dev.vars
+dist/
+coverage/
+
 # 仅在本机运行时使用的商品图片
 source/web/items/
 
