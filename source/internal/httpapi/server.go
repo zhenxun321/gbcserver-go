@@ -459,6 +459,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/backups/create", s.handleAdminBackupsCreate)
 	s.mux.HandleFunc("/api/admin/backups/download", s.handleAdminBackupsDownload)
 	s.mux.HandleFunc("/api/admin/backups/delete", s.handleAdminBackupsDelete)
+	s.mux.HandleFunc("/api/admin/backups/export", s.handleAdminBackupsExport)
+	s.mux.HandleFunc("/api/admin/backups/import", s.handleAdminBackupsImport)
 	s.mux.HandleFunc("/api/admin/minecraft-items", s.handleAdminMinecraftItems)
 	s.mux.HandleFunc("/api/admin/minecraft-items/sync", s.handleAdminMinecraftItemsSync)
 	s.mux.HandleFunc("/api/admin/minecraft-items/custom", s.handleAdminMinecraftItemsCustom)

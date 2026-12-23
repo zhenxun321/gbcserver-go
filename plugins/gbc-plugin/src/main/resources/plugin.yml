@@ -10,7 +10,14 @@ commands:
     description: Redeem a coupon code.
     usage: /coupon <code>
     permission: coupon.use
+  gbc:
+    description: Manage GBCPlugin configuration.
+    usage: /gbc reload
+    permission: gbc.admin
 permissions:
   coupon.use:
     description: Allows players to redeem coupon codes.
     default: true
+  gbc.admin:
+    description: Allows reloading GBCPlugin configuration.
+    default: op

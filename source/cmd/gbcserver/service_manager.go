@@ -115,7 +115,7 @@ func runControlCommand(action string, args []string) int {
 	if code, stop := parseCommandFlags(flags, args); stop {
 		return code
 	}
-	if action == "stop" && strings.TrimSpace(*dataDir) == "" {
+	if (action == "stop" || action == "reload") && strings.TrimSpace(*dataDir) == "" {
 		cliFprintln(os.Stderr, "--data-dir 不能为空")
 		return 2
 	}
@@ -228,6 +228,26 @@ func runManagedStartWithOptions(dataDir string, tray, strictLocalAdminSetup bool
 			case command := <-commands:
 				if command.Action == "reload" {
 					runtime.stop(false)
+					pendingImport, pendingErr := store.ConsumePendingImport(dataDir)
+					if pendingErr != nil {
+						log.Printf("[BACKUP] 读取待应用导入任务失败: %v", pendingErr)
+					} else if pendingImport != nil {
+						applyErr := store.ApplyStagedImport(
+							*pendingImport,
+							filepath.Join(dataDir, "gbcserver.db"),
+							filepath.Join(dataDir, "avatars"),
+							filepath.Join(dataDir, "web", "items"),
+						)
+						_ = os.RemoveAll(pendingImport.StageDir)
+						if applyErr != nil {
+							log.Printf("[BACKUP] 应用备份导入失败: %v", applyErr)
+						} else {
+							log.Printf("[BACKUP] 已成功应用备份导入（schema=%s, avatars=%d, shopItems=%d, preBackup=%s）",
+								pendingImport.MigratedToSchema, pendingImport.AvatarCount, pendingImport.ShopItemCount, pendingImport.PreImportBackupZip)
+							// 导入了全新数据库后，不沿用旧库快照做配置回滚。
+							lastGoodConfig = nil
+						}
+					}
 					candidateWebArgs, candidatePluginArgs := managedServiceArgs(dataDir, strictLocalAdminSetup)
 					candidateRuntime, startErr := startManagedRuntime(processContext, dataDir, candidateWebArgs, candidatePluginArgs, adminControl, onLogConfigChange)
 					var candidateWebExited bool
@@ -283,6 +303,10 @@ func runManagedStartWithOptions(dataDir string, tray, strictLocalAdminSetup bool
 					continue commandLoop
 				}
 				runtime.stop(false)
+				if command.Action == "restart" {
+					cliFprintln(os.Stdout, "GBC Server 正在重启至新版本。")
+					return exitCodeRestartRequested
+				}
 				if command.Action == "stop" {
 					cliFprintln(os.Stdout, "GBC Server 正在停止。")
 					return 0

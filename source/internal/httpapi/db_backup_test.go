@@ -139,8 +139,21 @@ func TestAdminDatabaseBackupsEndToEnd(t *testing.T) {
 		t.Fatalf("期望 Content-Type application/zip，实际 %q", ct)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(dlRec.Body.Bytes()), int64(dlRec.Body.Len()))
-	if err != nil || len(zr.File) != 1 || zr.File[0].Name != store.BackupEntryName {
-		t.Fatalf("下载内容不是有效的备份 ZIP: err=%v files=%d", err, len(zr.File))
+	if err != nil {
+		t.Fatalf("下载内容不是有效的备份 ZIP: err=%v", err)
+	}
+	hasDB := false
+	hasManifest := false
+	for _, f := range zr.File {
+		switch f.Name {
+		case store.BackupEntryName:
+			hasDB = true
+		case store.BackupManifestEntryName:
+			hasManifest = true
+		}
+	}
+	if !hasDB || !hasManifest {
+		t.Fatalf("下载的完整备份 ZIP 缺少关键条目: hasDB=%v hasManifest=%v files=%d", hasDB, hasManifest, len(zr.File))
 	}
 
 	// 路径穿越必须被拒绝。

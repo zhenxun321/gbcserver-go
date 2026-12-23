@@ -93,6 +93,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
     private final AtomicLong lastPendingPruneAt = new AtomicLong(0L);
     private File deliveryLedgerFile;
     private FileConfiguration deliveryLedger;
+    private volatile Object scheduledHeartbeatTask;
 
     // Folia 兼容反射缓存（普通 Bukkit/Spigot/Paper 下为 false）
     private volatile boolean foliaChecked = false;
@@ -112,44 +113,11 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         reloadConfig();
 
         pluginVersion = getDescription().getVersion();
-        FileConfiguration config = getConfig();
-
-        whitelistEnabled = config.getBoolean("modules.whitelist.enabled", true);
-        couponEnabled = config.getBoolean("modules.coupon.enabled", true);
-        if (!whitelistEnabled && !couponEnabled) {
-            getLogger().warning("modules.whitelist.enabled 和 modules.coupon.enabled 均已关闭，GBCPlugin 无需运行。");
+        String configError = applyLoadedConfig(getConfig(), false);
+        if (configError != null) {
+            getLogger().severe(configError);
             getServer().getPluginManager().disablePlugin(this);
             return;
-        }
-
-        try {
-            apiBase = validateApiUrl(config.getString("api-url", "http://127.0.0.1:18094"));
-        } catch (IllegalArgumentException exception) {
-            getLogger().severe(exception.getMessage());
-            getServer().getPluginManager().disablePlugin(this);
-            return;
-        }
-
-        pluginToken = config.getString("plugin-token", "").trim();
-        if (isBlank(pluginToken) || isPlaceholderToken(pluginToken)) {
-            if (whitelistEnabled) {
-                getLogger().severe("已启用白名单模块，但未配置有效的 plugin-token。");
-                getServer().getPluginManager().disablePlugin(this);
-                return;
-            }
-            getLogger().warning("plugin-token 未配置，兑换请求将被拒绝。");
-        }
-
-        long timeoutSeconds = Math.max(1L, Math.min(10L, config.getLong("request-timeout-seconds", 3)));
-        requestTimeoutMillis = (int) (timeoutSeconds * 1000L);
-        connectTimeoutMillis = (int) (Math.min(2L, timeoutSeconds) * 1000L);
-        maxItemAmount = Math.max(1, config.getInt("modules.coupon.max-item-amount", 2304));
-
-        if (couponEnabled) {
-            deliveryLedgerFile = new File(getDataFolder(), "pending-deliveries.yml");
-            deliveryLedger = deliveryLedgerFile.isFile()
-                    ? YamlConfiguration.loadConfiguration(deliveryLedgerFile)
-                    : new YamlConfiguration();
         }
 
         PluginCommand couponCommand = getCommand("coupon");
@@ -161,28 +129,102 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             return;
         }
 
+        PluginCommand gbcCommand = getCommand("gbc");
+        if (gbcCommand != null) {
+            gbcCommand.setExecutor(this);
+        }
+
         getServer().getPluginManager().registerEvents(this, this);
-
-        heartbeatIntervalSeconds = (int) Math.max(10L, Math.min(300L, config.getLong("modules.whitelist.heartbeat-interval-seconds", 30)));
-        long periodTicks = heartbeatIntervalSeconds * 20L;
-        if (whitelistEnabled) {
-            runSyncTimer(this::scheduleHeartbeat, periodTicks, periodTicks);
-        } else if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
-            runSyncTimer(() -> sendHandshakeAsync(true), periodTicks, periodTicks);
-        }
-
-        if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
-            sendHandshakeAsync(false);
-            syncItemCatalogAsync();
-        }
+        restartBackgroundTasks();
 
         getLogger().info("GBCPlugin v" + pluginVersion + " (protocol " + PLUGIN_PROTOCOL_VERSION + ") 已启用"
                 + " [whitelist=" + whitelistEnabled + ", coupon=" + couponEnabled + "]。");
     }
 
+    private String applyLoadedConfig(FileConfiguration config, boolean isReload) {
+        boolean nextWhitelistEnabled = config.getBoolean("modules.whitelist.enabled", true);
+        boolean nextCouponEnabled = config.getBoolean("modules.coupon.enabled", true);
+        if (!nextWhitelistEnabled && !nextCouponEnabled) {
+            return "modules.whitelist.enabled 和 modules.coupon.enabled 均已关闭，GBCPlugin 无需运行。";
+        }
+
+        final URI nextApiBase;
+        try {
+            nextApiBase = validateApiUrl(config.getString("api-url", "http://127.0.0.1:18094"));
+        } catch (IllegalArgumentException exception) {
+            return exception.getMessage();
+        }
+
+        String nextToken = config.getString("plugin-token", "").trim();
+        if (isBlank(nextToken) || isPlaceholderToken(nextToken)) {
+            if (nextWhitelistEnabled) {
+                return "已启用白名单模块，但未配置有效的 plugin-token。";
+            }
+            getLogger().warning("plugin-token 未配置，兑换请求将被拒绝。");
+        }
+
+        long timeoutSeconds = Math.max(1L, Math.min(10L, config.getLong("request-timeout-seconds", 3)));
+        int nextRequestTimeoutMillis = (int) (timeoutSeconds * 1000L);
+        int nextConnectTimeoutMillis = (int) (Math.min(2L, timeoutSeconds) * 1000L);
+        int nextMaxItemAmount = Math.max(1, config.getInt("modules.coupon.max-item-amount", 2304));
+        int nextHeartbeatIntervalSeconds = (int) Math.max(10L, Math.min(300L, config.getLong("modules.whitelist.heartbeat-interval-seconds", 30)));
+
+        synchronized (stateLock) {
+            whitelistEnabled = nextWhitelistEnabled;
+            couponEnabled = nextCouponEnabled;
+            apiBase = nextApiBase;
+            pluginToken = nextToken;
+            requestTimeoutMillis = nextRequestTimeoutMillis;
+            connectTimeoutMillis = nextConnectTimeoutMillis;
+            maxItemAmount = nextMaxItemAmount;
+            heartbeatIntervalSeconds = nextHeartbeatIntervalSeconds;
+            if (couponEnabled && deliveryLedger == null) {
+                deliveryLedgerFile = new File(getDataFolder(), "pending-deliveries.yml");
+                deliveryLedger = deliveryLedgerFile.isFile()
+                        ? YamlConfiguration.loadConfiguration(deliveryLedgerFile)
+                        : new YamlConfiguration();
+            }
+            if (isReload) {
+                serverHandshaked = false;
+                lastUpgradeWarningAt.set(0L);
+            }
+        }
+        return null;
+    }
+
+    private void restartBackgroundTasks() {
+        cancelHeartbeatTask();
+        long periodTicks = heartbeatIntervalSeconds * 20L;
+        if (whitelistEnabled) {
+            scheduledHeartbeatTask = runSyncTimer(this::scheduleHeartbeat, periodTicks, periodTicks);
+        } else if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
+            scheduledHeartbeatTask = runSyncTimer(() -> sendHandshakeAsync(true), periodTicks, periodTicks);
+        }
+        if (!isBlank(pluginToken) && !isPlaceholderToken(pluginToken)) {
+            sendHandshakeAsync(false);
+            syncItemCatalogAsync();
+        }
+    }
+
+    private void cancelHeartbeatTask() {
+        Object task = scheduledHeartbeatTask;
+        scheduledHeartbeatTask = null;
+        if (task == null) {
+            return;
+        }
+        try {
+            Method cancelMethod = task.getClass().getMethod("cancel");
+            cancelMethod.invoke(task);
+        } catch (Throwable ignored) {
+            // 忽略兼容调度器取消异常
+        }
+    }
+
     @Override
     public void onDisable() {
+        cancelHeartbeatTask();
         serverHandshaked = false;
+        lastUpgradeWarningAt.set(0L);
         pendingLoginAttempts.clear();
         pendingCouponRequests.clear();
         deliveringPlayers.clear();
@@ -495,8 +537,36 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
     // ==================== 兑换码模块命令与账本 ====================
 
+    private boolean handleAdminCommand(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("gbc.admin")) {
+            sender.sendMessage("You do not have permission to run this command.");
+            return true;
+        }
+        if (args.length != 1 || !"reload".equalsIgnoreCase(args[0])) {
+            sender.sendMessage("Usage: /gbc reload");
+            return true;
+        }
+        reloadConfig();
+        String configError = applyLoadedConfig(getConfig(), true);
+        if (configError != null) {
+            sender.sendMessage("GBCPlugin reload failed (kept previous config): " + configError);
+            getLogger().warning("执行 /gbc reload 失败（已保留旧配置）：" + configError);
+            return true;
+        }
+        restartBackgroundTasks();
+        String summary = "GBCPlugin configuration reloaded [whitelist=" + whitelistEnabled
+                + ", coupon=" + couponEnabled
+                + ", heartbeat=" + heartbeatIntervalSeconds + "s].";
+        sender.sendMessage(summary);
+        getLogger().info("已通过 /gbc reload 重载配置并重建后台任务。");
+        return true;
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if ("gbc".equalsIgnoreCase(command.getName())) {
+            return handleAdminCommand(sender, args);
+        }
         if (!couponEnabled) {
             sender.sendMessage("Coupon module is disabled on this server.");
             return true;
@@ -979,7 +1049,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
             URL url = endpoint.toURL();
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");
-            connection.setConnectTimeout(Math.max(connectTimeoutMillis, 2000));
+            connection.setConnectTimeout(Math.max(500, Math.min(connectTimeoutMillis, readTimeoutMs)));
             connection.setReadTimeout(readTimeoutMs);
             connection.setInstanceFollowRedirects(false);
             connection.setDoOutput(true);
@@ -1032,7 +1102,7 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
 
     private void inspectServerVersionHeaders(HttpURLConnection connection) {
         String upgradeRequired = connection.getHeaderField(HEADER_UPGRADE_REQUIRED);
-        if (isBlank(upgradeRequired)) {
+        if (isBlank(upgradeRequired) || !"true".equalsIgnoreCase(upgradeRequired.trim())) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -1271,18 +1341,17 @@ public final class GBCPlugin extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTask(this, task);
     }
 
-    private void runSyncTimer(Runnable task, long delayTicks, long periodTicks) {
+    private Object runSyncTimer(Runnable task, long delayTicks, long periodTicks) {
         if (foliaServer) {
             try {
                 Object scheduler = getGlobalRegionSchedulerMethod.invoke(null);
-                globalRunAtFixedRateMethod.invoke(
+                return globalRunAtFixedRateMethod.invoke(
                         scheduler, this, asTaskConsumer(task), Math.max(1L, delayTicks), Math.max(1L, periodTicks));
-                return;
             } catch (Throwable ignored) {
                 // 回退至标准 Bukkit 调度器
             }
         }
-        Bukkit.getScheduler().runTaskTimer(this, task, delayTicks, periodTicks);
+        return Bukkit.getScheduler().runTaskTimer(this, task, delayTicks, periodTicks);
     }
 
     private static Consumer<Object> asTaskConsumer(final Runnable task) {

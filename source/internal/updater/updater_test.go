@@ -1,0 +1,112 @@
+package updater
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestPlatformTargetMapping(t *testing.T) {
+	cases := []struct {
+		goos, goarch, goarm string
+		want                string
+	}{
+		{"windows", "amd64", "", "windows-amd64"},
+		{"linux", "arm64", "", "linux-arm64-aarch64"},
+		{"linux", "arm", "5", "linux-armv5"},
+		{"linux", "arm", "6", "linux-armv6"},
+		{"linux", "arm", "7", "linux-armv7"},
+		{"darwin", "arm64", "", "darwin-arm64"},
+	}
+	for _, tc := range cases {
+		if got := PlatformTarget(tc.goos, tc.goarch, tc.goarm); got != tc.want {
+			t.Errorf("PlatformTarget(%q,%q,%q)=%q, want %q", tc.goos, tc.goarch, tc.goarm, got, tc.want)
+		}
+	}
+}
+
+func TestDownloadAndApplyUpdateWithSHA256Verification(t *testing.T) {
+	binName := ExpectedBinaryName(runtime.GOOS)
+	newBinContent := []byte("NEW_GBCSERVER_BINARY_V115")
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w, err := zw.Create(binName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(newBinContent); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := zipBuf.Bytes()
+	sumBytes := sha256.Sum256(zipBytes)
+	validHash := hex.EncodeToString(sumBytes[:])
+
+	target := CurrentPlatformTarget()
+	assetName := ExpectedAssetName(target)
+
+	var servedHash = validHash
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  %s\n", servedHash, assetName)
+		case "/" + assetName:
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	fakeExe := filepath.Join(workDir, binName)
+	if err := os.WriteFile(fakeExe, []byte("OLD_GBCSERVER_BINARY"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	match := MatchReleaseAssets([]ReleaseAsset{
+		{Name: assetName, BrowserDownloadURL: srv.URL + "/" + assetName, Size: int64(len(zipBytes))},
+		{Name: ChecksumAssetName, BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt", Size: 128},
+	}, target)
+
+	// 1. 校验和不匹配时必须拒绝替换并保留旧文件
+	servedHash = strings.Repeat("0", 64)
+	if _, err := DownloadAndApplyUpdate(context.Background(), srv.Client(), match, filepath.Join(workDir, "staging"), fakeExe, "test-agent"); err == nil {
+		t.Fatalf("expected sha256 mismatch error")
+	}
+	stillOld, _ := os.ReadFile(fakeExe)
+	if string(stillOld) != "OLD_GBCSERVER_BINARY" {
+		t.Fatalf("binary should remain unchanged on checksum mismatch")
+	}
+
+	// 2. 校验和匹配时应成功替换并保留 .old 备份
+	servedHash = validHash
+	res, err := DownloadAndApplyUpdate(context.Background(), srv.Client(), match, filepath.Join(workDir, "staging"), fakeExe, "test-agent")
+	if err != nil {
+		t.Fatalf("DownloadAndApplyUpdate failed: %v", err)
+	}
+	if res.SHA256 != validHash {
+		t.Fatalf("unexpected hash: %s", res.SHA256)
+	}
+	replaced, err := os.ReadFile(fakeExe)
+	if err != nil || !bytes.Equal(replaced, newBinContent) {
+		t.Fatalf("expected replaced binary content, got %q err=%v", string(replaced), err)
+	}
+	oldBackup, err := os.ReadFile(fakeExe + ".old")
+	if err != nil || string(oldBackup) != "OLD_GBCSERVER_BINARY" {
+		t.Fatalf("expected .old backup binary, got %q err=%v", string(oldBackup), err)
+	}
+}

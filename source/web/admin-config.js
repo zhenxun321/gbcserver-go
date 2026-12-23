@@ -66,11 +66,15 @@
     return '';
   }
 
+  let latestUpdateInfo = null;
+
   function renderUpdateStatus(update) {
+    latestUpdateInfo = update || null;
     const statusEl = document.querySelector('#updateCheckStatus');
     const linkEl = document.querySelector('#updateReleaseLink');
+    const applyBtn = document.querySelector('#applyUpdateNowButton');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.2';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.5';
     if (linkEl) {
       const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
       if (safeURL) {
@@ -81,12 +85,21 @@
         linkEl.hidden = true;
       }
     }
+    if (applyBtn) {
+      applyBtn.hidden = !(update.hasUpdate && update.canSelfUpdate);
+      applyBtn.disabled = Boolean(update.updating);
+    }
+    if (update.updating || update.updateMessage) {
+      statusEl.textContent = update.updateMessage || `正在更新到 ${update.latestTag || '最新版本'}...`;
+      return;
+    }
     if (update.error) {
       statusEl.textContent = `当前版本：${current}（检测失败：${update.error}）`;
       return;
     }
     if (update.hasUpdate && update.latestTag) {
-      statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current}，仅提示不自动升级）`;
+      const assetHint = update.canSelfUpdate && update.assetName ? ` · 可一键更新 (${update.assetName})` : ' · 请前往 Release 手动下载';
+      statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current}${assetHint}）`;
       return;
     }
     if (update.checkedAt) {
@@ -1128,7 +1141,33 @@
         }
       });
 
+      const restoreBtn = document.createElement('button');
+      restoreBtn.type = 'button';
+      restoreBtn.className = 'admin-button secondary';
+      restoreBtn.textContent = '恢复';
+      restoreBtn.addEventListener('click', async () => {
+        const confirmed = typeof window.confirmAdminAction === 'function'
+          ? await window.confirmAdminAction({
+            title: '恢复备份数据',
+            message: `确定从 ${item.filename} 恢复数据？恢复前会自动备份当前完整数据，完成后服务将自动重载。`,
+            confirmText: '确认恢复',
+            tone: 'danger'
+          })
+          : window.confirm(`确定从 ${item.filename} 恢复数据？恢复前会自动备份当前完整数据并自动重载服务。`);
+        if (!confirmed) return;
+        restoreBtn.disabled = true;
+        try {
+          const result = await requestBackups('import', { filename: item.filename });
+          setMessage(result.message || '备份已提交恢复，正在重载服务...');
+          setTimeout(() => window.location.reload(), 2500);
+        } catch (error) {
+          setMessage(error.message);
+          restoreBtn.disabled = false;
+        }
+      });
+
       actions.appendChild(downloadBtn);
+      actions.appendChild(restoreBtn);
       actions.appendChild(deleteBtn);
       row.appendChild(meta);
       row.appendChild(actions);
@@ -1160,6 +1199,135 @@
       if (statusEl) statusEl.textContent = `创建备份失败：${error.message}`;
     } finally {
       button.disabled = false;
+    }
+  });
+
+  document.querySelector('#applyUpdateNowButton')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const targetTag = latestUpdateInfo?.latestTag || '最新版本';
+    const assetName = latestUpdateInfo?.assetName || '';
+    const confirmed = typeof window.confirmAdminAction === 'function'
+      ? await window.confirmAdminAction({
+        title: '确认手动更新服务',
+        message: `即将下载 ${targetTag}${assetName ? ` (${assetName})` : ''}，校验 SHA256SUMS.txt 后替换当前服务端程序并自动重启。是否继续？`,
+        confirmText: '立即更新',
+        tone: 'danger'
+      })
+      : window.confirm(`即将下载 ${targetTag} 并校验 SHA256 后替换程序并重启，是否继续？`);
+    if (!confirmed) return;
+    button.disabled = true;
+    const statusEl = document.querySelector('#updateCheckStatus');
+    if (statusEl) statusEl.textContent = `正在启动更新至 ${targetTag}...`;
+    try {
+      const result = await requestUpdate('apply');
+      if (result.update) renderUpdateStatus(result.update);
+      setMessage(result.message || `已开始下载并校验 ${targetTag}，完成后将自动重启`);
+      let polls = 0;
+      const timer = setInterval(async () => {
+        polls += 1;
+        if (polls > 45) {
+          clearInterval(timer);
+          return;
+        }
+        try {
+          const next = await requestUpdate('status');
+          if (next.update) {
+            renderUpdateStatus(next.update);
+            if (!next.update.updating && next.update.currentVersion && next.update.currentVersion === next.update.latestVersion) {
+              clearInterval(timer);
+              setMessage(`已成功更新到 v${next.update.currentVersion}，正在刷新页面...`);
+              setTimeout(() => window.location.reload(), 1200);
+            }
+          }
+        } catch (_) {
+          if (statusEl) statusEl.textContent = `服务正在重启至 ${targetTag}，请稍候...`;
+        }
+      }, 2000);
+    } catch (error) {
+      setMessage(error.message);
+      if (statusEl) statusEl.textContent = `更新失败：${error.message}`;
+      button.disabled = false;
+    }
+  });
+
+  document.querySelector('#exportDbBackupButton')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const resp = await fetch('/api/admin/backups/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+        body: JSON.stringify({ dbOnly: false })
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.message || '导出完整备份失败');
+      }
+      const disposition = resp.headers.get('Content-Disposition') || '';
+      const match = /filename="([^"]+)"/.exec(disposition);
+      const filename = match ? match[1] : `gbcserver-export-full-${Date.now()}.zip`;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMessage(`完整备份已导出：${filename}`);
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  const importBackupFileInput = document.querySelector('#importDbBackupFile');
+  document.querySelector('#importDbBackupButton')?.addEventListener('click', () => {
+    if (importBackupFileInput) {
+      importBackupFileInput.value = '';
+      importBackupFileInput.click();
+    }
+  });
+
+  importBackupFileInput?.addEventListener('change', async () => {
+    const file = importBackupFileInput.files && importBackupFileInput.files[0];
+    if (!file) return;
+    const confirmed = typeof window.confirmAdminAction === 'function'
+      ? await window.confirmAdminAction({
+        title: '确认导入备份文件',
+        message: `即将导入 ${file.name}（${formatBackupSize(file.size)}）。导入前将自动备份当前完整数据，校验通过后自动重载服务。`,
+        confirmText: '确认导入',
+        tone: 'danger'
+      })
+      : window.confirm(`即将导入 ${file.name}，导入前会自动备份当前数据并重载服务，是否继续？`);
+    if (!confirmed) {
+      importBackupFileInput.value = '';
+      return;
+    }
+    const importBtn = document.querySelector('#importDbBackupButton');
+    const statusEl = document.querySelector('#dbBackupStatus');
+    if (importBtn) importBtn.disabled = true;
+    if (statusEl) statusEl.textContent = `正在上传并校验 ${file.name}...`;
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const resp = await fetch('/api/admin/backups/import', {
+        method: 'POST',
+        headers: { 'X-Admin-Session': currentSession() },
+        body: formData
+      });
+      const result = await responseJSON(resp, '导入备份失败');
+      setMessage(result.message || '备份导入成功，正在重载服务...');
+      if (statusEl) statusEl.textContent = result.message || '备份导入成功，正在重载服务...';
+      setTimeout(() => window.location.reload(), 2500);
+    } catch (error) {
+      setMessage(error.message);
+      if (statusEl) statusEl.textContent = `导入失败：${error.message}`;
+      if (importBtn) importBtn.disabled = false;
+    } finally {
+      importBackupFileInput.value = '';
     }
   });
 
