@@ -2,8 +2,15 @@
   <img src="source/web/images/logo-readme.png" alt="Gbcserver-Go logo" width="180">
   <h1>Gbcserver-Go</h1>
   <p>Player pages, administration, and plugin services for Minecraft Java servers.</p>
-  <p><a href="README.md">简体中文</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">Downloads and changelogs</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">Lightweight Plugin Edition</a></p>
+  <p><a href="README.md">简体中文</a> | <a href="https://github.com/zhenxun321/gbcserver-go/tree/cloudflare">Cloudflare Workers Free Edition</a> | <a href="https://github.com/zhenxun321/gbcserver-go/releases">Downloads and changelogs</a> | <a href="https://github.com/zhenxun321/gbcserver-plugins">Lightweight Plugin Edition</a></p>
 </div>
+
+> [!TIP]
+> **No VPS or reverse proxy?**
+> Try the dedicated [**`cloudflare` branch (Cloudflare Workers Free)**](https://github.com/zhenxun321/gbcserver-go/tree/cloudflare) — zero-server, no-credit-card deployment on Cloudflare Workers Free with SQLite Durable Objects, full `source/web/` reuse, and `GBCPlugin` L2 multi-server compatibility:
+>
+> [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zhenxun321/gbcserver-go/tree/cloudflare)  
+> See the [**`cloudflare` branch guide**](https://github.com/zhenxun321/gbcserver-go/tree/cloudflare) for full setup, custom domain binding, HTTP mail, and `GBCPlugin` configuration.
 
 Gbcserver-Go provides player login, check-ins, a points shop, server status, and administrator settings for Minecraft Java servers. The unified `GBCPlugin` provides whitelist synchronization, coupon redemption, and live item catalog sync.
 

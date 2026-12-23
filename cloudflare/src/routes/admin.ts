@@ -14,6 +14,17 @@ import {
 } from "../auth/crypto";
 import { renderMailTemplate, sendMail, type MailScene } from "../mail/sender";
 import { detectImageFormat, putMedia } from "../media/store";
+import {
+  BACKUP_AVATARS_PREFIX,
+  BACKUP_DATA_ENTRY,
+  BACKUP_FORMAT_VERSION,
+  BACKUP_MANIFEST_ENTRY,
+  BACKUP_SHOP_IMAGES_PREFIX,
+  buildZipArchive,
+  parseBackupArchive,
+  type BackupManifest,
+  type BackupZipEntryInput,
+} from "../backup/archive";
 import type { Env } from "../types";
 import {
   getClientIp,
@@ -622,9 +633,187 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!guard.ok) return guard.response;
     return c.json({
       success: true,
+      enabled: false,
+      items: [],
       backups: [],
       unsupportedInCloudflare: true,
-      message: "Cloudflare Workers Durable Objects SQLite 由平台自动持久化，无需本地文件备份",
+      supportsPortableBackup: true,
+      message: "Cloudflare Workers Durable Objects SQLite 由平台自动持久化；支持随时导出完整跨端备份 ZIP 或导入 gbcserver-go v1.1.5+ 备份包",
+    });
+  });
+
+  // 导出完整跨端备份 ZIP（包含 manifest.json + data.json + avatars/* + shop_images/*，可直接导入 Go 版 v1.1.5+）
+  app.on(["GET", "POST"], "/api/admin/backups/export", async (c) => {
+    const guard = await requireAdminSession(c.req.raw, c.env);
+    if (!guard.ok) return guard.response;
+    const store = getStore(c.env);
+    const appVersion = c.env.APP_VERSION || "1.1.5-cf.1";
+    const snapshot = await store.exportPortableBackupData(appVersion);
+    const now = new Date();
+    const encoder = new TextEncoder();
+
+    const entries: BackupZipEntryInput[] = [
+      {
+        name: BACKUP_DATA_ENTRY,
+        data: encoder.encode(JSON.stringify(snapshot, null, 2) + "\n"),
+        modTime: now,
+      },
+    ];
+
+    let avatarCount = 0;
+    let shopItemCount = 0;
+
+    if (c.env.MEDIA_BUCKET) {
+      const avatarList = await c.env.MEDIA_BUCKET.list({ prefix: "avatars/" });
+      for (const obj of avatarList.objects) {
+        const body = await c.env.MEDIA_BUCKET.get(obj.key);
+        if (!body) continue;
+        const name = obj.key.slice("avatars/".length);
+        if (!name || name.includes("/")) continue;
+        entries.push({
+          name: `${BACKUP_AVATARS_PREFIX}${name}`,
+          data: new Uint8Array(await body.arrayBuffer()),
+          modTime: obj.uploaded ?? now,
+        });
+        avatarCount++;
+      }
+      const itemList = await c.env.MEDIA_BUCKET.list({ prefix: "items/" });
+      for (const obj of itemList.objects) {
+        const body = await c.env.MEDIA_BUCKET.get(obj.key);
+        if (!body) continue;
+        const name = obj.key.slice("items/".length);
+        if (!name || name.includes("/")) continue;
+        entries.push({
+          name: `${BACKUP_SHOP_IMAGES_PREFIX}${name}`,
+          data: new Uint8Array(await body.arrayBuffer()),
+          modTime: obj.uploaded ?? now,
+        });
+        shopItemCount++;
+      }
+    } else {
+      const avatarBlobs = await store.listMediaBlobsByPrefix("avatars/");
+      for (const blob of avatarBlobs) {
+        const name = blob.key.slice("avatars/".length);
+        if (!name || name.includes("/")) continue;
+        entries.push({
+          name: `${BACKUP_AVATARS_PREFIX}${name}`,
+          data: blob.data,
+          modTime: now,
+        });
+        avatarCount++;
+      }
+      const itemBlobs = await store.listMediaBlobsByPrefix("items/");
+      for (const blob of itemBlobs) {
+        const name = blob.key.slice("items/".length);
+        if (!name || name.includes("/")) continue;
+        entries.push({
+          name: `${BACKUP_SHOP_IMAGES_PREFIX}${name}`,
+          data: blob.data,
+          modTime: now,
+        });
+        shopItemCount++;
+      }
+    }
+
+    const manifest: BackupManifest = {
+      formatVersion: BACKUP_FORMAT_VERSION,
+      appVersion,
+      schemaVersion: snapshot.schemaVersion,
+      createdAt: now.getTime(),
+      includesMedia: true,
+      includesPortableData: true,
+      avatarCount,
+      shopItemCount,
+    };
+    entries.push({
+      name: BACKUP_MANIFEST_ENTRY,
+      data: encoder.encode(JSON.stringify(manifest, null, 2) + "\n"),
+      modTime: now,
+    });
+
+    const zipBytes = buildZipArchive(entries);
+    const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+    const filename = `gbcserver-cf-backup-${stamp}.zip`;
+    return new Response(zipBytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Content-Length": String(zipBytes.byteLength),
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+
+  // 导入跨端备份（兼容 Go v1.1.5+ 完整 ZIP、CF 完整 ZIP 或裸 data.json）
+  app.post("/api/admin/backups/import", async (c) => {
+    const guard = await requireAdminSession(c.req.raw, c.env);
+    if (!guard.ok) return guard.response;
+    const store = getStore(c.env);
+
+    const contentType = c.req.header("content-type") || "";
+    let fileBytes: Uint8Array | null = null;
+    if (contentType.includes("multipart/form-data")) {
+      const form = await c.req.formData();
+      const uploaded = form.get("file");
+      if (!uploaded || typeof uploaded === "string") {
+        return c.json({ success: false, message: "请选择要导入的备份文件（.zip 或 .json）" }, 400);
+      }
+      fileBytes = new Uint8Array(await (uploaded as File).arrayBuffer());
+    } else if (contentType.includes("application/zip") || contentType.includes("application/octet-stream")) {
+      fileBytes = new Uint8Array(await c.req.arrayBuffer());
+    } else {
+      const text = await c.req.text();
+      if (!text.trim()) {
+        return c.json({ success: false, message: "导入内容不能为空" }, 400);
+      }
+      fileBytes = new TextEncoder().encode(text);
+    }
+
+    let parsed;
+    try {
+      parsed = await parseBackupArchive(fileBytes);
+    } catch (err) {
+      return c.json({ success: false, message: err instanceof Error ? err.message : "备份解析失败" }, 400);
+    }
+
+    const result = await store.importPortableBackupData(parsed.portableData);
+
+    let restoredAvatars = 0;
+    let restoredShopImages = 0;
+    for (const av of parsed.avatars) {
+      const detected = detectImageFormat(av.data);
+      const putRes = await putMedia(
+        c.env,
+        store,
+        "avatar",
+        av.filename,
+        detected?.contentType || "application/octet-stream",
+        av.data,
+      );
+      if (putRes.ok) restoredAvatars++;
+    }
+    for (const item of parsed.shopImages) {
+      const detected = detectImageFormat(item.data);
+      const putRes = await putMedia(
+        c.env,
+        store,
+        "item",
+        item.filename,
+        detected?.contentType || "application/octet-stream",
+        item.data,
+      );
+      if (putRes.ok) restoredShopImages++;
+    }
+
+    return c.json({
+      success: true,
+      reloading: false,
+      importedTables: result.importedTables,
+      avatarCount: restoredAvatars,
+      shopItemCount: restoredShopImages,
+      sourceSchema: parsed.portableData.schemaVersion || parsed.manifest?.schemaVersion || "",
+      message: "跨端数据备份已成功导入 Cloudflare Workers；会话已刷新，请使用备份中的管理员账号重新登录。",
     });
   });
 
@@ -634,19 +823,55 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     return c.json({
       success: false,
       unsupportedInCloudflare: true,
-      message: "Cloudflare Workers 云端托管模式不支持本地磁盘备份操作",
+      supportsPortableBackup: true,
+      message: "Cloudflare Workers 云端托管模式不支持本地磁盘备份列表操作，请使用「导出完整备份」或「导入/恢复备份」",
     });
   });
 
   app.on(["GET", "POST"], "/api/admin/update", async (c) => {
     const guard = await requireAdminSession(c.req.raw, c.env);
     if (!guard.ok) return guard.response;
+    const currentVersion = c.env.APP_VERSION || "1.1.5-cf.1";
+    const baseCurrent = currentVersion.replace(/-cf\.\d+$/i, "").replace(/^v/i, "");
+    let latestVersion = "";
+    let releaseURL = "";
+    let releaseNotes = "";
+    let updateAvailable = false;
+    let checkMessage = "Cloudflare Workers 版请通过 GitHub 推送或 wrangler deploy 更新部署";
+
+    try {
+      const res = await fetch("https://api.github.com/repos/zhenxun321/gbcserver-go/releases/latest", {
+        headers: {
+          "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
+          Accept: "application/vnd.github+json",
+        },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { tag_name?: string; html_url?: string; body?: string };
+        latestVersion = String(data.tag_name || "").replace(/^v/i, "");
+        releaseURL = String(data.html_url || "");
+        releaseNotes = String(data.body || "");
+        if (latestVersion && compareSemverSimple(latestVersion, baseCurrent) > 0) {
+          updateAvailable = true;
+          checkMessage = `检测到新版本 v${latestVersion}；Cloudflare Workers 版不支持原地二进制替换，请同步代码后通过 GitHub 推送或 wrangler deploy 更新`;
+        } else if (latestVersion) {
+          checkMessage = `当前已是最新核心版本（v${currentVersion}）`;
+        }
+      }
+    } catch {
+      // 网络受限或离线测试环境静默回退
+    }
+
     return c.json({
       success: true,
-      currentVersion: c.env.APP_VERSION || "1.1.4-cf.1",
-      updateAvailable: false,
+      currentVersion,
+      latestVersion,
+      releaseURL,
+      releaseNotes,
+      updateAvailable,
+      canSelfUpdate: false,
       unsupportedInCloudflare: true,
-      message: "Cloudflare Workers 版请通过 GitHub 推送自动更新部署",
+      message: checkMessage,
     });
   });
 
@@ -771,4 +996,16 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       message: "商品图片上传成功",
     });
   });
+}
+
+function compareSemverSimple(a: string, b: string): number {
+  const pa = a.split(/[^0-9]+/).filter(Boolean).map((n) => parseInt(n, 10));
+  const pb = b.split(/[^0-9]+/).filter(Boolean).map((n) => parseInt(n, 10));
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
 }

@@ -27,6 +27,7 @@ import (
 	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
+	"gbcserver/source/internal/updater"
 	"gbcserver/source/web"
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
@@ -34,6 +35,7 @@ import (
 
 func main() {
 	configurePlatformConsole()
+	updater.CleanupOldBinary()
 	// 双击 Windows 程序进入托盘；Linux 直接运行时进入后台服务。
 	if len(os.Args) == 1 {
 		switch runtime.GOOS {
@@ -101,6 +103,10 @@ func runCommand(args []string) int {
 		return runInitDB(args[1:])
 	case "upgrade-db":
 		return runUpgradeDB(args[1:])
+	case "backup":
+		return runBackupCommand(args[1:])
+	case "update":
+		return runUpdateCommand(args[1:])
 	case "compress-images":
 		return runCompressImages(args[1:])
 	default:
@@ -183,7 +189,17 @@ func runUnifiedStart(args []string) int {
 	defer cleanupBackgroundPID(*dataDir)
 	// start 是单一编排入口，同时启动 Web/API、白名单和兑换 listener。
 	// Minecraft JAR 仍由 Leaves/Paper 游戏服加载，不在此进程内执行。
-	return runManagedStartWithOptions(*dataDir, *tray, *strictLocalAdminSetup)
+	exitCode := runManagedStartWithOptions(*dataDir, *tray, *strictLocalAdminSetup)
+	if exitCode == exitCodeRestartRequested {
+		cleanupBackgroundPID(*dataDir)
+		lock.Release()
+		if err := relaunchCurrentExecutable(*dataDir, *tray, *background || os.Getenv("GBCSERVER_DAEMON") == "1", *strictLocalAdminSetup); err != nil {
+			cliFprintln(os.Stderr, "拉起新版本进程失败:", err)
+			return 1
+		}
+		return 0
+	}
+	return exitCode
 }
 
 // runPortCommand 修改数据库中的 Web 端口。端口命令是顶层命令，不属于 start 的启动参数。
@@ -1394,7 +1410,7 @@ func runUpgradeDB(args []string) int {
 		cliFprintln(os.Stderr, "数据库 schema 版本不支持升级:", currentVersion)
 		return 1
 	}
-	err = store.Migrate(ctx, db)
+	result, err := store.BackupAndAutoMigrate(ctx, abs, db)
 	if closeErr := db.Close(); err == nil {
 		err = closeErr
 	}
@@ -1402,7 +1418,14 @@ func runUpgradeDB(args []string) int {
 		cliFprintln(os.Stderr, "升级 SQLite schema 失败:", err)
 		return 1
 	}
-	cliFprintln(os.Stdout, "SQLite schema 已升级到", store.SchemaVersion)
+	if result.Upgraded {
+		if result.BackupPath != "" {
+			cliFprintln(os.Stdout, "已自动备份旧库至", result.BackupPath)
+		}
+		cliFprintln(os.Stdout, "SQLite schema 已升级到", store.SchemaVersion)
+	} else {
+		cliFprintln(os.Stdout, "SQLite schema 已是最新版本", store.SchemaVersion)
+	}
 	return 0
 }
 

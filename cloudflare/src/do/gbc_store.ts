@@ -3150,4 +3150,139 @@ export class GbcStoreDO extends DurableObject<Env> {
     this.trackRequest(expiredAttempts + expiredLeases * 3);
     return { expiredAttempts, expiredLeases, prunedMemory };
   }
+
+  /**
+   * 列出内置 SQLite media_blobs 中指定前缀的所有文件（用于导出完整备份 ZIP）。
+   */
+  async listMediaBlobsByPrefix(prefix: string): Promise<Array<{ key: string; contentType: string; data: Uint8Array }>> {
+    const safePrefix = prefix.trim();
+    const rows = this.sql
+      .exec<{ key: string; content_type: string; data: ArrayBuffer }>(
+        "SELECT key, content_type, data FROM media_blobs WHERE key LIKE ? ORDER BY key ASC",
+        `${safePrefix}%`,
+      )
+      .toArray();
+    return rows.map((row) => ({
+      key: row.key,
+      contentType: row.content_type,
+      data: new Uint8Array(row.data),
+    }));
+  }
+
+  /**
+   * 导出与 gbcserver-go v1.1.5+ 完全兼容的跨端 JSON 数据快照。
+   */
+  async exportPortableBackupData(appVersion: string): Promise<{
+    formatVersion: number;
+    schemaVersion: string;
+    appVersion: string;
+    exportedAt: number;
+    tables: Record<string, Array<Record<string, string | number | null>>>;
+  }> {
+    const tablesToExport = [
+      "schema_migrations",
+      "servers",
+      "server_item_catalogs",
+      "users",
+      "sign_accounts",
+      "sign_history",
+      "user_server_stats",
+      "shop_items",
+      "coupons",
+      "coupon_items",
+      "coupon_usages",
+      "plugin_tokens",
+      "ports",
+      "app_config",
+      "status_samples",
+      "status_alert_state",
+    ];
+    const tables: Record<string, Array<Record<string, string | number | null>>> = {};
+    for (const table of tablesToExport) {
+      const existsRow = this.sql
+        .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table' AND name=?", table)
+        .toArray()[0];
+      if (!existsRow || existsRow.cnt === 0) continue;
+      const rows = this.sql.exec<Record<string, string | number | null>>(`SELECT * FROM ${table}`).toArray();
+      tables[table] = rows;
+    }
+    this.trackRequest(tablesToExport.length);
+    return {
+      formatVersion: 1,
+      schemaVersion: SCHEMA_VERSION,
+      appVersion: appVersion || "1.1.5-cf.1",
+      exportedAt: Date.now(),
+      tables,
+    };
+  }
+
+  /**
+   * 原子导入跨端 JSON 数据快照（兼容 Go 版导出及 CF 版导出）。
+   * 会自动过滤各表不存在的列，并清理内存会话缓存使新数据立即生效。
+   */
+  async importPortableBackupData(snapshot: {
+    tables: Record<string, Array<Record<string, string | number | null>>>;
+  }): Promise<{ importedTables: Record<string, number> }> {
+    const orderedTables = [
+      "servers",
+      "server_item_catalogs",
+      "users",
+      "sign_accounts",
+      "sign_history",
+      "user_server_stats",
+      "shop_items",
+      "coupons",
+      "coupon_items",
+      "coupon_usages",
+      "plugin_tokens",
+      "ports",
+      "app_config",
+      "status_samples",
+      "status_alert_state",
+    ];
+    const importedTables: Record<string, number> = {};
+
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("PRAGMA foreign_keys = OFF");
+      try {
+        for (const table of orderedTables) {
+          const rows = snapshot.tables[table];
+          if (!Array.isArray(rows)) continue;
+
+          const colRows = this.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
+          const allowedCols = new Set(colRows.map((c) => c.name));
+          if (allowedCols.size === 0) continue;
+
+          this.sql.exec(`DELETE FROM ${table}`);
+          let count = 0;
+          for (const row of rows) {
+            if (!row || typeof row !== "object") continue;
+            const cols: string[] = [];
+            const vals: Array<string | number | null> = [];
+            for (const [k, v] of Object.entries(row)) {
+              if (!allowedCols.has(k)) continue;
+              cols.push(k);
+              vals.push(v === undefined ? null : (v as string | number | null));
+            }
+            if (cols.length === 0) continue;
+            const placeholders = cols.map(() => "?").join(", ");
+            this.sql.exec(
+              `INSERT OR REPLACE INTO ${table} (${cols.join(", ")}) VALUES (${placeholders})`,
+              ...vals,
+            );
+            count++;
+          }
+          importedTables[table] = count;
+        }
+      } finally {
+        this.sql.exec("PRAGMA foreign_keys = ON");
+      }
+      this.adminSessions.clear();
+      this.webSessions.clear();
+      this.adminTotpEnrollments.clear();
+    });
+
+    this.trackRequest(Object.values(importedTables).reduce((a, b) => a + b, 1));
+    return { importedTables };
+  }
 }

@@ -93,6 +93,8 @@ Usage: gbcserver <command> [options]
   migrate             Analyze a legacy database; use --target and --apply to import
   init-db             Create and initialize an empty database with --db
   upgrade-db          Upgrade an existing database schema offline with --db
+  backup              Export or import full data backups (database + avatars + shop images)
+  update              Check for GitHub releases and manually update the server binary
   compress-images     Compress existing avatars and shop images; --dry-run previews changes
   web-serve           Run only the web/API service for diagnostics; see command help
   plugin-serve        Run only the private plugin endpoints for diagnostics; see command help
@@ -124,6 +126,8 @@ Global language option before the command: --lang zh-CN|en. Without it, the syst
   migrate             --source 分析旧库；加 --target 与 --apply 后导入新库
   init-db             使用 --db 创建并初始化空数据库
   upgrade-db          使用 --db 离线升级已有数据库结构
+  backup              导出或导入完整数据备份（数据库 + 头像 + 商城图片）
+  update              检测 GitHub 新版本并一键手动更新服务端程序
   compress-images     压缩已有头像和商品图片；支持 --dry-run 预览
   web-serve           单独运行网页/API（诊断用途，选项见子帮助）
   plugin-serve        单独运行内网插件接口（诊断用途，选项见子帮助）
