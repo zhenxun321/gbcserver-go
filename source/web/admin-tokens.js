@@ -122,18 +122,23 @@
       identity.textContent = `${node.name || node.serverId} (${node.serverId})${flagText}`;
 
       const live = document.createElement('span');
+      const tr = (text) => window.GBCI18N?.t(text) || text;
       const rt = node.runtime || {};
       if (rt.online) {
         const ver = [rt.mcVersion, rt.pluginVersion ? `GBC ${rt.pluginVersion}` : ''].filter(Boolean).join(' · ');
-        const ipWarn = rt.ipConflict ? ' · ⚠多IP冲突' : '';
-        live.textContent = `在线 · ${rt.onlinePlayers ?? 0} 人${ver ? ` · ${ver}` : ''}${rt.remoteIp ? ` · ${rt.remoteIp}` : ''}${ipWarn}`;
+        const liveParts = [tr(`在线 · ${rt.onlinePlayers ?? 0} 人`)];
+        if (ver) liveParts.push(ver);
+        if (rt.remoteIp) liveParts.push(rt.remoteIp);
+        if (rt.ipConflict) liveParts.push(tr('⚠多IP冲突'));
+        live.textContent = liveParts.join(' · ');
       } else {
         live.textContent = rt.lastSeenAt ? `离线（上次活跃 ${new Date(rt.lastSeenAt).toLocaleString()}）` : '离线（未握手）';
       }
 
       const meta = document.createElement('span');
-      const cidrText = node.allowedCidrs ? `CIDR: ${node.allowedCidrs}` : 'CIDR: 跟随全局';
-      meta.textContent = `有效令牌 ${node.activeTokens ?? 0} · ${node.hasItemCatalog ? '已同步物品库' : '回退默认物品库'} · ${cidrText}`;
+      const cidrText = node.allowedCidrs ? `CIDR: ${node.allowedCidrs}` : tr('CIDR: 跟随全局');
+      const catalogText = tr(node.hasItemCatalog ? '已同步物品库' : '回退默认物品库');
+      meta.textContent = [tr(`有效令牌 ${node.activeTokens ?? 0}`), catalogText, cidrText].join(' · ');
 
       const actions = document.createElement('div');
       actions.className = 'server-node-actions';
@@ -167,7 +172,7 @@
         try {
           await request(`/api/admin/servers/${encodeURIComponent(node.serverId)}`, 'POST', { action: 'update', enabled: !node.enabled });
           await loadServerNodes();
-          setNodeStatus(`节点 ${node.serverId} 已${node.enabled ? '停用' : '启用'}。`);
+          setNodeStatus(node.enabled ? `节点 ${node.serverId} 已停用。` : `节点 ${node.serverId} 已启用。`);
         } catch (error) {
           setNodeStatus(error.message, true);
         } finally {
@@ -194,7 +199,9 @@
             snippet.textContent = result.snippet || '';
             issuedPanel.hidden = false;
           }
-          setNodeStatus(`已生成节点 ${node.serverId} 的 ${transport === 'public' ? '公网 HTTPS' : '内网'} GBCPlugin 配置片段。`);
+          setNodeStatus(transport === 'public'
+            ? `已生成节点 ${node.serverId} 的公网 HTTPS GBCPlugin 配置片段。`
+            : `已生成节点 ${node.serverId} 的内网 GBCPlugin 配置片段。`);
         } catch (error) {
           setNodeStatus(error.message, true);
         } finally {
@@ -413,7 +420,8 @@
       const issued = result.token;
       const apiURL = transport === 'public' && result.publicURL ? result.publicURL : result.apiURL;
       if (snippet) {
-        snippet.textContent = `# 目标服务器节点: ${result.serverId || targetServerId}\napi-url: ${JSON.stringify(apiURL)}\nplugin-token: ${JSON.stringify(issued.secret)}`;
+        const nodeComment = window.GBCI18N?.t(`# 目标服务器节点: ${result.serverId || targetServerId}`) || `# 目标服务器节点: ${result.serverId || targetServerId}`;
+        snippet.textContent = `${nodeComment}\napi-url: ${JSON.stringify(apiURL)}\nplugin-token: ${JSON.stringify(issued.secret)}`;
       }
       if (issuedPanel) issuedPanel.hidden = false;
       await loadTokens();

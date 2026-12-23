@@ -31,16 +31,16 @@
     if (mailLegend) mailLegend.textContent = '邮件服务（Cloudflare HTTP 通道）';
     const summaryEl = document.querySelector('#cf-hosting-summary');
     if (summaryEl) {
-      const mediaText = lastCloudflareMeta.mediaMode === 'r2'
+      const mediaText = translate(lastCloudflareMeta.mediaMode === 'r2'
         ? 'R2 对象存储（已绑定 MEDIA_BUCKET）'
-        : 'SQLite 内置存储（免绑卡免费模式，总上限 200 MB）';
+        : 'SQLite 内置存储（免绑卡免费模式，总上限 200 MB）');
       const parts = [
-        `媒体存储：${mediaText}`,
-        'HTTPS 与公网插件入口由 Cloudflare 边缘自动接管，无需配置本地端口/证书'
+        translate(`媒体存储：${mediaText}`),
+        translate('HTTPS 与公网插件入口由 Cloudflare 边缘自动接管，无需配置本地端口/证书')
       ];
       const q = lastCloudflareMeta.quota;
       if (q && typeof q.requests === 'number') {
-        parts.push(`今日估算用量（${q.date || 'UTC'}）：请求 ${q.requests} / ${q.freeRequestLimit || 100000}，写入 ${q.estimatedWrites || 0} / ${q.freeWriteLimit || 100000}`);
+        parts.push(translate(`今日估算用量（${q.date || 'UTC'}）：请求 ${q.requests} / ${q.freeRequestLimit || 100000}，写入 ${q.estimatedWrites || 0} / ${q.freeWriteLimit || 100000}`));
       }
       summaryEl.textContent = parts.join(' ｜ ');
     }
@@ -129,7 +129,7 @@
       applyBtn.disabled = Boolean(update.updating);
     }
     if (update.updating || update.updateMessage) {
-      statusEl.textContent = update.updateMessage || `正在更新到 ${update.latestTag || '最新版本'}...`;
+      statusEl.textContent = update.updateMessage || (update.latestTag ? `正在更新到 ${update.latestTag}...` : '正在更新到最新版本...');
       return;
     }
     if (update.error) {
@@ -137,16 +137,24 @@
       return;
     }
     if (update.hasUpdate && update.latestTag) {
-      const assetHint = update.canSelfUpdate && update.assetName ? ` · 可一键更新 (${update.assetName})` : (isCloudflareMode ? ' · 请配置 Cloudflare Deploy Hook 后一键拉取' : ' · 请前往 Release 手动下载');
-      statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current}${assetHint}）`;
+      if (update.canSelfUpdate && update.assetName) {
+        statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current} · 可一键更新 ${update.assetName}）`;
+      } else if (isCloudflareMode) {
+        statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current} · 请配置 Cloudflare Deploy Hook 后一键拉取）`;
+      } else {
+        statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current} · 请前往 Release 手动下载）`;
+      }
       return;
     }
     if (update.checkedAt) {
-      const latestText = update.latestTag ? `，最新 ${update.latestTag}` : '';
-      statusEl.textContent = `当前版本：${current}（已是最新${latestText}）`;
+      statusEl.textContent = update.latestTag
+        ? `当前版本：${current}（已是最新，最新 ${update.latestTag}）`
+        : `当前版本：${current}（已是最新）`;
       return;
     }
-    statusEl.textContent = `当前版本：${current}（${update.enabled === false ? '已停用自动检测' : '等待检测'}）`;
+    statusEl.textContent = update.enabled === false
+      ? `当前版本：${current}（已停用自动检测）`
+      : `当前版本：${current}（等待检测）`;
   }
 
   async function requestServiceControl(action) {
@@ -898,7 +906,8 @@
     const detail = document.createElement('span');
     detail.textContent = failed
       .map(item => {
-        const label = `${item.name || item.key || '插件端口'}${item.address ? ` (${item.address})` : ''}`;
+        const baseLabel = item.name || item.key || translate('插件端口');
+        const label = item.address ? `${baseLabel} (${item.address})` : baseLabel;
         if (item.lastError) return `${label} — ${item.lastError}`;
         return item.listening ? `${label} — 监听中 · 等待 MC 握手` : label;
       })
@@ -940,16 +949,22 @@
 
       const meta = document.createElement('div');
       meta.className = 'plugin-listener-meta';
-      const addrText = item.address ? `监听地址：${item.address}` : '监听地址未配置';
-      const timeText = item.ready
-        ? (item.lastHandshakeAt
-          ? ` · MC 已握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`
-          : (item.readyAt ? ` · 就绪于 ${formatPluginTimestamp(item.readyAt)}` : ''))
-        : (item.lastHandshakeAt
-          ? ` · 上次握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`
-          : (item.failedSince ? ` · ${item.listening ? '等待始于' : '异常始于'} ${formatPluginTimestamp(item.failedSince)}` : ''));
-      const versionText = item.serverVersion ? ` · ${item.serverVersion}` : '';
-      meta.textContent = `${addrText}${timeText}${versionText}`;
+      const addrText = translate(item.address ? `监听地址：${item.address}` : '监听地址未配置');
+      let timeText = '';
+      if (item.ready) {
+        if (item.lastHandshakeAt) timeText = translate(`MC 已握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`);
+        else if (item.readyAt) timeText = translate(`就绪于 ${formatPluginTimestamp(item.readyAt)}`);
+      } else if (item.lastHandshakeAt) {
+        timeText = translate(`上次握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`);
+      } else if (item.failedSince) {
+        timeText = translate(item.listening
+          ? `等待始于 ${formatPluginTimestamp(item.failedSince)}`
+          : `异常始于 ${formatPluginTimestamp(item.failedSince)}`);
+      }
+      const metaParts = [addrText];
+      if (timeText) metaParts.push(timeText);
+      if (item.serverVersion) metaParts.push(item.serverVersion);
+      meta.textContent = metaParts.join(' · ');
       card.append(meta);
 
       if (!item.ready && item.lastError) {
@@ -1097,9 +1112,10 @@
     const listEl = document.querySelector('#dbBackupList');
     const items = Array.isArray(data?.items) ? data.items : [];
     if (statusEl) {
-      const dirText = data?.backupDir ? `目录：${data.backupDir}` : '';
-      const errText = data?.lastError ? `（最近出错：${data.lastError}）` : '';
-      statusEl.textContent = `共 ${items.length} 份备份${dirText ? ` · ${dirText}` : ''}${errText}`;
+      const parts = [translate(`共 ${items.length} 份备份`)];
+      if (data?.backupDir) parts.push(translate(`目录：${data.backupDir}`));
+      if (data?.lastError) parts.push(translate(`最近出错：${data.lastError}`));
+      statusEl.textContent = parts.join(' · ');
     }
     if (!listEl) return;
     listEl.textContent = '';

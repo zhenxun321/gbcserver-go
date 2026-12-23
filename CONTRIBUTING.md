@@ -28,12 +28,21 @@
    - 除 `GET /healthz`、`GET /api/admin/minecraft-items` 与静态资源外，Web/Admin API 默认采用 POST-only（`allowLegacyGetAPI=false`）与请求头 Session（`allowLegacyQuerySession=false`）。
    - 内网插件端口（默认 `127.0.0.1:18094`，旧版独立 `18095` 默认停用）仅允许 loopback/私网/link-local 地址直连，不信任 `X-Forwarded-For`，认证采用每服独立 Bearer Token（推荐 `scope=all`）并绑定 `serverID`。
    - 白名单预登录坚持 fail-closed；兑换码重试必须复用同一个 `requestId` 实现幂等。
-3. **前端与数据库约束**：
+3. **前端、I18N 与媒体约束**：
    - 第三方前端依赖须随包本地化并保留许可证文件，避免运行时拉取不可控外链。
-   - 网页 i18n 仅翻译完整固定文案，不得对动态玩家名、商品名、服务器名执行子串替换。
+   - **I18N 全覆盖红线（强制门禁）**：
+     - 凡新增或修改 `source/web/` 下任意 HTML 页面或前端 JS 的用户可见中文文案（含文本节点、`placeholder`/`title`/`aria-label`/`alt`、弹窗/通知/状态模板），必须在同一轮变更中同步补齐 `source/web/i18n-player.js` 或 `source/web/i18n-admin.js` 的英文词条，并执行 `node scripts/check-i18n.cjs` 确保输出 `Total missing i18n strings: 0`。
+     - 网页 i18n 仅翻译完整固定文案，不得对动态玩家名、商品名、服务器名执行子串替换；禁止在 `${...}` 动态插值中拼接未翻译的中文短语（应拆分为独立完整模板或先调用 `GBCI18N.t(...)`）。
+     - `i18n-admin.js` 中精确词条与具名确认模板（如 `'确认封禁用户'`）必须放在通用兜底模板（`'确认${action}'`）之前，避免截断成中英混杂文案。
+   - **头像与图片上传约束**：
+     - 单玩家仅允许同时存在 1 个头像文件，统一按 `u_<sha256(username)[:12]>_<ts>_<rand>.<ext>` 命名并在写盘前加锁清理该玩家全部历史头像（含旧命名残留），严禁孤儿头像堆积。
+     - 头像上传默认强制压缩与重编码：前端先经 Canvas 缩放到 `<= 256px` 并转 WebP/JPEG，服务端再经 `imageutil.Compress`（`ForceReencode: true`）执行二次压缩校验，禁止直接透传未压缩原图。
    - 涉及账户创建、签到、商城购买、兑换码核销的状态变更必须在单个 SQLite 事务内完成；新增表结构或字段必须通过 `source/internal/store/schema.go` 顺序迁移。
    - 敏感配置（密码哈希、TOTP secret、SMTP 密码、告警 Webhook 地址/密钥/请求头）在读取接口中仅返回 `*Configured` 布尔标志，留空提交保持原值。
-4. **打包与提交禁止项**：
+4. **分支与多端同步规范**：
+   - 本仓库默认主分支为 `main`，所有功能开发、缺陷修复与文档更新必须先在 `main` 完成并通过全量验证。
+   - `main` 变更完成后，须同步至 `cloudflare` 分支并完成 Cloudflare Workers 兼容性适配（包括 D1/R2 差异、CF 专属管理端 UI 的 I18N 覆盖，以及跨平台备份 ZIP `data.json` 双向导入导出兼容）；同步与测试完成后切回 `main`。
+5. **打包与提交禁止项**：
    - 严禁提交运行数据、凭据或密钥（`config.json`、`*.db`、`*.sqlite`、`server.key`、`server.pem`、`*.pfx`、`avatars/`、`source/web/items/`）。
    - 严禁提交本地构建缓存、临时测试目录或仅用于内部运维/交接的文档（已在 `.gitignore` 中排除）。
 
@@ -48,7 +57,7 @@ go fmt ./...
 go vet ./...
 go test ./...
 
-# 2. 前端脚本语法检查（需 Node.js）
+# 2. 前端脚本语法检查与 I18N 覆盖率门禁（需 Node.js）
 node --check web/player.js
 node --check web/admin-legacy.js
 node --check web/admin-config.js
@@ -56,9 +65,12 @@ node --check web/admin-tokens.js
 node --check web/status-page.js
 node --check web/theme.js
 node --check web/i18n.js
+node --check web/i18n-player.js
+node --check web/i18n-admin.js
+cd ..
+node scripts/check-i18n.cjs
 
 # 3. 统一插件打包验证（需 JDK 8+ 与 Maven 3.9+）
-cd ..
 mvn -f plugins/gbc-plugin/pom.xml clean package
 ```
 
@@ -66,6 +78,8 @@ mvn -f plugins/gbc-plugin/pom.xml clean package
 
 为避免文档落后于代码，凡涉及接口增删、配置项变化、插件协议调整、启动命令或版本发布，必须在同一轮变更中核对并同步以下文件：
 
+- [ ] `node scripts/check-i18n.cjs` 通过（`Total missing i18n strings: 0`），中英文切换无漏翻或中英混杂。
+- [ ] `main` 变更已同步至 `cloudflare` 分支（并通过 `npm run typecheck && npm test` 与 `node scripts/check-i18n.cjs`）。
 - [ ] `source/internal/version/version.go` 版本号已更新。
 - [ ] `openapi.yaml` 的 `info.version`、路径、请求/响应体与源码路由（`source/internal/httpapi/server.go`、`source/internal/plugin/handler.go`）一致。
 - [ ] `source/deploy/API接口对接.md` 已同步新增或变更的接口、请求头、错误码与配置字段。

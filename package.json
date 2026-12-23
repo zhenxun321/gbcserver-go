@@ -1,6 +1,6 @@
 {
   "name": "gbcserver-cloudflare",
-  "version": "1.1.5-cf.4",
+  "version": "1.1.5-cf.5",
   "private": true,
   "description": "GBC Server for Cloudflare Workers Free (Hono + SQLite Durable Object + Static Assets)",
   "type": "module",

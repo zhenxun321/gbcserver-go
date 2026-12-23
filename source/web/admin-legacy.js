@@ -2234,11 +2234,11 @@ document.addEventListener('keydown', event => {
 
                 const isBan = action === 'ban';
                 const ok = await window.confirmAdminAction({
-                    title: isBan ? '确认封禁用户' : `确认${actionText}用户`,
+                    title: isBan ? '确认封禁用户' : '确认解封用户',
                     message: isBan
                         ? `确定要封禁用户 ${username} 吗？封禁后该玩家将无法登录网页与服务器。`
-                        : `确定要${actionText}用户 ${username} 吗？`,
-                    confirmText: `确认${actionText}`,
+                        : `确定要解封用户 ${username} 吗？`,
+                    confirmText: isBan ? '确认封禁' : '确认解封',
                     tone: isBan ? 'warning' : 'primary'
                 });
                 if (!ok) {
@@ -2264,10 +2264,10 @@ document.addEventListener('keydown', event => {
                     const data = await response.json();
 
                     if (data.success) {
-                        showNotification(`用户 ${username} 已${actionText}`);
+                        showNotification(isBan ? `用户 ${username} 已封禁` : `用户 ${username} 已解封`);
                         loadAdminUserData();
                     } else {
-                        showNotification(`${actionText}用户失败: ${data.message}`, 'error');
+                        showNotification(isBan ? `封禁用户失败: ${data.message}` : `解封用户失败: ${data.message}`, 'error');
                     }
                 } catch (error) {
                     console.error(`${actionText}用户错误:`, error);
