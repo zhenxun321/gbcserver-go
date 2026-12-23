@@ -2852,6 +2852,7 @@ export class GbcStoreDO extends DurableObject<Env> {
       "portWebhookSecret",
       "statusAlertWebhookURL",
       "statusAlertWebhookHeaders",
+      "cfDeployHookURL",
     ]);
     const defaults: Record<string, string> = {
       adminPath: "/admin",
@@ -2897,6 +2898,7 @@ export class GbcStoreDO extends DurableObject<Env> {
     config.mailApiKeyConfigured = Boolean(map.get("mailApiKey")?.trim());
     config.mailWebhookSecretConfigured = Boolean(map.get("mailWebhookSecret")?.trim());
     config.mailPasswordConfigured = Boolean(map.get("mailPassword")?.trim());
+    config.cfDeployHookConfigured = Boolean(map.get("cfDeployHookURL")?.trim() || this.env.CF_DEPLOY_HOOK_URL?.trim());
     config.deploymentMode = "cloudflare-workers";
     config.mediaMode = this.env.MEDIA_BUCKET ? "r2" : "sqlite-blob";
     return config;
@@ -3154,6 +3156,10 @@ export class GbcStoreDO extends DurableObject<Env> {
   /**
    * 列出内置 SQLite media_blobs 中指定前缀的所有文件（用于导出完整备份 ZIP）。
    */
+  async getCloudflareDeployHookURL(): Promise<string> {
+    return this.getConfigRaw("cfDeployHookURL")?.trim() || this.env.CF_DEPLOY_HOOK_URL?.trim() || "";
+  }
+
   async listMediaBlobsByPrefix(prefix: string): Promise<Array<{ key: string; contentType: string; data: Uint8Array }>> {
     const safePrefix = prefix.trim();
     const rows = this.sql

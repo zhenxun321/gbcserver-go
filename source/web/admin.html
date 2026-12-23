@@ -960,6 +960,7 @@
           <div class="admin-field"><label for="updateCheckEnabled">自动检测 GitHub 更新</label><select id="updateCheckEnabled" data-key="updateCheckEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
           <div class="admin-field"><label for="updateCheckIntervalHours">自动检测间隔（小时）</label><input id="updateCheckIntervalHours" data-key="updateCheckIntervalHours" type="number" min="1" max="168" placeholder="12"></div>
           <div class="admin-field wide"><label for="updateCheckAPIBase">GitHub API 代理/镜像地址（可选）</label><input id="updateCheckAPIBase" data-key="updateCheckAPIBase" type="text" placeholder="留空默认 https://api.github.com；可填自建代理前缀"></div>
+          <div class="admin-field wide" data-cf-only="true" hidden><label for="cfDeployHookURL">Cloudflare Deploy Hook URL（用于一键从 Cloudflare 拉取更新）</label><input id="cfDeployHookURL" data-key="cfDeployHookURL" type="password" autocomplete="new-password" placeholder="https://api.cloudflare.com/client/v4/workers/builds/deploy_hooks/...（留空表示不修改）"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">

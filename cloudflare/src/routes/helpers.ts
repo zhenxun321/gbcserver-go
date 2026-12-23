@@ -188,6 +188,7 @@ const EDITABLE_CONFIG_KEYS = new Set([
   "mailSecure",
   "allowLegacyQuerySession",
   "allowLegacyGetApi",
+  "cfDeployHookURL",
 ]);
 
 export function validateAdminConfigEntry(key: string, rawValue: string): { ok: true; value: string } | { ok: false; error: string } {
@@ -230,6 +231,13 @@ export function validateAdminConfigEntry(key: string, rawValue: string): { ok: t
     }
     return { ok: true, value: lowered };
   }
+  if (key === "cfDeployHookURL") {
+    if (!trimmed) return { ok: true, value: "" };
+    if (!isValidCloudflareDeployHookURL(trimmed)) {
+      return { ok: false, error: "cfDeployHookURL 必须是有效的 Cloudflare Deploy Hook HTTPS 地址（https://api.cloudflare.com/client/v4/...）" };
+    }
+    return { ok: true, value: trimmed };
+  }
   if (key === "mailWebhookUrl" && trimmed && !/^https?:\/\//i.test(trimmed)) {
     return { ok: false, error: "mailWebhookUrl 必须是有效的 HTTP/HTTPS 地址" };
   }
@@ -262,4 +270,18 @@ export function validateAdminConfigEntry(key: string, rawValue: string): { ok: t
     return { ok: true, value: lowered };
   }
   return { ok: true, value: trimmed };
+}
+
+export function isValidCloudflareDeployHookURL(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.hostname.toLowerCase() !== "api.cloudflare.com") return false;
+    if (!parsed.pathname.startsWith("/client/v4/")) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }

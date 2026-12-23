@@ -6,6 +6,7 @@ export interface Env {
   MEDIA_BUCKET?: R2Bucket;
   ADMIN_SETUP_TOKEN?: string;
   APP_VERSION?: string;
+  CF_DEPLOY_HOOK_URL?: string;
 }
 
 export type PluginScope = "whitelist" | "coupon.redeem" | "all";

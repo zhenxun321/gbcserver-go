@@ -122,8 +122,10 @@
         linkEl.hidden = true;
       }
     }
+    const isCloudflareMode = update.deploymentMode === 'cloudflare-workers' || lastCloudflareMeta?.deploymentMode === 'cloudflare-workers';
     if (applyBtn) {
-      applyBtn.hidden = !(update.hasUpdate && update.canSelfUpdate);
+      applyBtn.textContent = isCloudflareMode ? '从 Cloudflare 拉取更新' : '立即手动更新';
+      applyBtn.hidden = isCloudflareMode ? !update.canSelfUpdate : !(update.hasUpdate && update.canSelfUpdate);
       applyBtn.disabled = Boolean(update.updating);
     }
     if (update.updating || update.updateMessage) {
@@ -135,7 +137,7 @@
       return;
     }
     if (update.hasUpdate && update.latestTag) {
-      const assetHint = update.canSelfUpdate && update.assetName ? ` · 可一键更新 (${update.assetName})` : ' · 请前往 Release 手动下载';
+      const assetHint = update.canSelfUpdate && update.assetName ? ` · 可一键更新 (${update.assetName})` : (isCloudflareMode ? ' · 请配置 Cloudflare Deploy Hook 后一键拉取' : ' · 请前往 Release 手动下载');
       statusEl.textContent = `发现新版本：${update.latestTag}（当前 ${current}${assetHint}）`;
       return;
     }
@@ -805,7 +807,7 @@
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
       }
-      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'mailApiKey', 'mailWebhookSecret', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
+      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'mailApiKey', 'mailWebhookSecret', 'cfDeployHookURL', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
         input.value = '';
         if (key === 'portWebhookSecret') input.type = 'password';
         return;
@@ -828,6 +830,8 @@
     const mailWebhookSecretInput = form?.querySelector('[data-key="mailWebhookSecret"]');
     if (mailApiKeyInput) mailApiKeyInput.placeholder = translate(values.mailApiKeyConfigured ? '已配置，留空表示不修改' : 're_...');
     if (mailWebhookSecretInput) mailWebhookSecretInput.placeholder = translate(values.mailWebhookSecretConfigured ? '已配置，留空表示不修改' : '可选 Bearer Token');
+    const cfDeployHookInput = form?.querySelector('[data-key="cfDeployHookURL"]');
+    if (cfDeployHookInput) cfDeployHookInput.placeholder = translate(values.cfDeployHookConfigured ? '已配置，留空表示不修改' : 'https://api.cloudflare.com/client/v4/workers/builds/deploy_hooks/...');
     if (portWebhookSecret) portWebhookSecret.placeholder = translate(values.portWebhookSecretConfigured ? '已配置，留空表示不修改' : '请设置或点击随机生成密钥');
     const webhook = form?.querySelector('[data-key="statusAlertWebhookURL"]');
     if (webhook) webhook.placeholder = translate(values.statusAlertWebhookConfigured ? '已配置，留空表示不修改' : 'https://example.com/webhook');
@@ -993,7 +997,7 @@
     form.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
       if (key === 'adminTOTPSecret' || readOnlyPathConfigKeys.has(key)) return;
-      if (key === 'adminPassword' || key === 'mailPassword' || key === 'mailApiKey' || key === 'mailWebhookSecret') {
+      if (key === 'adminPassword' || key === 'mailPassword' || key === 'mailApiKey' || key === 'mailWebhookSecret' || key === 'cfDeployHookURL') {
         if (input.value !== '') values[key] = input.value;
         return;
       }
@@ -1249,14 +1253,18 @@
     const button = event.currentTarget;
     const targetTag = latestUpdateInfo?.latestTag || '最新版本';
     const assetName = latestUpdateInfo?.assetName || '';
+    const isCloudflareMode = latestUpdateInfo?.deploymentMode === 'cloudflare-workers' || lastCloudflareMeta?.deploymentMode === 'cloudflare-workers';
+    const confirmMsg = isCloudflareMode
+      ? '即将触发 Cloudflare Workers Builds Deploy Hook，从 Cloudflare 侧拉取最新代码并重新构建部署（通常 1–2 分钟生效）。是否继续？'
+      : `即将下载 ${targetTag}${assetName ? ` (${assetName})` : ''}，校验 SHA256SUMS.txt 后替换当前服务端程序并自动重启。是否继续？`;
     const confirmed = typeof window.confirmAdminAction === 'function'
       ? await window.confirmAdminAction({
-        title: '确认手动更新服务',
-        message: `即将下载 ${targetTag}${assetName ? ` (${assetName})` : ''}，校验 SHA256SUMS.txt 后替换当前服务端程序并自动重启。是否继续？`,
-        confirmText: '立即更新',
+        title: isCloudflareMode ? '确认从 Cloudflare 拉取更新' : '确认手动更新服务',
+        message: confirmMsg,
+        confirmText: isCloudflareMode ? '立即拉取部署' : '立即更新',
         tone: 'danger'
       })
-      : window.confirm(`即将下载 ${targetTag} 并校验 SHA256 后替换程序并重启，是否继续？`);
+      : window.confirm(confirmMsg);
     if (!confirmed) return;
     button.disabled = true;
     const statusEl = document.querySelector('#updateCheckStatus');
@@ -1264,7 +1272,11 @@
     try {
       const result = await requestUpdate('apply');
       if (result.update) renderUpdateStatus(result.update);
-      setMessage(result.message || `已开始下载并校验 ${targetTag}，完成后将自动重启`);
+      setMessage(result.message || (isCloudflareMode ? '已触发 Cloudflare 拉取更新并重新部署，通常 1–2 分钟后生效' : `已开始下载并校验 ${targetTag}，完成后将自动重启`));
+      if (isCloudflareMode) {
+        setTimeout(() => { button.disabled = false; }, 5000);
+        return;
+      }
       let polls = 0;
       const timer = setInterval(async () => {
         polls += 1;

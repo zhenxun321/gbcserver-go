@@ -31,6 +31,7 @@ import {
   getStore,
   paramString,
   requireAdminSession,
+  isValidCloudflareDeployHookURL,
   validateAdminConfigEntry,
 } from "./helpers";
 
@@ -831,47 +832,163 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   app.on(["GET", "POST"], "/api/admin/update", async (c) => {
     const guard = await requireAdminSession(c.req.raw, c.env);
     if (!guard.ok) return guard.response;
-    const currentVersion = c.env.APP_VERSION || "1.1.5-cf.1";
-    const baseCurrent = currentVersion.replace(/-cf\.\d+$/i, "").replace(/^v/i, "");
+    const store = getStore(c.env);
+    let action = "status";
+    if (c.req.method === "POST") {
+      try {
+        const body = (await c.req.json()) as { action?: string };
+        if (typeof body?.action === "string" && body.action.trim()) {
+          action = body.action.trim().toLowerCase();
+        }
+      } catch {
+        // 忽略空请求体
+      }
+    }
+
+    const currentVersion = (c.env.APP_VERSION || "1.1.5-cf.2").replace(/^v/i, "");
+    const deployHookURL = await store.getCloudflareDeployHookURL();
+    const canSelfUpdate = Boolean(deployHookURL && isValidCloudflareDeployHookURL(deployHookURL));
+
+    if (action === "apply") {
+      if (!canSelfUpdate) {
+        return c.json(
+          {
+            success: false,
+            message: "尚未配置 Cloudflare Deploy Hook URL。请在 Cloudflare Dashboard（Worker → Settings → Builds → Deploy Hooks）创建触发链接，填入「Cloudflare Deploy Hook URL」并保存（或配置 Worker Secret CF_DEPLOY_HOOK_URL）。",
+          },
+          400,
+        );
+      }
+      try {
+        const hookResp = await fetch(deployHookURL, {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
+          },
+        });
+        if (!hookResp.ok) {
+          const detail = (await hookResp.text()).slice(0, 200);
+          return c.json(
+            {
+              success: false,
+              message: `触发 Cloudflare Deploy Hook 失败（HTTP ${hookResp.status}）${detail ? `: ${detail}` : ""}`,
+            },
+            502,
+          );
+        }
+        const msg = "已触发 Cloudflare Workers Builds 拉取最新代码并重新部署，通常 1–2 分钟后自动生效。";
+        return c.json({
+          success: true,
+          message: msg,
+          update: {
+            currentVersion,
+            latestVersion: "",
+            latestTag: "",
+            hasUpdate: false,
+            canSelfUpdate: true,
+            assetName: "Cloudflare Workers Deploy Hook",
+            releaseUrl: "https://github.com/zhenxun321/gbcserver-go/tree/cloudflare",
+            checkedAt: Date.now(),
+            updating: true,
+            updateMessage: msg,
+            deploymentMode: "cloudflare-workers",
+          },
+        });
+      } catch (err) {
+        return c.json(
+          {
+            success: false,
+            message: `请求 Cloudflare Deploy Hook 失败: ${err instanceof Error ? err.message : "网络错误"}`,
+          },
+          502,
+        );
+      }
+    }
+
     let latestVersion = "";
-    let releaseURL = "";
+    let latestTag = "";
+    let releaseUrl = "https://github.com/zhenxun321/gbcserver-go/tree/cloudflare";
     let releaseNotes = "";
-    let updateAvailable = false;
-    let checkMessage = "Cloudflare Workers 版请通过 GitHub 推送或 wrangler deploy 更新部署";
+    let hasUpdate = false;
+    let checkError = "";
 
     try {
-      const res = await fetch("https://api.github.com/repos/zhenxun321/gbcserver-go/releases/latest", {
-        headers: {
-          "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
-          Accept: "application/vnd.github+json",
+      const pkgRes = await fetch(
+        "https://raw.githubusercontent.com/zhenxun321/gbcserver-go/cloudflare/package.json",
+        {
+          headers: {
+            "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
+            Accept: "application/json",
+          },
         },
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { tag_name?: string; html_url?: string; body?: string };
-        latestVersion = String(data.tag_name || "").replace(/^v/i, "");
-        releaseURL = String(data.html_url || "");
-        releaseNotes = String(data.body || "");
-        if (latestVersion && compareSemverSimple(latestVersion, baseCurrent) > 0) {
-          updateAvailable = true;
-          checkMessage = `检测到新版本 v${latestVersion}；Cloudflare Workers 版不支持原地二进制替换，请同步代码后通过 GitHub 推送或 wrangler deploy 更新`;
-        } else if (latestVersion) {
-          checkMessage = `当前已是最新核心版本（v${currentVersion}）`;
+      );
+      if (pkgRes.ok) {
+        const pkg = (await pkgRes.json()) as { version?: string };
+        if (typeof pkg.version === "string" && pkg.version.trim()) {
+          latestVersion = pkg.version.trim().replace(/^v/i, "");
+          latestTag = `v${latestVersion}`;
         }
       }
     } catch {
-      // 网络受限或离线测试环境静默回退
+      // 回退到 Releases API
     }
+
+    if (!latestVersion) {
+      try {
+        const res = await fetch("https://api.github.com/repos/zhenxun321/gbcserver-go/releases/latest", {
+          headers: {
+            "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
+            Accept: "application/vnd.github+json",
+          },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { tag_name?: string; html_url?: string; body?: string };
+          latestVersion = String(data.tag_name || "").replace(/^v/i, "");
+          latestTag = latestVersion ? `v${latestVersion}` : "";
+          if (data.html_url) releaseUrl = String(data.html_url);
+          releaseNotes = String(data.body || "");
+        }
+      } catch (err) {
+        checkError = err instanceof Error ? err.message : "无法连接 GitHub";
+      }
+    }
+
+    if (latestVersion && compareCloudflareVersions(latestVersion, currentVersion) > 0) {
+      hasUpdate = true;
+    }
+
+    const message = hasUpdate
+      ? canSelfUpdate
+        ? `检测到新版本 ${latestTag}，可点击「从 Cloudflare 拉取更新」触发重新构建部署`
+        : `检测到新版本 ${latestTag}；配置 Cloudflare Deploy Hook 后可一键拉取，或通过 GitHub 推送/wrangler deploy 更新`
+      : canSelfUpdate
+        ? `当前已是最新版本（v${currentVersion}），也可随时点击「从 Cloudflare 拉取更新」手动触发重新部署`
+        : `当前已是最新版本（v${currentVersion}）；配置 Cloudflare Deploy Hook 后可支持在后台一键拉取更新`;
 
     return c.json({
       success: true,
       currentVersion,
       latestVersion,
-      releaseURL,
+      releaseURL: releaseUrl,
       releaseNotes,
-      updateAvailable,
-      canSelfUpdate: false,
-      unsupportedInCloudflare: true,
-      message: checkMessage,
+      updateAvailable: hasUpdate,
+      canSelfUpdate,
+      message,
+      update: {
+        enabled: true,
+        currentVersion,
+        latestVersion,
+        latestTag,
+        hasUpdate,
+        canSelfUpdate,
+        assetName: canSelfUpdate ? "Cloudflare Workers Deploy Hook" : "",
+        releaseUrl,
+        checkedAt: Date.now(),
+        updating: false,
+        error: checkError || undefined,
+        deploymentMode: "cloudflare-workers",
+      },
     });
   });
 
@@ -1007,5 +1124,22 @@ function compareSemverSimple(a: string, b: string): number {
     const vb = pb[i] ?? 0;
     if (va !== vb) return va > vb ? 1 : -1;
   }
+  return 0;
+}
+
+export function compareCloudflareVersions(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const cleaned = raw.trim().replace(/^v/i, "");
+    const [corePart = "", cfPart = ""] = cleaned.split(/-cf\./i);
+    const core = corePart.split(".").map((n) => parseInt(n, 10) || 0);
+    const cf = cfPart ? parseInt(cfPart, 10) || 0 : 0;
+    return { core: [core[0] ?? 0, core[1] ?? 0, core[2] ?? 0] as const, cf };
+  };
+  const va = parse(a);
+  const vb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if (va.core[i] !== vb.core[i]) return va.core[i]! > vb.core[i]! ? 1 : -1;
+  }
+  if (va.cf !== vb.cf) return va.cf > vb.cf ? 1 : -1;
   return 0;
 }
