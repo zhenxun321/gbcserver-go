@@ -1216,7 +1216,8 @@
                 list.forEach(srv => {
                     const opt = document.createElement('option');
                     opt.value = srv.serverId;
-                    opt.textContent = `${srv.name || srv.serverId}${srv.isDefault ? '（默认）' : ''}`;
+                    const defaultSuffix = window.GBCI18N?.t('（默认）') || '（默认）';
+                    opt.textContent = srv.isDefault ? `${srv.name || srv.serverId}${defaultSuffix}` : (srv.name || srv.serverId);
                     select.appendChild(opt);
                 });
                 if ([...select.options].some(opt => opt.value === prev)) {
