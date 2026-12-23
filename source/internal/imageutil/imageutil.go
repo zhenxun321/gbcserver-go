@@ -13,12 +13,14 @@ import (
 
 // Options 控制上传和历史资源压缩的尺寸与 JPEG 质量。
 type Options struct {
-	MaxDimension int
-	JPEGQuality  int
+	MaxDimension  int
+	JPEGQuality   int
+	ForceReencode bool
 }
 
 // Compress 将可解码的 PNG/JPEG 图片缩放并重新编码；WebP 和 GIF 原样保留，避免改变动画或引入额外编解码器。
-// 当压缩结果不更小时返回原始数据，调用方可以直接安全覆盖原文件。
+// 当图片超出 MaxDimension 或设置了 ForceReencode 时始终返回缩放/重编码后的结果；
+// 否则仅在压缩结果更小时返回新数据，调用方可以直接安全覆盖原文件。
 func Compress(data []byte, extension string, options Options) ([]byte, bool, error) {
 	if len(data) == 0 {
 		return nil, false, errors.New("图片为空")
@@ -41,34 +43,31 @@ func Compress(data []byte, extension string, options Options) ([]byte, bool, err
 	if err != nil {
 		return nil, false, err
 	}
+	bounds := decoded.Bounds()
 	limit := options.MaxDimension
-	for {
-		var output bytes.Buffer
-		resized := resizeNearest(decoded, limit)
-		switch extension {
-		case ".jpg", ".jpeg":
-			quality := options.JPEGQuality
-			if quality < 1 || quality > 100 {
-				quality = 82
-			}
-			if err := jpeg.Encode(&output, resized, &jpeg.Options{Quality: quality}); err != nil {
-				return nil, false, err
-			}
-		case ".png":
-			encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
-			if err := encoder.Encode(&output, resized); err != nil {
-				return nil, false, err
-			}
+	needsResize := limit > 0 && (bounds.Dx() > limit || bounds.Dy() > limit)
+
+	var output bytes.Buffer
+	resized := resizeNearest(decoded, limit)
+	switch extension {
+	case ".jpg", ".jpeg":
+		quality := options.JPEGQuality
+		if quality < 1 || quality > 100 {
+			quality = 82
 		}
-		if output.Len() > 0 && output.Len() < len(data) {
-			return output.Bytes(), true, nil
+		if err := jpeg.Encode(&output, resized, &jpeg.Options{Quality: quality}); err != nil {
+			return nil, false, err
 		}
-		bounds := decoded.Bounds()
-		if (bounds.Dx() <= limit && bounds.Dy() <= limit) || limit <= 32 {
-			return data, false, nil
+	case ".png":
+		encoder := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := encoder.Encode(&output, resized); err != nil {
+			return nil, false, err
 		}
-		limit = max(32, limit*3/4)
 	}
+	if output.Len() > 0 && (needsResize || options.ForceReencode || output.Len() < len(data)) {
+		return output.Bytes(), true, nil
+	}
+	return data, false, nil
 }
 
 // DecodeDimensions 读取图片尺寸，用于命令输出和压缩统计。

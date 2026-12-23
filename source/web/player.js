@@ -1908,24 +1908,124 @@
                     .catch(() => { /* ignore */ });
             })();
 
-            document.getElementById('avatar-input').addEventListener('change', function (e) {
-                const file = e.target.files[0];
-                if (!file) return;
+            function estimateDataUrlBytes(dataUrl) {
+                const idx = typeof dataUrl === 'string' ? dataUrl.indexOf(',') : -1;
+                if (idx < 0) return Infinity;
+                const b64 = dataUrl.slice(idx + 1);
+                const padding = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+                return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+            }
 
-                const limit = window.__avatarMaxBytes || (9 * 1024 * 1024);
-                if (file.size > limit) {
-                    const mb = (limit / (1024 * 1024));
-                    showNotification(`头像图片不能超过${mb.toFixed(mb >= 10 ? 0 : 1)}MB`, 'error');
-                    this.value = ''; // 清空文件选择
+            async function loadImageSource(file) {
+                if (typeof createImageBitmap === 'function') {
+                    const bitmap = await createImageBitmap(file);
+                    return {
+                        source: bitmap,
+                        width: bitmap.width,
+                        height: bitmap.height,
+                        cleanup: () => { if (typeof bitmap.close === 'function') bitmap.close(); }
+                    };
+                }
+                const objectUrl = URL.createObjectURL(file);
+                try {
+                    const img = await new Promise((resolve, reject) => {
+                        const el = new Image();
+                        el.onload = () => resolve(el);
+                        el.onerror = () => reject(new Error('无法解析所选图片'));
+                        el.src = objectUrl;
+                    });
+                    return {
+                        source: img,
+                        width: img.naturalWidth || img.width,
+                        height: img.naturalHeight || img.height,
+                        cleanup: () => URL.revokeObjectURL(objectUrl)
+                    };
+                } catch (err) {
+                    URL.revokeObjectURL(objectUrl);
+                    throw err;
+                }
+            }
+
+            async function compressAvatarImage(file, maxBytes) {
+                const loaded = await loadImageSource(file);
+                try {
+                    const srcW = loaded.width || 0;
+                    const srcH = loaded.height || 0;
+                    if (srcW < 1 || srcH < 1) {
+                        throw new Error('图片尺寸无效');
+                    }
+                    const drawAtMaxDim = (maxDim, mime, quality) => {
+                        const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+                        const w = Math.max(1, Math.round(srcW * scale));
+                        const h = Math.max(1, Math.round(srcH * scale));
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        if (!ctx) throw new Error('浏览器不支持图片压缩');
+                        if (mime === 'image/jpeg') {
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillRect(0, 0, w, h);
+                        }
+                        ctx.imageSmoothingEnabled = true;
+                        ctx.imageSmoothingQuality = 'high';
+                        ctx.drawImage(loaded.source, 0, 0, w, h);
+                        return quality !== undefined ? canvas.toDataURL(mime, quality) : canvas.toDataURL(mime);
+                    };
+
+                    // 优先保持 PNG（无损/保留透明通道），默认缩放到最长边 <= 256px
+                    let candidate = drawAtMaxDim(256, 'image/png');
+                    if (estimateDataUrlBytes(candidate) <= maxBytes) {
+                        return candidate;
+                    }
+                    // 若 PNG 体积超过服务端上限（如 Cloudflare SQLite 256KB 模式），自动转为压缩 JPEG 并按需降尺寸
+                    const dims = [256, 192, 160, 128];
+                    const qualities = [0.85, 0.72, 0.58];
+                    for (const dim of dims) {
+                        for (const q of qualities) {
+                            candidate = drawAtMaxDim(dim, 'image/jpeg', q);
+                            if (estimateDataUrlBytes(candidate) <= maxBytes) {
+                                return candidate;
+                            }
+                        }
+                    }
+                    throw new Error('图片压缩后仍超过大小限制，请更换更小的图片');
+                } finally {
+                    loaded.cleanup();
+                }
+            }
+
+            let avatarUploading = false;
+            document.getElementById('avatar-input').addEventListener('change', async function (e) {
+                const inputEl = this;
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                if (avatarUploading) {
+                    showNotification('头像正在上传中，请稍候', 'info');
+                    inputEl.value = '';
                     return;
                 }
 
-                const reader = new FileReader();
-                reader.onload = function (e) {
-                    const base64Image = e.target.result;
+                const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+                if (file.type && !allowedTypes.has(file.type.toLowerCase())) {
+                    showNotification('仅支持 PNG/JPG/JPEG/WebP 格式头像', 'error');
+                    inputEl.value = '';
+                    return;
+                }
 
-                    // 调用后端API上传头像
-                    fetch('/api/uploadAvatar', {
+                const limit = window.__avatarMaxBytes || (9 * 1024 * 1024);
+                const rawMaxBytes = Math.max(limit * 4, 20 * 1024 * 1024);
+                if (file.size > rawMaxBytes) {
+                    const mb = (rawMaxBytes / (1024 * 1024));
+                    showNotification(`原始头像文件不能超过${mb.toFixed(mb >= 10 ? 0 : 1)}MB`, 'error');
+                    inputEl.value = '';
+                    return;
+                }
+
+                avatarUploading = true;
+                try {
+                    const compressedDataUrl = await compressAvatarImage(file, limit);
+                    const response = await fetch('/api/uploadAvatar', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -1933,23 +2033,24 @@
                         },
                         body: JSON.stringify({
                             username: userData.username,
-                            avatar: base64Image
+                            avatar: compressedDataUrl
                         })
-                    })
-                        .then(response => response.json())
-                        .then(data => {
-                            if (data.success) {
-                                // 更新前端显示
-                                document.getElementById('avatar-preview').src = data.avatarUrl;
-                                document.getElementById('user-avatar-img').src = data.avatarUrl;
-                                showNotification('头像更新成功！');
-                            } else {
-                                showNotification(data.message || '头像上传失败', 'error');
-                            }
-                        })
-                        .catch(() => showNotification('头像上传失败', 'error'));
-                };
-                reader.readAsDataURL(file);
+                    });
+                    const data = await response.json().catch(() => ({}));
+                    if (response.ok && data.success && data.avatarUrl) {
+                        document.getElementById('avatar-preview').src = data.avatarUrl;
+                        document.getElementById('user-avatar-img').src = data.avatarUrl;
+                        userData.avatar = data.avatarUrl;
+                        showNotification('头像更新成功！');
+                    } else {
+                        showNotification(data.message || '头像上传失败', 'error');
+                    }
+                } catch (err) {
+                    showNotification((err && err.message) ? err.message : '头像上传失败', 'error');
+                } finally {
+                    avatarUploading = false;
+                    inputEl.value = '';
+                }
             });
 
             // 初始化页面

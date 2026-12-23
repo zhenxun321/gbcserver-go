@@ -41,3 +41,25 @@ func TestCompressPreservesAlreadyCompressedFormats(t *testing.T) {
 		t.Fatalf("GIF 应原样保留: changed=%v err=%v", changed, err)
 	}
 }
+
+func TestCompressSolidOversizedPNGStillResizes(t *testing.T) {
+	// 纯色 800x800 PNG 原始体积很小，压缩后必须仍然缩放到 256x256，不能回退返回超分辨率原图。
+	source := image.NewRGBA(image.Rect(0, 0, 800, 800))
+	for y := 0; y < 800; y++ {
+		for x := 0; x < 800; x++ {
+			source.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+		}
+	}
+	var input bytes.Buffer
+	if err := png.Encode(&input, source); err != nil {
+		t.Fatal(err)
+	}
+	compressed, changed, err := Compress(input.Bytes(), ".png", Options{MaxDimension: 256, ForceReencode: true})
+	if err != nil || !changed {
+		t.Fatalf("超分辨率纯色 PNG 必须缩放重编码: changed=%v err=%v", changed, err)
+	}
+	w, h, err := DecodeDimensions(compressed)
+	if err != nil || w != 256 || h != 256 {
+		t.Fatalf("期望缩放到 256x256，实际 %dx%d err=%v", w, h, err)
+	}
+}

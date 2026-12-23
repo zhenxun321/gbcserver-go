@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -239,4 +240,111 @@ func TestRepairLegacyShopImageReference(t *testing.T) {
 		t.Fatalf("旧商品图片未转换为本地路径: %q", image)
 	}
 	_ = server
+}
+
+func TestUploadAvatarSingleFilePerPlayerAndConcurrentCleanup(t *testing.T) {
+	server, db := testServer(t)
+	server.avatarDir = t.TempDir()
+	server.Config.RateLimitDisabled = true
+	if _, err := db.Exec(`INSERT INTO users(name,name_key,uuid,password_hash,email,email_key,status,join_date,created_at,updated_at)
+		VALUES('AvatarHero','avatarhero','123e4567-e89b-12d3-a456-426614174021','hash','hero@example.invalid','hero@example.invalid','active','2026-01-01',1,1),
+		('OtherPlayer','otherplayer','123e4567-e89b-12d3-a456-426614174022','hash','other@example.invalid','other@example.invalid','active','2026-01-01',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	server.sessions.Put("hero-session", "AvatarHero", time.Now().Add(time.Hour))
+
+	// 预先放置同玩家的残留旧头像与其他玩家的头像
+	staleFile := playerAvatarPrefix("AvatarHero") + "stale_old.png"
+	if err := os.WriteFile(filepath.Join(server.avatarDir, staleFile), []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	otherFile := playerAvatarPrefix("OtherPlayer") + "keep.png"
+	if err := os.WriteFile(filepath.Join(server.avatarDir, otherFile), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造 600x400 JPEG 头像数据
+	sample := image.NewRGBA(image.Rect(0, 0, 600, 400))
+	for y := 0; y < 400; y++ {
+		for x := 0; x < 600; x++ {
+			sample.SetRGBA(x, y, color.RGBA{R: uint8(x % 255), G: uint8(y % 255), B: 180, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, sample, &jpeg.Options{Quality: 92}); err != nil {
+		t.Fatal(err)
+	}
+	jpgDataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpgBuf.Bytes())
+
+	// 并发 6 次上传同一玩家头像
+	var wg sync.WaitGroup
+	errs := make(chan string, 6)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payload, _ := json.Marshal(map[string]string{
+				"username": "AvatarHero",
+				"avatar":   jpgDataURL,
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/uploadAvatar", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Web-Session", "hero-session")
+			res := httptest.NewRecorder()
+			server.ServeHTTP(res, req)
+			if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"success":true`) {
+				errs <- res.Body.String()
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("并发上传 JPEG 头像失败: %s", e)
+	}
+
+	var dbFilename string
+	if err := db.QueryRow("SELECT avatar_filename FROM users WHERE name_key='avatarhero'").Scan(&dbFilename); err != nil {
+		t.Fatal(err)
+	}
+	if dbFilename == "" || !strings.HasSuffix(dbFilename, ".jpg") {
+		t.Fatalf("数据库中头像文件名异常: %q", dbFilename)
+	}
+
+	// 磁盘上 AvatarHero 的头像必须且只能有 1 个，且与 DB 一致；OtherPlayer 的头像必须不受影响
+	entries, err := os.ReadDir(server.avatarDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heroFiles := 0
+	otherFound := false
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == otherFile {
+			otherFound = true
+			continue
+		}
+		if strings.HasPrefix(name, playerAvatarPrefix("AvatarHero")) {
+			heroFiles++
+			if name != dbFilename {
+				t.Fatalf("发现未清理的旧头像文件: %s (db=%s)", name, dbFilename)
+			}
+		}
+	}
+	if heroFiles != 1 {
+		t.Fatalf("期望 AvatarHero 仅有 1 个头像文件，实际 %d 个", heroFiles)
+	}
+	if !otherFound {
+		t.Fatal("其他玩家的头像文件被误删")
+	}
+
+	// 校验落盘头像确实已压缩缩放至 <= 256px
+	rawSaved, err := os.ReadFile(filepath.Join(server.avatarDir, dbFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, h, err := imageutil.DecodeDimensions(rawSaved)
+	if err != nil || w > 256 || h > 256 {
+		t.Fatalf("JPEG 头像未压缩到 256px 以内: %dx%d err=%v", w, h, err)
+	}
 }

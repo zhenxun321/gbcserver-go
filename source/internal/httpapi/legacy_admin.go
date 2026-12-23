@@ -18,7 +18,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -435,6 +434,8 @@ func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Cont
 }
 
 func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context, name string) {
+	s.avatarUploadMu.Lock()
+	defer s.avatarUploadMu.Unlock()
 	var canonical string
 	var avatar sql.NullString
 	err := s.DB.QueryRowContext(ctx, "SELECT name, avatar_filename FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&canonical, &avatar)
@@ -451,11 +452,7 @@ func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除用户失败"})
 		return
 	}
-	if avatar.Valid && s.avatarDir != "" {
-		if base := filepath.Base(strings.TrimSpace(avatar.String)); base != "" && base != "." && base != string(filepath.Separator) {
-			_ = os.Remove(filepath.Join(s.avatarDir, base))
-		}
-	}
+	cleanupPlayerAvatars(s.avatarDir, canonical, "", avatar.String)
 	s.sessions.DeleteUser(canonical)
 	s.invalidateLeaderboardCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "用户已删除"})
@@ -693,11 +690,16 @@ func (s *Server) adminUpdateShopItem(writer http.ResponseWriter, request *http.R
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新商品失败"})
 		return
 	}
+	if current.Image != "" && current.Image != image {
+		s.cleanupOrphanShopImage(request.Context(), current.Image)
+	}
 	s.invalidateShopItemsCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品更新成功", "item": map[string]any{"id": item.ID, "name": item.Name, "itemId": item.ItemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": item.Description, "serverId": serverID, "createdAt": createdAt, "updatedAt": updatedAt}})
 }
 
 func (s *Server) adminDeleteShopItem(writer http.ResponseWriter, ctx context.Context, id string) {
+	var oldImage string
+	_ = s.DB.QueryRowContext(ctx, "SELECT COALESCE(image,'') FROM shop_items WHERE id=?", id).Scan(&oldImage)
 	result, err := s.DB.ExecContext(ctx, "DELETE FROM shop_items WHERE id=?", id)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除商品失败"})
@@ -707,6 +709,9 @@ func (s *Server) adminDeleteShopItem(writer http.ResponseWriter, ctx context.Con
 	if count == 0 {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
 		return
+	}
+	if oldImage != "" {
+		s.cleanupOrphanShopImage(ctx, oldImage)
 	}
 	s.invalidateShopItemsCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品删除成功"})

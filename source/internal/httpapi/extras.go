@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +29,59 @@ import (
 	"gbcserver/source/internal/imageutil"
 )
 
+func playerAvatarPrefix(username string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(username))))
+	return "u_" + hex.EncodeToString(sum[:6]) + "_"
+}
+
+// cleanupPlayerAvatars 删除指定玩家的旧头像及同前缀残留文件，确保单玩家仅存在一个有效头像文件。
+func cleanupPlayerAvatars(avatarDir, username, keepFilename string, extraOld ...string) {
+	if strings.TrimSpace(avatarDir) == "" {
+		return
+	}
+	keepBase := filepath.Base(strings.TrimSpace(keepFilename))
+	for _, old := range extraOld {
+		oldBase := filepath.Base(strings.TrimSpace(old))
+		if oldBase != "" && oldBase != "." && oldBase != string(filepath.Separator) && oldBase != keepBase {
+			_ = os.Remove(filepath.Join(avatarDir, oldBase))
+		}
+	}
+	prefix := playerAvatarPrefix(username)
+	entries, err := os.ReadDir(avatarDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, prefix) && name != keepBase {
+			_ = os.Remove(filepath.Join(avatarDir, name))
+		}
+	}
+}
+
+// cleanupOrphanShopImage 当商品更换图片或被删除后，若旧本地商品图不再被其他商品引用则删除，避免孤儿文件堆积。
+func (s *Server) cleanupOrphanShopImage(ctx context.Context, imageURL string) {
+	if strings.TrimSpace(s.staticDir) == "" {
+		return
+	}
+	normalized, ok := normalizeShopImageForWrite(imageURL)
+	if !ok || !strings.HasPrefix(normalized, "/items/") {
+		return
+	}
+	var refs int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM shop_items WHERE image=?", normalized).Scan(&refs); err != nil || refs > 0 {
+		return
+	}
+	base := filepath.Base(strings.TrimPrefix(normalized, "/items/"))
+	if !safeShopImageFilename(base) {
+		return
+	}
+	_ = os.Remove(filepath.Join(s.staticDir, "items", base))
+}
+
 func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -45,26 +100,84 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	var payload struct {
-		Username string `json:"username"`
-		Avatar   string `json:"avatar"`
-		Session  string `json:"session"`
+
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	var requestedUser string
+	var payloadSession string
+	var data []byte
+	var err error
+
+	if contentType == "multipart/form-data" {
+		r.Body = http.MaxBytesReader(w, r.Body, s.Config.BodyLimitBytes)
+		maxMem := s.Config.BodyLimitBytes
+		if maxMem > 4<<20 {
+			maxMem = 4 << 20
+		}
+		if err := r.ParseMultipartForm(maxMem); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "头像数据不合法或过大"})
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		requestedUser = strings.TrimSpace(r.FormValue("username"))
+		payloadSession = strings.TrimSpace(r.FormValue("session"))
+		if !ok {
+			username, ok = s.sessions.Get(payloadSession)
+		}
+		if !ok || (requestedUser != "" && !strings.EqualFold(username, requestedUser)) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
+			return
+		}
+		file, _, fileErr := r.FormFile("file")
+		if fileErr != nil {
+			file, _, fileErr = r.FormFile("avatar")
+		}
+		if fileErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请选择头像图片文件"})
+			return
+		}
+		defer file.Close()
+		data, err = readUploadedImage(file, s.Config.MaxAvatarBytes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": strings.ReplaceAll(err.Error(), "商品图片", "头像图片")})
+			return
+		}
+	} else {
+		var payload struct {
+			Username string `json:"username"`
+			Avatar   string `json:"avatar"`
+			Session  string `json:"session"`
+		}
+		if err := decodeBody(r, s.Config.BodyLimitBytes, &payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "参数错误"})
+			return
+		}
+		requestedUser = strings.TrimSpace(payload.Username)
+		payloadSession = strings.TrimSpace(payload.Session)
+		if requestedUser == "" || strings.TrimSpace(payload.Avatar) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "参数错误"})
+			return
+		}
+		if !ok {
+			username, ok = s.sessions.Get(payloadSession)
+		}
+		if !ok || !strings.EqualFold(username, requestedUser) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
+			return
+		}
+		prefix, encoded, found := strings.Cut(strings.ToLower(strings.TrimSpace(payload.Avatar)), ";base64,")
+		if !found || encoded == "" || (prefix != "data:image/png" && prefix != "data:image/jpg" && prefix != "data:image/jpeg") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "仅支持 PNG/JPG/JPEG 格式头像"})
+			return
+		}
+		data, err = decodeDataURL(strings.TrimSpace(payload.Avatar), "", s.Config.MaxAvatarBytes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
 	}
-	if err := decodeBody(r, s.Config.BodyLimitBytes, &payload); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "参数错误"})
-		return
-	}
-	if payload.Username == "" || payload.Avatar == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "参数错误"})
-		return
-	}
-	if !ok {
-		username, ok = s.sessions.Get(strings.TrimSpace(payload.Session))
-	}
-	if !ok || !strings.EqualFold(username, payload.Username) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
-		return
-	}
+
 	if _, active, err := s.ensureActiveWebUser(r.Context(), username); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
@@ -72,20 +185,13 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	if !strings.HasPrefix(strings.ToLower(payload.Avatar), "data:image/png;base64,") || len(payload.Avatar) == len("data:image/png;base64,") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "仅支持PNG格式头像（data:image/png;base64,...)"})
+
+	ext := uploadedImageExtension(data)
+	if ext == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "头像不是有效的 PNG/JPEG 图片文件"})
 		return
 	}
-	data, err := decodeDataURL(payload.Avatar, "image/png", s.Config.MaxAvatarBytes)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
-		return
-	}
-	if len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "头像不是有效的PNG文件"})
-		return
-	}
-	compressed, _, err := imageutil.Compress(data, ".png", imageutil.Options{MaxDimension: 256, JPEGQuality: 82})
+	compressed, _, err := imageutil.Compress(data, ext, imageutil.Options{MaxDimension: 256, JPEGQuality: 80, ForceReencode: true})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "头像图片无法解码"})
 		return
@@ -95,13 +201,23 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "头像目录未配置"})
 		return
 	}
+	if err := os.MkdirAll(s.avatarDir, 0o750); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
+		return
+	}
+
+	// 串行化头像替换：读旧头像 -> 写新头像 -> 更新 DB -> 清理该玩家全部旧头像，彻底避免并发产生多头像。
+	s.avatarUploadMu.Lock()
+	defer s.avatarUploadMu.Unlock()
+
 	var oldAvatar sql.NullString
 	_ = s.DB.QueryRowContext(r.Context(), "SELECT avatar_filename FROM users WHERE name_key=?", strings.ToLower(username)).Scan(&oldAvatar)
-	name, err := randomFilename(".png")
+	randPart, err := randomFilename(ext)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
 	}
+	name := playerAvatarPrefix(username) + randPart
 	path := filepath.Join(s.avatarDir, name)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
@@ -112,11 +228,7 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
 	}
-	if oldAvatar.Valid {
-		if oldBase := filepath.Base(strings.TrimSpace(oldAvatar.String)); oldBase != "" && oldBase != "." && oldBase != string(filepath.Separator) && oldBase != name {
-			_ = os.Remove(filepath.Join(s.avatarDir, oldBase))
-		}
-	}
+	cleanupPlayerAvatars(s.avatarDir, username, name, oldAvatar.String)
 	s.invalidateLeaderboardCache()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "avatarUrl": "/avatars/" + name})
 }
@@ -135,9 +247,13 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	var data []byte
 	if contentType == "multipart/form-data" {
-		// multipart 是新的首选上传方式；限制整包大小，避免先把超大请求读入内存。
+		// multipart 是新的首选上传方式；限制整包大小与内存缓冲，避免先把超大请求读入内存。
 		r.Body = http.MaxBytesReader(w, r.Body, s.Config.BodyLimitBytes)
-		if err := r.ParseMultipartForm(s.Config.BodyLimitBytes); err != nil {
+		maxMem := s.Config.BodyLimitBytes
+		if maxMem > 4<<20 {
+			maxMem = 4 << 20
+		}
+		if err := r.ParseMultipartForm(maxMem); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "商品图片数据不合法或过大"})
 			return
 		}
@@ -187,7 +303,7 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "仅支持 PNG/JPG/JPEG 图片"})
 		return
 	}
-	compressed, _, err := imageutil.Compress(data, ext, imageutil.Options{MaxDimension: 512, JPEGQuality: 82})
+	compressed, _, err := imageutil.Compress(data, ext, imageutil.Options{MaxDimension: 512, JPEGQuality: 82, ForceReencode: true})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "商品图片无法解码"})
 		return

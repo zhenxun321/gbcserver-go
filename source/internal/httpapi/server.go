@@ -205,6 +205,7 @@ type Server struct {
 	publicPluginHandler      *plugin.Handler
 	adminSetupMu             sync.Mutex
 	adminConfigMu            sync.RWMutex
+	avatarUploadMu           sync.Mutex
 	failureMu                sync.Mutex
 	adminFailures            map[string]adminFailure
 	webFailureMu             sync.Mutex
