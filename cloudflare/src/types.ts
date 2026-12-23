@@ -7,6 +7,9 @@ export interface Env {
   ADMIN_SETUP_TOKEN?: string;
   APP_VERSION?: string;
   CF_DEPLOY_HOOK_URL?: string;
+  CF_GITHUB_REPO?: string;
+  CF_GITHUB_BRANCH?: string;
+  CF_GITHUB_TOKEN?: string;
 }
 
 export type PluginScope = "whitelist" | "coupon.redeem" | "all";

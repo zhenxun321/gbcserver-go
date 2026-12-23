@@ -200,7 +200,7 @@ Cloudflare Workers 运行时不支持传统 25/465/587 原始 TCP SMTP 连接。
 | 密码哈希 | bcrypt | Web Crypto PBKDF2-SHA256（旧 bcrypt 账号会自动提示重置密码） |
 | 服务器状态页探活（`/api/serverStatus`） | 支持 MC 协议与外部 API 定时探活 | 默认关闭外部探活（避免消耗免费版子请求额度）；定时触发器 `*/5 * * * *` 仅执行过期租约与内存维护清理 |
 | 完整备份导入导出 | 支持（ZIP 含 SQLite + `data.json` + 媒体） | 支持导出/导入跨端完整 ZIP（含 `data.json` + 媒体），与 Go v1.1.5+ 双向互通 |
-| 手动更新 | 一键下载 Release ZIP 校验 SHA256 原地替换重启 | 支持配置 **Cloudflare Deploy Hook URL**（后台或 `CF_DEPLOY_HOOK_URL` Secret），点击「从 Cloudflare 拉取更新」直接触发 Cloudflare Builds 重新拉取部署 |
+| 手动更新 | 一键下载 Release ZIP 校验 SHA256 原地替换重启 | 支持 **GitHub 上游同步**（配置 `cfGithubRepo` + `cfGithubToken`，Fork 自动 `merge-upstream`，独立副本自动触发 `sync-cloudflare.yml`）与 **Cloudflare Deploy Hook** 双通道，点击「拉取更新并部署」一键从 GitHub/Cloudflare 拉取更新 |
 
 ---
 

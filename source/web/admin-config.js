@@ -2,7 +2,7 @@
   const sessionKey = 'adminSession';
   const clearableConfigKeys = new Set([
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
-    'mailProvider', 'mailWebhookUrl',
+    'mailProvider', 'mailWebhookUrl', 'cfGithubRepo', 'cfGithubBranch',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
     'trustedProxies', 'pluginAllowedCIDRs', 'pluginPublicBaseURL', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir'
@@ -124,7 +124,7 @@
     }
     const isCloudflareMode = update.deploymentMode === 'cloudflare-workers' || lastCloudflareMeta?.deploymentMode === 'cloudflare-workers';
     if (applyBtn) {
-      applyBtn.textContent = isCloudflareMode ? '从 Cloudflare 拉取更新' : '立即手动更新';
+      applyBtn.textContent = isCloudflareMode ? '拉取更新并部署' : '立即手动更新';
       applyBtn.hidden = isCloudflareMode ? !update.canSelfUpdate : !(update.hasUpdate && update.canSelfUpdate);
       applyBtn.disabled = Boolean(update.updating);
     }
@@ -807,7 +807,7 @@
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
       }
-      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'mailApiKey', 'mailWebhookSecret', 'cfDeployHookURL', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
+      if (['adminPassword', 'adminTOTPSecret', 'mailPassword', 'mailApiKey', 'mailWebhookSecret', 'cfDeployHookURL', 'cfGithubToken', 'portWebhookSecret', 'statusAlertWebhookURL', 'statusAlertWebhookHeaders'].includes(key)) {
         input.value = '';
         if (key === 'portWebhookSecret') input.type = 'password';
         return;
@@ -832,6 +832,8 @@
     if (mailWebhookSecretInput) mailWebhookSecretInput.placeholder = translate(values.mailWebhookSecretConfigured ? '已配置，留空表示不修改' : '可选 Bearer Token');
     const cfDeployHookInput = form?.querySelector('[data-key="cfDeployHookURL"]');
     if (cfDeployHookInput) cfDeployHookInput.placeholder = translate(values.cfDeployHookConfigured ? '已配置，留空表示不修改' : 'https://api.cloudflare.com/client/v4/workers/builds/deploy_hooks/...');
+    const cfGithubTokenInput = form?.querySelector('[data-key="cfGithubToken"]');
+    if (cfGithubTokenInput) cfGithubTokenInput.placeholder = translate(values.cfGithubTokenConfigured ? '已配置，留空表示不修改' : 'github_pat_...');
     if (portWebhookSecret) portWebhookSecret.placeholder = translate(values.portWebhookSecretConfigured ? '已配置，留空表示不修改' : '请设置或点击随机生成密钥');
     const webhook = form?.querySelector('[data-key="statusAlertWebhookURL"]');
     if (webhook) webhook.placeholder = translate(values.statusAlertWebhookConfigured ? '已配置，留空表示不修改' : 'https://example.com/webhook');
@@ -997,7 +999,7 @@
     form.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
       if (key === 'adminTOTPSecret' || readOnlyPathConfigKeys.has(key)) return;
-      if (key === 'adminPassword' || key === 'mailPassword' || key === 'mailApiKey' || key === 'mailWebhookSecret' || key === 'cfDeployHookURL') {
+      if (key === 'adminPassword' || key === 'mailPassword' || key === 'mailApiKey' || key === 'mailWebhookSecret' || key === 'cfDeployHookURL' || key === 'cfGithubToken') {
         if (input.value !== '') values[key] = input.value;
         return;
       }
@@ -1255,7 +1257,7 @@
     const assetName = latestUpdateInfo?.assetName || '';
     const isCloudflareMode = latestUpdateInfo?.deploymentMode === 'cloudflare-workers' || lastCloudflareMeta?.deploymentMode === 'cloudflare-workers';
     const confirmMsg = isCloudflareMode
-      ? '即将触发 Cloudflare Workers Builds Deploy Hook，从 Cloudflare 侧拉取最新代码并重新构建部署（通常 1–2 分钟生效）。是否继续？'
+      ? `即将通过 ${assetName || 'GitHub / Cloudflare'} 拉取最新更新并触发重新构建部署（通常 1–2 分钟生效）。是否继续？`
       : `即将下载 ${targetTag}${assetName ? ` (${assetName})` : ''}，校验 SHA256SUMS.txt 后替换当前服务端程序并自动重启。是否继续？`;
     const confirmed = typeof window.confirmAdminAction === 'function'
       ? await window.confirmAdminAction({

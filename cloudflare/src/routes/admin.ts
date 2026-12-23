@@ -32,6 +32,8 @@ import {
   paramString,
   requireAdminSession,
   isValidCloudflareDeployHookURL,
+  isValidGitBranchName,
+  isValidGitHubRepoSlug,
   validateAdminConfigEntry,
 } from "./helpers";
 
@@ -845,65 +847,155 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       }
     }
 
-    const currentVersion = (c.env.APP_VERSION || "1.1.5-cf.2").replace(/^v/i, "");
-    const deployHookURL = await store.getCloudflareDeployHookURL();
-    const canSelfUpdate = Boolean(deployHookURL && isValidCloudflareDeployHookURL(deployHookURL));
+    const currentVersion = (c.env.APP_VERSION || "1.1.5-cf.3").replace(/^v/i, "");
+    const updCfg = await store.getCloudflareUpdateConfig();
+    const hasDeployHook = Boolean(updCfg.deployHookURL && isValidCloudflareDeployHookURL(updCfg.deployHookURL));
+    const hasGithubSync = Boolean(
+      updCfg.githubRepo &&
+        isValidGitHubRepoSlug(updCfg.githubRepo) &&
+        isValidGitBranchName(updCfg.githubBranch || "cloudflare") &&
+        updCfg.githubToken,
+    );
+    const canSelfUpdate = hasDeployHook || hasGithubSync;
+    const updateChannelLabel =
+      hasGithubSync && hasDeployHook
+        ? `GitHub 上游同步 (${updCfg.githubRepo}) + Cloudflare Deploy Hook`
+        : hasGithubSync
+          ? `GitHub 上游同步 (${updCfg.githubRepo})`
+          : hasDeployHook
+            ? "Cloudflare Workers Deploy Hook"
+            : "";
 
     if (action === "apply") {
       if (!canSelfUpdate) {
         return c.json(
           {
             success: false,
-            message: "尚未配置 Cloudflare Deploy Hook URL。请在 Cloudflare Dashboard（Worker → Settings → Builds → Deploy Hooks）创建触发链接，填入「Cloudflare Deploy Hook URL」并保存（或配置 Worker Secret CF_DEPLOY_HOOK_URL）。",
+            message: "尚未配置更新通道。请填写「GitHub 同步仓库 + Token」（从上游 GitHub 拉取更新）或「Cloudflare Deploy Hook URL」（触发 Cloudflare 重新部署），保存后再试。",
           },
           400,
         );
       }
-      try {
-        const hookResp = await fetch(deployHookURL, {
-          method: "POST",
-          redirect: "error",
-          headers: {
-            "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
-          },
-        });
-        if (!hookResp.ok) {
-          const detail = (await hookResp.text()).slice(0, 200);
+
+      const steps: string[] = [];
+
+      if (hasGithubSync) {
+        const ghHeaders = {
+          Authorization: `Bearer ${updCfg.githubToken}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        };
+        const branch = updCfg.githubBranch || "cloudflare";
+        try {
+          // 1) 优先调用 GitHub Fork 上游同步 API（适用于 Fork 仓库）
+          const mergeResp = await fetch(`https://api.github.com/repos/${updCfg.githubRepo}/merge-upstream`, {
+            method: "POST",
+            headers: ghHeaders,
+            body: JSON.stringify({ branch }),
+          });
+          if (mergeResp.ok) {
+            const mergeData = (await mergeResp.json().catch(() => ({}))) as { message?: string };
+            steps.push(`GitHub 上游同步完成（${mergeData.message || branch}）`);
+          } else if (mergeResp.status === 404 || mergeResp.status === 422) {
+            // 2) 非 Fork 仓库（如 Deploy to Cloudflare 创建的独立副本）：回退触发 sync-cloudflare.yml workflow
+            const dispatchResp = await fetch(
+              `https://api.github.com/repos/${updCfg.githubRepo}/actions/workflows/sync-cloudflare.yml/dispatches`,
+              {
+                method: "POST",
+                headers: ghHeaders,
+                body: JSON.stringify({
+                  ref: branch,
+                  inputs: {
+                    upstream_repo: "zhenxun321/gbcserver-go",
+                    upstream_branch: "cloudflare",
+                  },
+                }),
+              },
+            );
+            if (dispatchResp.ok || dispatchResp.status === 204) {
+              steps.push(`已触发 GitHub Actions 从上游拉取 ${branch} 分支`);
+            } else {
+              const errDetail = (await dispatchResp.text()).slice(0, 200);
+              return c.json(
+                {
+                  success: false,
+                  message: `GitHub 拉取上游更新失败（HTTP ${dispatchResp.status}；请确认 Token 具备 Contents & Actions 写权限）${errDetail ? `: ${errDetail}` : ""}`,
+                },
+                502,
+              );
+            }
+          } else {
+            const errDetail = (await mergeResp.text()).slice(0, 200);
+            return c.json(
+              {
+                success: false,
+                message: `GitHub merge-upstream 失败（HTTP ${mergeResp.status}）${errDetail ? `: ${errDetail}` : ""}`,
+              },
+              502,
+            );
+          }
+        } catch (err) {
           return c.json(
             {
               success: false,
-              message: `触发 Cloudflare Deploy Hook 失败（HTTP ${hookResp.status}）${detail ? `: ${detail}` : ""}`,
+              message: `连接 GitHub API 失败: ${err instanceof Error ? err.message : "网络错误"}`,
             },
             502,
           );
         }
-        const msg = "已触发 Cloudflare Workers Builds 拉取最新代码并重新部署，通常 1–2 分钟后自动生效。";
-        return c.json({
-          success: true,
-          message: msg,
-          update: {
-            currentVersion,
-            latestVersion: "",
-            latestTag: "",
-            hasUpdate: false,
-            canSelfUpdate: true,
-            assetName: "Cloudflare Workers Deploy Hook",
-            releaseUrl: "https://github.com/zhenxun321/gbcserver-go/tree/cloudflare",
-            checkedAt: Date.now(),
-            updating: true,
-            updateMessage: msg,
-            deploymentMode: "cloudflare-workers",
-          },
-        });
-      } catch (err) {
-        return c.json(
-          {
-            success: false,
-            message: `请求 Cloudflare Deploy Hook 失败: ${err instanceof Error ? err.message : "网络错误"}`,
-          },
-          502,
-        );
       }
+
+      if (hasDeployHook) {
+        try {
+          const hookResp = await fetch(updCfg.deployHookURL, {
+            method: "POST",
+            redirect: "error",
+            headers: {
+              "User-Agent": `gbcserver-cloudflare/${currentVersion}`,
+            },
+          });
+          if (!hookResp.ok) {
+            const detail = (await hookResp.text()).slice(0, 200);
+            return c.json(
+              {
+                success: false,
+                message: `触发 Cloudflare Deploy Hook 失败（HTTP ${hookResp.status}）${detail ? `: ${detail}` : ""}`,
+              },
+              502,
+            );
+          }
+          steps.push("已触发 Cloudflare Workers Builds 重新部署");
+        } catch (err) {
+          return c.json(
+            {
+              success: false,
+              message: `请求 Cloudflare Deploy Hook 失败: ${err instanceof Error ? err.message : "网络错误"}`,
+            },
+            502,
+          );
+        }
+      }
+
+      const msg = `${steps.join("；")}，通常 1–2 分钟后自动生效。`;
+      return c.json({
+        success: true,
+        message: msg,
+        update: {
+          currentVersion,
+          latestVersion: "",
+          latestTag: "",
+          hasUpdate: false,
+          canSelfUpdate: true,
+          assetName: updateChannelLabel,
+          releaseUrl: "https://github.com/zhenxun321/gbcserver-go/tree/cloudflare",
+          checkedAt: Date.now(),
+          updating: true,
+          updateMessage: msg,
+          deploymentMode: "cloudflare-workers",
+        },
+      });
     }
 
     let latestVersion = "";
@@ -960,11 +1052,11 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
 
     const message = hasUpdate
       ? canSelfUpdate
-        ? `检测到新版本 ${latestTag}，可点击「从 Cloudflare 拉取更新」触发重新构建部署`
-        : `检测到新版本 ${latestTag}；配置 Cloudflare Deploy Hook 后可一键拉取，或通过 GitHub 推送/wrangler deploy 更新`
+        ? `检测到新版本 ${latestTag}，可点击「手动拉取更新」通过 ${updateChannelLabel} 更新部署`
+        : `检测到新版本 ${latestTag}；配置 GitHub 同步或 Cloudflare Deploy Hook 后可在后台一键拉取更新`
       : canSelfUpdate
-        ? `当前已是最新版本（v${currentVersion}），也可随时点击「从 Cloudflare 拉取更新」手动触发重新部署`
-        : `当前已是最新版本（v${currentVersion}）；配置 Cloudflare Deploy Hook 后可支持在后台一键拉取更新`;
+        ? `当前已是最新版本（v${currentVersion}），可随时通过 ${updateChannelLabel} 手动拉取更新`
+        : `当前已是最新版本（v${currentVersion}）；配置 GitHub 同步或 Cloudflare Deploy Hook 后可一键拉取更新`;
 
     return c.json({
       success: true,
@@ -982,7 +1074,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         latestTag,
         hasUpdate,
         canSelfUpdate,
-        assetName: canSelfUpdate ? "Cloudflare Workers Deploy Hook" : "",
+        assetName: updateChannelLabel,
         releaseUrl,
         checkedAt: Date.now(),
         updating: false,

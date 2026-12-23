@@ -189,6 +189,9 @@ const EDITABLE_CONFIG_KEYS = new Set([
   "allowLegacyQuerySession",
   "allowLegacyGetApi",
   "cfDeployHookURL",
+  "cfGithubRepo",
+  "cfGithubBranch",
+  "cfGithubToken",
 ]);
 
 export function validateAdminConfigEntry(key: string, rawValue: string): { ok: true; value: string } | { ok: false; error: string } {
@@ -230,6 +233,23 @@ export function validateAdminConfigEntry(key: string, rawValue: string): { ok: t
       return { ok: false, error: "mailProvider 仅支持 disabled、resend 或 webhook" };
     }
     return { ok: true, value: lowered };
+  }
+  if (key === "cfGithubRepo") {
+    if (!trimmed) return { ok: true, value: "" };
+    if (!isValidGitHubRepoSlug(trimmed)) {
+      return { ok: false, error: "cfGithubRepo 格式应为 owner/repo（例如 yourname/gbcserver-go）" };
+    }
+    return { ok: true, value: trimmed };
+  }
+  if (key === "cfGithubBranch") {
+    if (!trimmed) return { ok: true, value: "cloudflare" };
+    if (!isValidGitBranchName(trimmed)) {
+      return { ok: false, error: "cfGithubBranch 分支名称不合法" };
+    }
+    return { ok: true, value: trimmed };
+  }
+  if (key === "cfGithubToken") {
+    return { ok: true, value: trimmed };
   }
   if (key === "cfDeployHookURL") {
     if (!trimmed) return { ok: true, value: "" };
@@ -284,4 +304,16 @@ export function isValidCloudflareDeployHookURL(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isValidGitHubRepoSlug(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) && !trimmed.includes("..");
+}
+
+export function isValidGitBranchName(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  return /^[A-Za-z0-9_./-]+$/.test(trimmed) && !trimmed.startsWith("/") && !trimmed.endsWith("/") && !trimmed.includes("..");
 }

@@ -1,0 +1,37 @@
+name: Sync Upstream Cloudflare Branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: "Upstream GitHub repository (owner/repo)"
+        required: false
+        default: "zhenxun321/gbcserver-go"
+      upstream_branch:
+        description: "Upstream branch to pull"
+        required: false
+        default: "cloudflare"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout current repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pull upstream cloudflare branch and push
+        env:
+          UPSTREAM_REPO: ${{ inputs.upstream_repo || 'zhenxun321/gbcserver-go' }}
+          UPSTREAM_BRANCH: ${{ inputs.upstream_branch || 'cloudflare' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" || git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream "${UPSTREAM_BRANCH}"
+          git merge --no-edit "upstream/${UPSTREAM_BRANCH}" || git merge --no-edit -X theirs "upstream/${UPSTREAM_BRANCH}"
+          git push origin HEAD

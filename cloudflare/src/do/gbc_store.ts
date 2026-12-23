@@ -2853,6 +2853,7 @@ export class GbcStoreDO extends DurableObject<Env> {
       "statusAlertWebhookURL",
       "statusAlertWebhookHeaders",
       "cfDeployHookURL",
+      "cfGithubToken",
     ]);
     const defaults: Record<string, string> = {
       adminPath: "/admin",
@@ -2885,6 +2886,8 @@ export class GbcStoreDO extends DurableObject<Env> {
       mailWebhookUrl: "",
       mailTemplates: "",
       onlineMode: "false",
+      cfGithubRepo: this.env.CF_GITHUB_REPO?.trim() || "",
+      cfGithubBranch: this.env.CF_GITHUB_BRANCH?.trim() || "cloudflare",
     };
 
     const config: Record<string, unknown> = { ...defaults };
@@ -2899,6 +2902,7 @@ export class GbcStoreDO extends DurableObject<Env> {
     config.mailWebhookSecretConfigured = Boolean(map.get("mailWebhookSecret")?.trim());
     config.mailPasswordConfigured = Boolean(map.get("mailPassword")?.trim());
     config.cfDeployHookConfigured = Boolean(map.get("cfDeployHookURL")?.trim() || this.env.CF_DEPLOY_HOOK_URL?.trim());
+    config.cfGithubTokenConfigured = Boolean(map.get("cfGithubToken")?.trim() || this.env.CF_GITHUB_TOKEN?.trim());
     config.deploymentMode = "cloudflare-workers";
     config.mediaMode = this.env.MEDIA_BUCKET ? "r2" : "sqlite-blob";
     return config;
@@ -3156,6 +3160,20 @@ export class GbcStoreDO extends DurableObject<Env> {
   /**
    * 列出内置 SQLite media_blobs 中指定前缀的所有文件（用于导出完整备份 ZIP）。
    */
+  async getCloudflareUpdateConfig(): Promise<{
+    deployHookURL: string;
+    githubRepo: string;
+    githubBranch: string;
+    githubToken: string;
+  }> {
+    return {
+      deployHookURL: this.getConfigRaw("cfDeployHookURL")?.trim() || this.env.CF_DEPLOY_HOOK_URL?.trim() || "",
+      githubRepo: this.getConfigRaw("cfGithubRepo")?.trim() || this.env.CF_GITHUB_REPO?.trim() || "",
+      githubBranch: this.getConfigRaw("cfGithubBranch")?.trim() || this.env.CF_GITHUB_BRANCH?.trim() || "cloudflare",
+      githubToken: this.getConfigRaw("cfGithubToken")?.trim() || this.env.CF_GITHUB_TOKEN?.trim() || "",
+    };
+  }
+
   async getCloudflareDeployHookURL(): Promise<string> {
     return this.getConfigRaw("cfDeployHookURL")?.trim() || this.env.CF_DEPLOY_HOOK_URL?.trim() || "";
   }
