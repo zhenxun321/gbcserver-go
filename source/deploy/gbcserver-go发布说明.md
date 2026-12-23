@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.4
+# Gbcserver-Go v1.1.5
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,17 +6,17 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [新增] **L2 多服务器隔离架构**：新增 `0010_multi_server_l2` 数据库迁移与 `ServerStore`，支持统一管理多个 Minecraft 子服节点（`servers`、`server_item_catalogs`、`shop_items.server_id`、`coupons.server_id`），默认零配置向后兼容单服数据。
-- [新增] **跨公网统一控制台与受控插件入口**：新增按 `server_id` 维度的 `NodeTracker` 实时节点追踪（握手、心跳超时、MC/插件版本、在线人数、来源 IP 与多 IP 冲突检测）；新增默认关闭、可热生效的公网插件统一入口（`/plugin-api` 可自定义路径），提供强制 HTTPS、节点 CIDR 白名单、按 IP 限流与鉴权失败自动封禁等适度均衡安全防护。
-- [新增] **GBCPlugin 双模接入升级**：私网/环回地址及 `localhost` 支持 HTTP/HTTPS，公网 IP 或域名强制 HTTPS 并支持带路径前缀的端点拼接。
-- [新增] **管理端 / 玩家端 / 状态页多服全面联动**：管理端新增多服务器节点矩阵、分服令牌签发（支持内网/公网一键生成配置片段）、按服物品目录同步与回退、商品与兑换码分服隔离校验（`UseCoupon` 事务强制校验适用子服）；玩家端支持单服或一键全服授权与多服状态徽章；状态页支持按子服分组展示线路。
+- [新增] **完整数据备份导入导出与跨端互通**：支持通过管理后台或 CLI（`gbcserver backup export` / `gbcserver backup import`）导出/导入包含数据库、玩家头像（`avatars/`）与商城图片（`shop_images/`）的完整 ZIP 备份包，同时内嵌跨端通用快照 `data.json`，实现与 Cloudflare Workers 版双向导入导出兼容；导入恢复兼容完整 ZIP、跨端 JSON、旧版纯库 ZIP 及裸 `.db`，恢复前自动备份当前数据并自动重载服务。
+- [新增] **自动检测与一键手动更新**：支持在管理后台或 CLI（`gbcserver update`）自动匹配当前平台 Release 压缩包，严格校验 `SHA256SUMS.txt` 后原地替换可执行文件并自动重启（启动时自动清理 `.old` 残留）。
+- [新增] **GBCPlugin `/gbc reload` 热重载指令**：新增管理员指令 `/gbc reload`（权限 `gbc.admin`，默认 OP），支持不重启游戏服重载配置与后台任务，配置校验失败时保留旧配置不中断服务。
+- [修复] **插件与服务端稳定性修复**：修复 `GBCPlugin` `connectTimeout` 下限被错误截断、插件卸载时未取消 Folia/Bukkit 心跳任务句柄及未重置升级提示冷却、升级响应头判断过宽等问题；修复 Go 服务端 `stop`/`reload` 参数校验、控制通道 3 秒超时防阻塞、`upgrade-db` 离线升级自动 WAL checkpoint + `.bak` 备份以及英文 CLI 重载提示翻译。
 
 ## Changelog
 
-- [Feature] **L2 Multi-Server Isolation**: Added migration `0010_multi_server_l2` and `ServerStore` (`servers`, `server_item_catalogs`, `shop_items.server_id`, `coupons.server_id`) with seamless backward compatibility for existing single-server deployments.
-- [Feature] **Unified Remote Console & Public HTTPS Plugin Gateway**: Added per-server `NodeTracker` (handshake, heartbeat timeout, MC/plugin version, online player count, source IP, and multi-IP conflict detection) and an opt-in, hot-reloadable public plugin gateway (customizable path prefix, enforced HTTPS, per-node CIDR allowlists, IP rate limiting, and auth-failure auto-ban).
-- [Feature] **GBCPlugin Dual-Mode Transport**: Supports HTTP/HTTPS for private/loopback/`localhost` endpoints and enforces HTTPS with path-prefix resolution for remote public endpoints.
-- [Feature] **Unified Console, Player & Status UI**: Added an Admin server node matrix, per-server token issuance (LAN/Public config snippet generator), per-server item catalog sync with default fallback, shop/coupon server scoping (enforced in `UseCoupon`), player single-server / one-click all-server authorization with per-server status badges, and per-server status page grouping.
+- [Feature] **Full Data Backup Import/Export & Cross-Edition Portability**: Export and import full backup ZIPs (SQLite DB + `avatars/` + `shop_images/` + portable `data.json` snapshot) via Web Admin UI or CLI (`gbcserver backup export` / `import`), enabling bidirectional data migration with the Cloudflare Workers edition. Imports accept full ZIPs, portable `.json` snapshots, legacy DB-only ZIPs, and raw `.db` files, automatically backing up current data and reloading the service.
+- [Feature] **Auto-Detection & One-Click Manual Update**: Added platform-matched manual updates in both Web Admin UI and CLI (`gbcserver update`), downloading the matching Release ZIP, strictly verifying `SHA256SUMS.txt`, atomically replacing the executable, and automatically restarting.
+- [Feature] **GBCPlugin `/gbc reload` Command**: Added `/gbc reload` (permission `gbc.admin`, default OP) to reload plugin configuration and background tasks without restarting the Minecraft server while keeping the previous valid configuration on validation errors.
+- [Fix] **Plugin & Server Reliability Fixes**: Fixed `GBCPlugin` `connectTimeout` lower-bound clamping, Folia/Bukkit heartbeat task cleanup and cooldown reset on `onDisable()`, and strict `X-GBC-Upgrade-Required` header checking; fixed Go server `stop`/`reload` `--data-dir` validation, 3-second control-channel send timeout, offline `upgrade-db` automatic WAL checkpoint + `.bak` backup, and English reload CLI locale text.
 
 ## 安装与启动
 
