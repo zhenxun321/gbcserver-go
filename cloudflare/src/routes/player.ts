@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { base64ToBytes, hashPassword, randomHex, verifyPassword } from "../auth/crypto";
 import { sendMail } from "../mail/sender";
-import { deleteMedia, detectImageFormat, putMedia } from "../media/store";
+import { cleanupPlayerAvatars, deleteMedia, detectImageFormat, playerAvatarPrefix, putMedia } from "../media/store";
 import type { Env } from "../types";
 import {
   getClientIp,
@@ -158,8 +158,59 @@ export function registerPlayerRoutes(app: Hono<{ Bindings: Env }>): void {
     return c.json(payload);
   });
 
-  // 玩家上传头像（PNG Base64 Data URI -> R2 或 SQLite media_blobs）
+  // 玩家上传头像（支持 PNG/JPEG Base64 Data URI 或 multipart/form-data -> R2 或 SQLite media_blobs；单玩家仅保留一个头像）
   app.post("/api/uploadAvatar", async (c) => {
+    const contentType = (c.req.header("content-type") || "").toLowerCase();
+    const saveAvatarForUser = async (username: string, bytes: Uint8Array) => {
+      const fmt = detectImageFormat(bytes);
+      if (!fmt || (fmt.contentType !== "image/png" && fmt.contentType !== "image/jpeg")) {
+        return c.json({ success: false, message: "仅支持标准 PNG/JPG/JPEG 头像图片" }, 400);
+      }
+      const store = getStore(c.env);
+      const prefix = await playerAvatarPrefix(username);
+      const filename = `${prefix}${Date.now()}_${randomHex(4)}${fmt.ext}`;
+      const saved = await putMedia(c.env, store, "avatar", filename, fmt.contentType, bytes);
+      if (!saved.ok) {
+        return c.json({ success: false, message: saved.error || "头像上传失败" }, 400);
+      }
+      const origin = new URL(c.req.url).origin;
+      try {
+        const updated = await store.updateUserAvatar(username, filename);
+        await cleanupPlayerAvatars(c.env, store, username, filename, updated.oldAvatar, origin);
+      } catch {
+        await deleteMedia(c.env, store, "avatar", filename, origin);
+        return c.json({ success: false, message: "头像上传失败" }, 500);
+      }
+      return c.json({
+        success: true,
+        avatarUrl: `/avatars/${filename}`,
+        mediaMode: saved.mode,
+        message: "头像上传成功",
+      });
+    };
+
+    if (contentType.includes("multipart/form-data")) {
+      let form: FormData;
+      try {
+        form = await c.req.formData();
+      } catch {
+        return c.json({ success: false, message: "头像数据不合法或过大" }, 400);
+      }
+      const requested = paramString(form.get("username")).trim();
+      const sessionParam = paramString(form.get("session")).trim();
+      const guard = await requireWebSession(c.req.raw, c.env, sessionParam);
+      if (!guard.ok) return guard.response;
+      if (requested && requested.toLowerCase() !== guard.username.toLowerCase()) {
+        return c.json({ success: false, message: "会话无效或已过期，请重新登录" }, 401);
+      }
+      const fileEntry = form.get("file") ?? form.get("avatar");
+      if (!fileEntry || typeof fileEntry === "string") {
+        return c.json({ success: false, message: "请选择头像图片文件" }, 400);
+      }
+      const bytes = new Uint8Array(await (fileEntry as File).arrayBuffer());
+      return saveAvatarForUser(guard.username, bytes);
+    }
+
     let body: { username?: string; avatar?: string; session?: string };
     try {
       body = await c.req.json();
@@ -174,38 +225,17 @@ export function registerPlayerRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ success: false, message: "会话无效或已过期，请重新登录" }, 401);
     }
     const rawAvatar = (body.avatar || "").trim();
-    const match = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawAvatar);
+    const match = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawAvatar);
     if (!match) {
-      return c.json({ success: false, message: "头像必须是 PNG 格式的 Base64 数据" }, 400);
+      return c.json({ success: false, message: "仅支持 PNG/JPG/JPEG 格式的 Base64 头像数据" }, 400);
     }
     let bytes: Uint8Array;
     try {
-      bytes = base64ToBytes(match[1]!);
+      bytes = base64ToBytes(match[2]!);
     } catch {
       return c.json({ success: false, message: "头像 Base64 解码失败" }, 400);
     }
-    const fmt = detectImageFormat(bytes);
-    if (!fmt || fmt.contentType !== "image/png") {
-      return c.json({ success: false, message: "仅支持标准 PNG 头像图片" }, 400);
-    }
-
-    const store = getStore(c.env);
-    const filename = `${guard.username.toLowerCase()}_${Date.now()}_${randomHex(4)}.png`;
-    const saved = await putMedia(c.env, store, "avatar", filename, "image/png", bytes);
-    if (!saved.ok) {
-      return c.json({ success: false, message: saved.error || "头像上传失败" }, 400);
-    }
-
-    const updated = await store.updateUserAvatar(guard.username, filename);
-    if (updated.oldAvatar && updated.oldAvatar !== filename) {
-      await deleteMedia(c.env, store, "avatar", updated.oldAvatar, new URL(c.req.url).origin);
-    }
-    return c.json({
-      success: true,
-      avatarUrl: `/avatars/${filename}`,
-      mediaMode: saved.mode,
-      message: "头像上传成功",
-    });
+    return saveAvatarForUser(guard.username, bytes);
   });
 
   // 服务器状态页接口（Workers 版默认关闭外部探活，返回干净 JSON 供前端展示）
@@ -445,9 +475,10 @@ export function registerPlayerRoutes(app: Hono<{ Bindings: Env }>): void {
         return c.json(await store.adminSetUserStatus(paramString(params.name), method));
 
       case "deleteUser": {
-        const res = await store.adminDeleteUser(paramString(params.name));
-        if (res.success && res.oldAvatar) {
-          await deleteMedia(c.env, store, "avatar", res.oldAvatar, new URL(c.req.url).origin);
+        const targetName = paramString(params.name);
+        const res = await store.adminDeleteUser(targetName);
+        if (res.success) {
+          await cleanupPlayerAvatars(c.env, store, targetName, "", res.oldAvatar, new URL(c.req.url).origin);
         }
         return c.json({ success: res.success, message: res.message });
       }

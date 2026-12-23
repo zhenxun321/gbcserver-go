@@ -80,6 +80,57 @@ export function buildMediaKey(kind: MediaKind, filename: string): string {
   return `${kind === "avatar" ? "avatars" : "items"}/${filename}`;
 }
 
+export async function playerAvatarPrefix(username: string): Promise<string> {
+  const hash = await sha256Hex(username.trim().toLowerCase());
+  return `u_${hash.slice(0, 12)}_`;
+}
+
+export async function cleanupPlayerAvatars(
+  env: Env,
+  store: DurableObjectStub<GbcStoreDO>,
+  username: string,
+  keepFilename: string,
+  extraOld?: string | null,
+  origin?: string,
+): Promise<void> {
+  const keep = (keepFilename || "").trim();
+  const candidates = new Set<string>();
+  const oldClean = (extraOld || "").trim();
+  if (oldClean && oldClean !== keep) {
+    candidates.add(oldClean);
+  }
+  const prefix = await playerAvatarPrefix(username);
+  const keyPrefix = `avatars/${prefix}`;
+  if (env.MEDIA_BUCKET) {
+    try {
+      const listed = await env.MEDIA_BUCKET.list({ prefix: keyPrefix });
+      for (const obj of listed.objects) {
+        const name = obj.key.slice("avatars/".length);
+        if (name && name !== keep) {
+          candidates.add(name);
+        }
+      }
+    } catch {
+      // 忽略 R2 列举失败，至少清理 extraOld
+    }
+  } else {
+    try {
+      const blobs = await store.listMediaBlobsByPrefix(keyPrefix);
+      for (const blob of blobs) {
+        const name = blob.key.slice("avatars/".length);
+        if (name && name !== keep) {
+          candidates.add(name);
+        }
+      }
+    } catch {
+      // 忽略 SQLite 列举失败，至少清理 extraOld
+    }
+  }
+  for (const name of candidates) {
+    await deleteMedia(env, store, "avatar", name, origin);
+  }
+}
+
 export async function putMedia(
   env: Env,
   store: DurableObjectStub<GbcStoreDO>,
