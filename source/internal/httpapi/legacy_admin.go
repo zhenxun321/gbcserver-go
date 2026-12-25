@@ -211,12 +211,43 @@ func decodeTOTPSecret(secret string) ([]byte, error) {
 	return decoded, err
 }
 
+func legacyAdminMethodScope(method string) string {
+	switch method {
+	case "getAllUsers", "createUser", "activateUser", "banUser", "unbanUser", "deleteUser", "updateEmail":
+		return adminScopeUsers
+	case "addShopItem", "updateShopItem", "deleteShopItem":
+		return adminScopeShop
+	case "generateCoupon", "getCoupons", "deleteCoupon":
+		return adminScopeCoupons
+	default:
+		return ""
+	}
+}
+
 func (s *Server) handleAdminLegacyMethod(writer http.ResponseWriter, request *http.Request, method string, params map[string]any) {
+	if hasForbiddenAPIKeyQuery(request) {
+		writeJSON(writer, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   "query_auth_forbidden",
+			"message": "禁止通过 URL 查询参数传递管理员 API 密钥，请改用 Authorization: Bearer 或 X-Admin-API-Key 请求头",
+		})
+		return
+	}
 	webUser, webOK := s.sessions.Get(paramString(params["session"]))
 	_, adminOK := s.adminSessions.Get(paramString(params["session"]))
 	if !adminOK {
 		adminSession := request.Header.Get("X-Admin-Session")
 		_, adminOK = s.adminSessions.Get(adminSession)
+	}
+	if !adminOK && method != "changePassword" && method != "purchaseItem" {
+		if rawKey := extractAdminAPIKey(request); rawKey != "" {
+			res, status, msg := s.verifyAdminAPIKey(request, rawKey, legacyAdminMethodScope(method))
+			if !res.OK {
+				writeJSON(writer, status, map[string]any{"success": false, "message": msg})
+				return
+			}
+			adminOK = true
+		}
 	}
 	if !adminOK && method == "changePassword" {
 		webSession := request.Header.Get("X-Web-Session")

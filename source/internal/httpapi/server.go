@@ -200,6 +200,7 @@ type Server struct {
 	rateLimiter              *ipRateLimiter
 	sessions                 *sessionStore
 	adminSessions            *sessionStore
+	adminAPIKeyThrottle      *plugin.AuthFailureThrottle
 	plugins                  *plugin.SQLiteService
 	pluginNodes              *plugin.NodeTracker
 	publicPluginHandler      *plugin.Handler
@@ -411,6 +412,7 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
+	server.initAdminAPIKeyThrottle()
 	server.initPublicPluginHandler()
 	server.routes()
 	server.handler = server.buildHandler(server.mux)
@@ -452,6 +454,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/alert/webhook/test", s.handleAdminAlertWebhookTest)
 	s.mux.HandleFunc("/api/admin/plugin-tokens", s.handleAdminPluginTokens)
 	s.mux.HandleFunc("/api/admin/plugin-tokens/", s.handleAdminPluginToken)
+	s.mux.HandleFunc("/api/admin/api-keys", s.handleAdminAPIKeys)
+	s.mux.HandleFunc("/api/admin/api-keys/", s.handleAdminAPIKeyItem)
 	s.mux.HandleFunc("/api/admin/servers", s.handleAdminServers)
 	s.mux.HandleFunc("/api/admin/servers/", s.handleAdminServerItem)
 	s.mux.HandleFunc("/api/admin/control", s.handleAdminControl)
@@ -779,7 +783,19 @@ func (s *Server) handleLegacyAPI(writer http.ResponseWriter, request *http.Reque
 	case "regist":
 		required = []string{"name", "passwd", "email"}
 	}
+	if hasForbiddenAPIKeyQuery(request) {
+		writeJSON(writer, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   "query_auth_forbidden",
+			"message": "禁止通过 URL 查询参数传递管理员 API 密钥，请改用 Authorization: Bearer 或 X-Admin-API-Key 请求头",
+		})
+		return
+	}
+	hasHeaderAdminAuth := extractAdminAPIKey(request) != "" || strings.TrimSpace(request.Header.Get("X-Admin-Session")) != ""
 	for _, key := range required {
+		if key == "session" && hasHeaderAdminAuth {
+			continue
+		}
 		if !jsTruthy(params[key]) {
 			writePlain(writer, http.StatusOK, "传入参数错误！")
 			return
@@ -1277,6 +1293,14 @@ func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Req
 	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
+	if hasForbiddenAPIKeyQuery(request) {
+		writeJSON(writer, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   "query_auth_forbidden",
+			"message": "禁止通过 URL 查询参数传递管理员 API 密钥，请改用 Authorization: Bearer 或 X-Admin-API-Key 请求头",
+		})
+		return
+	}
 	webSessionID := request.Header.Get("X-Web-Session")
 	if webSessionID == "" && s.allowLegacyQuerySession(request.Context()) {
 		webSessionID = request.URL.Query().Get("session")
@@ -1284,6 +1308,16 @@ func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Req
 	adminSessionID := request.Header.Get("X-Admin-Session")
 	webUser, webOK := s.sessions.Get(webSessionID)
 	_, adminOK := s.adminSessions.Get(adminSessionID)
+	if !adminOK {
+		if rawKey := extractAdminAPIKey(request); rawKey != "" {
+			res, status, msg := s.verifyAdminAPIKey(request, rawKey, adminScopeUsers)
+			if !res.OK {
+				writeJSON(writer, status, map[string]any{"success": false, "message": msg})
+				return
+			}
+			adminOK = true
+		}
+	}
 	if webOK && !adminOK {
 		if _, active, err := s.ensureActiveWebUser(request.Context(), webUser); err != nil {
 			writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
@@ -1704,8 +1738,26 @@ func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Reque
 	if !s.allowPOSTOrLegacy(writer, request, http.MethodGet) {
 		return
 	}
+	if hasForbiddenAPIKeyQuery(request) {
+		writeJSON(writer, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   "query_auth_forbidden",
+			"message": "禁止通过 URL 查询参数传递管理员 API 密钥，请改用 Authorization: Bearer 或 X-Admin-API-Key 请求头",
+		})
+		return
+	}
 	adminSession := request.Header.Get("X-Admin-Session")
 	_, isAdmin := s.adminSessions.Get(adminSession)
+	if !isAdmin {
+		if rawKey := extractAdminAPIKey(request); rawKey != "" {
+			res, status, msg := s.verifyAdminAPIKey(request, rawKey, adminScopeShop)
+			if !res.OK {
+				writeJSON(writer, status, map[string]any{"success": false, "message": msg})
+				return
+			}
+			isAdmin = true
+		}
+	}
 	shopEnabled := s.isShopEnabled(request.Context())
 	if !shopEnabled && !isAdmin {
 		writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")

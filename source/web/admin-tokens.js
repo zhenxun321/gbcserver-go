@@ -18,6 +18,16 @@
   const nodeStatusEl = document.querySelector('#server-node-status');
   const nodeListEl = document.querySelector('#server-nodes-list');
 
+  const apiKeyNameInput = document.querySelector('#admin-api-key-name');
+  const apiKeyCIDRsInput = document.querySelector('#admin-api-key-cidrs');
+  const apiKeyExpiryInput = document.querySelector('#admin-api-key-expiry');
+  const apiKeyStatusEl = document.querySelector('#admin-api-key-status');
+  const apiKeyGlobalStatusEl = document.querySelector('#admin-api-key-global-status');
+  const apiKeyListEl = document.querySelector('#admin-api-key-list');
+  const apiKeyIssuedPanel = document.querySelector('#issued-admin-api-key');
+  const apiKeySnippetEl = document.querySelector('#admin-api-key-snippet');
+  let lastIssuedAdminAPIKey = '';
+
   let tokenData = null;
   let serverNodes = [];
   let defaultServerId = 'default';
@@ -34,6 +44,95 @@
     nodeStatusEl.textContent = message || '';
     nodeStatusEl.classList.toggle('error', isError);
   }
+
+  function setAPIKeyStatus(message, isError = false) {
+    if (!apiKeyStatusEl) return;
+    apiKeyStatusEl.textContent = message || '';
+    apiKeyStatusEl.classList.toggle('error', isError);
+  }
+
+  function formatAPIKeyTime(ms) {
+    if (!ms || Number(ms) <= 0) return '未使用';
+    try {
+      return new Date(Number(ms)).toLocaleString();
+    } catch (_) {
+      return String(ms);
+    }
+  }
+
+  function renderAdminAPIKeys(items) {
+    if (!apiKeyListEl) return;
+    apiKeyListEl.textContent = '';
+    if (!items || !items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'plugin-token-empty';
+      empty.textContent = '暂无已签发的第三方管理员 API 密钥。';
+      apiKeyListEl.append(empty);
+      return;
+    }
+    const now = Date.now();
+    const t = s => window.GBCI18N?.t ? window.GBCI18N.t(s) : s;
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'plugin-token-row';
+
+      const info = document.createElement('span');
+      const isRevoked = Boolean(item.revokedAt);
+      const isExpired = Boolean(item.expiresAt) && Number(item.expiresAt) <= now;
+      const stateLabel = isRevoked ? t('已撤销') : isExpired ? t('已过期') : t('有效');
+      const scopesText = Array.isArray(item.scopes) && item.scopes.length ? item.scopes.join(', ') : '-';
+      const cidrText = item.allowedCidrs ? `CIDR: ${item.allowedCidrs}` : t('CIDR: 不限');
+      const usedLabel = t('最近使用');
+      const expLabel = t('到期');
+      const permLabel = t('权限');
+      const usedText = item.lastUsedAt
+        ? usedLabel + ': ' + formatAPIKeyTime(item.lastUsedAt) + (item.lastUsedIp ? ' (' + item.lastUsedIp + ')' : '')
+        : t('尚未调用');
+      const expText = item.expiresAt ? expLabel + ': ' + formatAPIKeyTime(item.expiresAt) : t('长期有效');
+      info.textContent = (item.name || item.keyId) + ' [' + item.keyPrefix + '...] · ' + stateLabel + ' · ' + permLabel + ': ' + scopesText + ' · ' + cidrText + ' · ' + expText + ' · ' + usedText;
+      row.append(info);
+
+      if (!isRevoked) {
+        const revoke = document.createElement('button');
+        revoke.type = 'button';
+        revoke.className = 'admin-button danger';
+        revoke.textContent = '撤销';
+        revoke.addEventListener('click', async () => {
+          revoke.disabled = true;
+          setAPIKeyStatus('');
+          try {
+            await request('/api/admin/api-keys', 'POST', { action: 'revoke', keyId: item.keyId });
+            await loadAdminAPIKeys();
+            setAPIKeyStatus('管理员 API 密钥已撤销。');
+          } catch (error) {
+            revoke.disabled = false;
+            setAPIKeyStatus(error.message, true);
+          }
+        });
+        row.append(revoke);
+      }
+      apiKeyListEl.append(row);
+    }
+  }
+
+  async function loadAdminAPIKeys() {
+    if (!apiKeyListEl) return;
+    try {
+      const data = await request('/api/admin/api-keys', 'POST', { action: 'list' });
+      if (apiKeyGlobalStatusEl) {
+        const t = s => window.GBCI18N?.t ? window.GBCI18N.t(s) : s;
+        const switchText = data.enabled ? t('已开启') : t('已关闭（需在运行配置中开启）');
+        const httpsText = data.requireHttps === false ? t('允许 HTTP') : t('非本机强制 HTTPS');
+        const globalLabel = t('全局状态');
+        const transportLabel = t('传输要求');
+        apiKeyGlobalStatusEl.textContent = globalLabel + ': ' + switchText + ' · ' + transportLabel + ': ' + httpsText;
+      }
+      renderAdminAPIKeys(data.keys || []);
+    } catch (error) {
+      setAPIKeyStatus(error.message, true);
+    }
+  }
+
 
   async function request(path, method = 'POST', body) {
     const options = {
@@ -327,7 +426,8 @@
     try {
       const [data] = await Promise.all([
         request('/api/admin/plugin-tokens', 'POST', { action: 'list' }),
-        loadServerNodes()
+        loadServerNodes(),
+        loadAdminAPIKeys()
       ]);
       tokenData = data;
       const serverIdLabel = document.querySelector('#plugin-server-id');
@@ -445,4 +545,60 @@
       setStatus('浏览器未允许复制，请手动复制配置。', true);
     }
   });
+
+  document.querySelector('#refresh-admin-api-keys')?.addEventListener('click', loadAdminAPIKeys);
+
+  document.querySelector('#issue-admin-api-key')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const name = apiKeyNameInput?.value.trim() || '';
+    const allowedCidrs = apiKeyCIDRsInput?.value.trim() || '';
+    const scopes = Array.from(document.querySelectorAll('input[name="admin-api-key-scope"]:checked')).map(el => el.value);
+    if (!name) {
+      setAPIKeyStatus('请填写密钥名称。', true);
+      apiKeyNameInput?.focus();
+      return;
+    }
+    if (!scopes.length) {
+      setAPIKeyStatus('请至少选择一个授权权限范围。', true);
+      return;
+    }
+    button.disabled = true;
+    if (apiKeyIssuedPanel) apiKeyIssuedPanel.hidden = true;
+    if (apiKeySnippetEl) apiKeySnippetEl.textContent = '';
+    lastIssuedAdminAPIKey = '';
+    setAPIKeyStatus('');
+    try {
+      const payload = { action: 'issue', name, scopes, allowedCidrs };
+      if (apiKeyExpiryInput?.value) payload.expiresAt = new Date(apiKeyExpiryInput.value).toISOString();
+      const result = await request('/api/admin/api-keys', 'POST', payload);
+      lastIssuedAdminAPIKey = result.apiKey || '';
+      if (apiKeySnippetEl) {
+        apiKeySnippetEl.textContent = `Authorization: Bearer ${lastIssuedAdminAPIKey}\nX-Admin-API-Key: ${lastIssuedAdminAPIKey}`;
+      }
+      if (apiKeyIssuedPanel) apiKeyIssuedPanel.hidden = false;
+      if (apiKeyNameInput) apiKeyNameInput.value = '';
+      if (apiKeyCIDRsInput) apiKeyCIDRsInput.value = '';
+      if (apiKeyExpiryInput) apiKeyExpiryInput.value = '';
+      await loadAdminAPIKeys();
+      setAPIKeyStatus('管理员 API 密钥已签发。明文只显示这一次，请立即复制保存。');
+    } catch (error) {
+      setAPIKeyStatus(error.message, true);
+      if (error.status === 401) {
+        localStorage.removeItem(sessionKey);
+        window.logout?.();
+      }
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.querySelector('#copy-admin-api-key')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(lastIssuedAdminAPIKey || apiKeySnippetEl?.textContent || '');
+      setAPIKeyStatus('管理员 API 密钥已复制。');
+    } catch (_) {
+      setAPIKeyStatus('浏览器未允许复制，请手动复制密钥。', true);
+    }
+  });
+
 })();

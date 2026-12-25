@@ -305,11 +305,8 @@ func (s *Server) buildBackupListPayload(ctx context.Context) (map[string]any, er
 }
 
 func (s *Server) requireAdminAuth(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
-		return false
-	}
-	return true
+	_, ok := s.authenticateAdminRequest(w, r, adminScopeBackups)
+	return ok
 }
 
 func decodeBackupFilename(w http.ResponseWriter, r *http.Request) (string, bool) {

@@ -573,6 +573,49 @@ paths:
       responses:
         '200': { description: 撤销完成 }
         '401': { description: 管理员会话无效 }
+  /api/admin/api-keys:
+    post:
+      tags: [Admin]
+      summary: 管理第三方管理员 API 密钥（列表、签发与撤销）
+      description: 仅限网页管理员会话（X-Admin-Session）调用，禁止使用第三方 API 密钥调用（返回 403）。支持 action=list / issue / revoke；明文密钥仅在签发时返回一次，数据库仅保存 SHA-256 哈希。
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action: { type: string, enum: [list, issue, create, revoke], default: list }
+                name: { type: string, description: 签发时必填的密钥名称 }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [users, shop, coupons, servers, config, backups] }
+                allowedCidrs: { type: string, description: 可选源 IP/CIDR 白名单（逗号分隔） }
+                expiresAt: { type: string, description: 可选 RFC3339 时间或毫秒时间戳 }
+                keyId: { type: string, description: action=revoke 时必填 }
+      responses:
+        '200': { description: 密钥列表或撤销结果 }
+        '201': { description: 签发成功，返回一次性明文 apiKey 与密钥元数据 }
+        '400': { description: 参数无效或禁止通过 URL 查询参数传递 API 密钥 }
+        '401': { description: 管理员会话无效 }
+        '403': { description: 禁止通过第三方 API 密钥调用高危密钥管理接口 }
+  /api/admin/api-keys/{keyID}:
+    post:
+      tags: [Admin]
+      summary: 撤销指定第三方管理员 API 密钥
+      description: 仅限网页管理员会话（X-Admin-Session）调用，默认 POST-only（开启 allowLegacyGetAPI=true 时兼容 DELETE）。
+      security: [{ AdminSession: [] }]
+      parameters:
+        - name: keyID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: 撤销完成 }
+        '401': { description: 管理员会话无效 }
+        '403': { description: 禁止通过第三方 API 密钥调用 }
+        '404': { description: 密钥不存在 }
   /api/admin/control:
     post:
       tags: [Admin]
@@ -1185,6 +1228,16 @@ components:
       scheme: bearer
       bearerFormat: opaque
       description: 兼容保留的 coupon.redeem scope token。
+    AdminAPIKeyBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: gbc_ak_<keyID>_<secret>
+      description: 第三方管理员 API 密钥（Authorization Bearer）。需先开启 adminApiKeyEnabled=true，按 Scope 授权（users/shop/coupons/servers/config/backups），非本机默认强制 HTTPS，支持每密钥 CIDR 白名单，超高危接口始终禁止调用。
+    AdminAPIKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Admin-API-Key
+      description: 第三方管理员 API 密钥（X-Admin-API-Key 请求头，与 Authorization Bearer 等效；禁止通过 URL query 传递）。
   parameters:
     Username:
       name: username

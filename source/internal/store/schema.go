@@ -131,6 +131,19 @@ CREATE TABLE plugin_tokens (
     revoked_at INTEGER
 );
 CREATE INDEX idx_plugin_tokens_server_scope ON plugin_tokens(server_id, scope);
+CREATE TABLE admin_api_keys (
+    key_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    scopes TEXT NOT NULL,
+    allowed_cidrs TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    revoked_at INTEGER,
+    last_used_at INTEGER,
+    last_used_ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_admin_api_keys_revoked ON admin_api_keys(revoked_at, created_at DESC);
 CREATE TABLE app_config (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
@@ -189,9 +202,9 @@ CREATE INDEX idx_plugin_online_sessions_lease ON plugin_online_sessions(lease_ex
 
 const (
 	// SchemaVersion 是当前程序要求的最新 SQLite schema 版本。
-	SchemaVersion = "0010_multi_server_l2"
+	SchemaVersion = "0011_admin_api_keys"
 	// SchemaUserVersion 是与 SchemaVersion 对应的 SQLite PRAGMA user_version 序号。
-	SchemaUserVersion = 10
+	SchemaUserVersion = 11
 )
 
 type schemaMigrationStep struct {
@@ -252,6 +265,11 @@ var orderedSchemaMigrations = []schemaMigrationStep{
 		Version:     "0010_multi_server_l2",
 		UserVersion: 10,
 		Apply:       applyMigration0010,
+	},
+	{
+		Version:     "0011_admin_api_keys",
+		UserVersion: 11,
+		Apply:       applyMigration0011,
 	},
 }
 
@@ -943,5 +961,28 @@ func applyMigration0010(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 
+	return nil
+}
+
+func applyMigration0011(ctx context.Context, tx *sql.Tx) error {
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS admin_api_keys (
+			key_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			key_hash TEXT NOT NULL UNIQUE,
+			scopes TEXT NOT NULL,
+			allowed_cidrs TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER,
+			revoked_at INTEGER,
+			last_used_at INTEGER,
+			last_used_ip TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_api_keys_revoked ON admin_api_keys(revoked_at, created_at DESC)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
 	return nil
 }

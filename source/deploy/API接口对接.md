@@ -62,8 +62,10 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/servers` | 管理员 session | 多服节点管理：空 body 或 `{"action":"list"}` 列出节点、实时插件连接状态与公网/内网接入配置；支持 `action` 为 `create`、`update`、`delete`、`config-snippet`（生成对应节点 `GBCPlugin` 配置片段）。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
 | `POST /api/admin/servers/{serverID}` | 管理员 session | 更新或删除（`{"action":"delete"}`）指定多服节点配置（兼容 `GET`/`PUT`/`DELETE` 需开启 `allowLegacyGetAPI`）。 |
 | `POST /api/admin/plugin-tokens` | 管理员 session | JSON `{"action":"list"}` 列出令牌元数据与当前 `serverID`；`{"action":"issue","scope":"...","apiHost":"...","expiresAt":"..."}` 签发令牌并返回 `apiURL` 与一次性 secret。 |
-| `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetAPI`）。 |
-| `POST /api/admin/control` | 管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理。 |
+| `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session / API Key (`servers`) | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetAPI`）。 |
+| `POST /api/admin/api-keys` | 仅网页管理员 session | 第三方管理员 API 密钥管理：`{"action":"list"}` 列出密钥元数据、全局开关与 HTTPS 策略；`{"action":"issue","name":"...","scopes":[...],"allowedCidrs":"...","expiresAt":"..."}` 签发密钥并返回一次性明文；`{"action":"revoke","keyId":"..."}` 撤销密钥。超高危接口，始终禁止使用 API 密钥调用（返回 403）。 |
+| `POST /api/admin/api-keys/{keyID}` | 仅网页管理员 session | 撤销指定第三方管理员 API 密钥（兼容 `DELETE` 需开启 `allowLegacyGetAPI`；禁止 API 密钥调用）。 |
+| `POST /api/admin/control` | 仅网页管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理（禁止 API 密钥调用）。 |
 | `POST /api/uploadAvatar` | Web session | 支持 `multipart/form-data`（`file` 或 `avatar` 字段，可选 `username`）与 JSON `{ "username":"玩家名", "avatar":"data:image/png|jpeg;base64,..." }`；Session 默认通过 `X-Web-Session` 传入（旧版 body `session` 需开启 `allowLegacyQuerySession`）。接受有效 PNG/JPG/JPEG，服务端强制缩放到最长边 256 像素并重编码，且单玩家仅保留 1 份头像文件。 |
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
 | `POST /api/serverStatus` | 无 | 返回配置线路状态（直连 TCP 优先，失败再走备用 API，并带预序列化缓存与 singleflight）；每条线路包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。 |
@@ -82,6 +84,26 @@ English: `statusServers.recordType` accepts `a` or `srv`. An SRV host must be a 
 `mailTemplates` is a JSON object keyed by `register`, `reset`, `statusOutage`, and `statusRecovery`. Each entry supports `mode` (`visual` or `html`), `subject`, `brandName`, `accentColor`, `title`, `intro`, `highlightLabel`, `highlightValue`, `footer`, and `html`. Custom HTML is limited to 64 KiB per scene and the full configuration to 256 KiB. Template values are HTML-escaped; the server generates `targetsHtml` for status notifications.
 
 玩家登录示例：
+
+### 第三方管理员 API 密钥认证（v1.1.6+）
+
+除网页后台 `X-Admin-Session` 外，可在「运行配置 → 安全防护」开启 `adminApiKeyEnabled=true`（默认关闭）后，在「插件接入 → 第三方管理员 API 密钥」签发独立密钥供机器人、脚本或外部服务调用：
+
+- **传递方式（仅请求头）**：`Authorization: Bearer gbc_ak_<keyID>_<secret>` 或 `X-Admin-API-Key: gbc_ak_<keyID>_<secret>`。严禁通过 URL 查询参数（`apiKey` / `api_key` / `adminApiKey`）传递，命中即返回 `400 query_auth_forbidden`。
+- **传输与来源防护**：非本机回环调用默认强制 HTTPS（`adminApiKeyRequireHTTPS=true`）；每把密钥支持独立的 `allowedCidrs` 源 IP 白名单、可选过期时间与随时撤销；连续 10 次认证失败（10 分钟窗口）将锁定该源 IP 15 分钟（`429`）。
+- **细粒度权限 Scope**：`users`（用户管理与排行榜）、`shop`（商城商品、物品库与商品图片上传）、`coupons`（兑换码管理）、`servers`（多服节点与插件令牌）、`config`（常规运行配置、安全锁定、邮件测试与更新检查）、`backups`（数据库备份与导出/导入）。调用旧版 `/api` 管理方法时，携带 API 密钥请求头后无需再传 `session` 字段。
+- **超高危操作硬隔离（始终返回 `403`，仅限网页管理员会话）**：`/api/admin/setup`、`/api/admin/totp/*`、`/api/admin/control`、`/api/admin/api-keys*`，以及 `/api/admin/config` 中对 `adminUsername`、`adminPassword`、`adminPasswordHash`、`totpSecret`、`adminTOTPSecret`、`adminPath`、`adminApiKeyEnabled`、`adminApiKeyRequireHTTPS` 的修改。
+
+第三方管理员 API 密钥调用示例：
+
+```sh
+curl -sS -X POST 'https://gbc.example.com/api' \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer gbc_ak_<keyID>_<secret>' \
+  --data '{"method":"getAllUsers"}'
+```
+
+玩家登录示例（旧版兼容）：
 
 ```sh
 curl -sS -X POST 'https://gbc.example.com/api/webLogin' \

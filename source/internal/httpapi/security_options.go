@@ -20,23 +20,23 @@ import (
 )
 
 const (
-	webLoginFailureWindow      = 10 * time.Minute
-	webLoginLockDuration       = 15 * time.Minute
-	webLoginMaxFailures        = 8
-	webAccountMaxFailures      = 16
-	adminLoginFailureWindow    = 10 * time.Minute
-	adminLoginLockDuration     = 30 * time.Minute
-	adminLoginMaxFailures      = 5
-	adminGlobalMaxFailures     = 20
-	maxVerificationFailures    = 5
-	defaultVerifyCodeTTL       = 10 * time.Minute
-	defaultMailSendCooldown    = 60 * time.Second
-	defaultMinPasswordLength   = 6
-	defaultMaxSessionsPerUser  = 5
-	defaultUploadRateLimit     = 6
-	maxFailureTrackEntries     = 10000
+	webLoginFailureWindow       = 10 * time.Minute
+	webLoginLockDuration        = 15 * time.Minute
+	webLoginMaxFailures         = 8
+	webAccountMaxFailures       = 16
+	adminLoginFailureWindow     = 10 * time.Minute
+	adminLoginLockDuration      = 30 * time.Minute
+	adminLoginMaxFailures       = 5
+	adminGlobalMaxFailures      = 20
+	maxVerificationFailures     = 5
+	defaultVerifyCodeTTL        = 10 * time.Minute
+	defaultMailSendCooldown     = 60 * time.Second
+	defaultMinPasswordLength    = 6
+	defaultMaxSessionsPerUser   = 5
+	defaultUploadRateLimit      = 6
+	maxFailureTrackEntries      = 10000
 	maxVerificationTrackEntries = 10000
-	adminGlobalFailureKey      = "global:admin"
+	adminGlobalFailureKey       = "global:admin"
 )
 
 type securityPolicy struct {
@@ -677,8 +677,7 @@ func (s *Server) handleAdminSecurityLockouts(w http.ResponseWriter, r *http.Requ
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
-	if _, ok := s.adminSessions.Get(strings.TrimSpace(r.Header.Get("X-Admin-Session"))); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeConfig); !ok {
 		return
 	}
 	var payload struct {

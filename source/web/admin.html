@@ -593,6 +593,8 @@
                 <div class="admin-field wide"><label for="pluginPublicBaseURL">公网插件对外 HTTPS 基址（可选）</label><input id="pluginPublicBaseURL" data-key="pluginPublicBaseURL" type="url" placeholder="例如 https://console.example.com（留空则按当前访问域名自动推导）"></div>
                 <div class="admin-field"><label for="pluginPublicRateLimit">公网插件单 IP 每分钟请求上限</label><input id="pluginPublicRateLimit" data-key="pluginPublicRateLimit" type="number" min="10" max="6000" placeholder="120"></div>
                 <div class="admin-field"><label for="pluginPublicMaxFailPerMin">公网插件鉴权失败封禁阈值（次/分）</label><input id="pluginPublicMaxFailPerMin" data-key="pluginPublicMaxFailPerMin" type="number" min="3" max="1000" placeholder="10"></div>
+                <div class="admin-field"><label for="adminApiKeyEnabled">启用第三方管理员 API 密钥调用</label><select id="adminApiKeyEnabled" data-key="adminApiKeyEnabled"><option value="false">关闭（仅允许网页管理员会话，推荐）</option><option value="true">开启（允许第三方通过 API 密钥调用）</option></select></div>
+                <div class="admin-field"><label for="adminApiKeyRequireHTTPS">非本机 API 密钥调用强制 HTTPS</label><select id="adminApiKeyRequireHTTPS" data-key="adminApiKeyRequireHTTPS"><option value="true">强制 HTTPS（本机回环除外，推荐）</option><option value="false">允许 HTTP（仅限内网调试）</option></select></div>
               </div>
             </div>
           </div>
@@ -1092,6 +1094,54 @@
                         <button id="refresh-plugin-tokens" class="admin-button secondary" type="button">重新读取</button>
                     </div>
                     <div id="plugin-token-list" class="plugin-token-list" aria-live="polite"></div>
+                </section>
+                <section class="admin-panel" id="admin-api-keys-panel">
+                    <div class="admin-panel-heading">
+                        <div>
+                            <span class="admin-panel-kicker">ADMIN API KEYS</span>
+                            <h2>第三方管理员 API 密钥</h2>
+                            <p class="admin-muted">用于机器人、自动化脚本或外部服务调用管理接口；需先在「运行配置 → 安全防护」开启总开关。超高危操作（TOTP、服务控制、密钥管理、管理员密码修改）始终禁止 API 密钥调用。</p>
+                            <p class="admin-muted" id="admin-api-key-global-status">全局状态：读取中</p>
+                        </div>
+                        <button id="refresh-admin-api-keys" class="admin-button secondary" type="button">刷新密钥</button>
+                    </div>
+                    <div class="plugin-token-form">
+                        <div class="admin-field">
+                            <label for="admin-api-key-name">密钥名称</label>
+                            <input id="admin-api-key-name" type="text" autocomplete="off" placeholder="例如 运维脚本 / QQ 机器人">
+                        </div>
+                        <div class="admin-field">
+                            <label for="admin-api-key-cidrs">源 IP 白名单（CIDR，可选）</label>
+                            <input id="admin-api-key-cidrs" type="text" autocomplete="off" placeholder="留空不限，例如 127.0.0.1/32,10.0.0.0/24">
+                        </div>
+                        <div class="admin-field">
+                            <label for="admin-api-key-expiry">过期时间（可选）</label>
+                            <input id="admin-api-key-expiry" type="datetime-local">
+                        </div>
+                        <div class="admin-field wide">
+                            <label>授权权限范围（Scopes）</label>
+                            <div class="admin-api-key-scopes" id="admin-api-key-scopes" style="display:flex;flex-wrap:wrap;gap:10px 16px;padding-top:4px;">
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="users" checked> 用户管理（users）</label>
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="shop"> 商城与物品（shop）</label>
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="coupons"> 兑换码（coupons）</label>
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="servers"> 节点与插件令牌（servers）</label>
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="config"> 常规运行配置（config）</label>
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="backups"> 数据库备份（backups）</label>
+                            </div>
+                        </div>
+                        <div class="admin-field plugin-token-submit">
+                            <button id="issue-admin-api-key" class="admin-button primary" type="button">签发 API 密钥</button>
+                        </div>
+                    </div>
+                    <p id="admin-api-key-status" class="admin-message" role="status" aria-live="polite"></p>
+                    <div id="issued-admin-api-key" class="plugin-token-issued" hidden>
+                        <div class="admin-panel-heading">
+                            <h3>新管理员 API 密钥（仅显示一次）</h3>
+                            <button id="copy-admin-api-key" class="admin-button secondary" type="button">复制密钥</button>
+                        </div>
+                        <pre id="admin-api-key-snippet" class="plugin-token-snippet"></pre>
+                    </div>
+                    <div id="admin-api-key-list" class="plugin-token-list" aria-live="polite"></div>
                 </section>
             </div>
             </main>

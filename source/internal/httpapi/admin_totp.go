@@ -62,9 +62,8 @@ func (s *Server) requireAdminTOTPWrite(w http.ResponseWriter, r *http.Request) (
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return "", false
 	}
-	sessionID := strings.TrimSpace(r.Header.Get("X-Admin-Session"))
-	if _, ok := s.adminSessions.Get(sessionID); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效或已过期"})
+	sessionID, ok := s.requireWebAdminSessionOnly(w, r)
+	if !ok {
 		return "", false
 	}
 	w.Header().Set("Cache-Control", "no-store")

@@ -483,8 +483,7 @@ func (s *Server) handleAdminMailPreview(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeConfig); !ok {
 		return
 	}
 	var input struct {
@@ -570,8 +569,7 @@ func (s *Server) handleAdminMailTest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeConfig); !ok {
 		return
 	}
 	var input struct {
