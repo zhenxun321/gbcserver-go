@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: GBC Server API
-  version: 1.1.4
+  version: 1.1.5
   description: >-
-    GBC Server v1.1.4 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
+    GBC Server v1.1.5 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
     默认采用 POST-only 模式（allowLegacyGetAPI=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
     Web（支持 HTTP/2）与内网统一插件端口（默认 127.0.0.1:18094，默认关闭旧版独立 18095 couponListen）使用独立 listener；
-    统一插件 GBCPlugin 通过内网 HTTP 接入并采用握手就绪机制（/handshake 与 /heartbeat 动态心跳超时），仅供受信私网连接。
+    统一插件 GBCPlugin 可通过内网 HTTP 接入，也可在显式开启 pluginPublicAccessEnabled=true 后经由 Web 端口的受控公网入口
+    （默认 /plugin-api/*，默认强制 HTTPS 且禁止 URL query 传 token/session）接入，并采用握手就绪机制（/handshake 与 /heartbeat 动态心跳超时）。
     管理员页面入口可由管理员配置，不属于 API 路径。
 servers:
   - url: http://localhost:80
@@ -675,6 +676,78 @@ paths:
         '400': { description: 文件名无效 }
         '401': { description: 管理员会话无效 }
         '404': { description: 备份文件不存在 }
+  /api/admin/backups/export:
+    post:
+      tags: [Admin]
+      summary: 导出跨平台便携备份 ZIP / Export portable backup ZIP
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dbOnly:
+                  type: boolean
+                  description: 默认 false（含数据库与头像/商品图片）；为 true 时仅导出数据库
+      responses:
+        '200':
+          description: 便携备份 ZIP 文件流
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '401': { description: 管理员会话无效 }
+        '405': { description: 请使用 POST 请求 }
+        '500': { description: 导出备份失败 }
+  /api/admin/backups/import:
+    post:
+      tags: [Admin]
+      summary: 导入备份并重载恢复 / Import backup archive and trigger reload
+      description: >-
+        支持 multipart/form-data 上传 .zip/.db 备份文件（上限 256MB）或 JSON 指定现有备份 filename。
+        校验通过后会先自动生成一份当前数据的完整备份，再写入待恢复任务并返回 202 Accepted 异步重载服务。
+        需要通过管理式 start 启动服务，否则返回 503。
+      security: [{ AdminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: .zip 或 .db 备份文件（上限 256MB）
+          application/json:
+            schema:
+              type: object
+              required: [filename]
+              properties:
+                filename: { type: string, description: 备份目录中已有备份文件名 }
+      responses:
+        '202':
+          description: 备份校验通过，已创建导入前自动备份并开始异步重载恢复
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  message: { type: string }
+                  preImportBackup: { type: string }
+                  sourceSchema: { type: integer }
+                  migratedSchema: { type: integer }
+                  hasAvatars: { type: boolean }
+                  avatarCount: { type: integer }
+                  hasShopItems: { type: boolean }
+                  shopItemCount: { type: integer }
+        '400': { description: 备份文件无效、超限或校验失败 }
+        '401': { description: 管理员会话无效 }
+        '404': { description: 指定的现有备份文件不存在 }
+        '503': { description: 当前启动方式不支持在线导入恢复 }
   /api/userInfo:
     get:
       tags: [Player]
@@ -719,20 +792,36 @@ paths:
   /api/uploadAvatar:
     post:
       tags: [Player]
-      summary: 上传玩家 PNG 头像（服务端自动压缩）
+      summary: 上传玩家头像（PNG/JPG/JPEG，服务端强制压缩重编码且单玩家仅留 1 份）
       security: [{ WebSession: [] }]
       requestBody:
         required: true
         content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PNG/JPG/JPEG 头像文件（亦兼容 avatar 字段）
+                avatar:
+                  type: string
+                  format: binary
+                  description: file 字段的兼容别名
+                username: { type: string, description: 可选，若传入必须与当前会话用户一致 }
+                session: { type: string, description: 兼容会话字段，仅 allowLegacyQuerySession=true 时可用 }
           application/json:
             schema:
               type: object
               required: [username, avatar]
               properties:
                 username: { type: string }
-                avatar: { type: string, description: PNG data URL }
+                avatar: { type: string, description: PNG/JPG/JPEG data URL }
+                session: { type: string, description: 兼容会话字段，仅 allowLegacyQuerySession=true 时可用 }
       responses:
-        '200': { description: 上传结果 }
+        '200': { description: 上传结果（服务端缩放到 <=256px 重编码并清理历史旧头像） }
+        '400': { description: 参数无效、格式不支持或文件过大 }
         '401': { description: 玩家会话无效 }
   /api/uploadItemImage:
     post:
@@ -772,15 +861,21 @@ paths:
       responses:
         '200': { description: 状态探测结果或未启用提示 }
   /ports:
-    get:
+    post:
       tags: [Web, Legacy]
-      summary: 读取端口映射
+      summary: 读取端口映射（默认 POST）
       responses:
         '200': { description: 端口映射对象 }
+    get:
+      tags: [Web, Legacy]
+      summary: 读取端口映射（旧版兼容，需开启 allowLegacyGetAPI=true）
+      responses:
+        '200': { description: 端口映射对象 }
+        '405': { description: 默认 POST-only 模式下拒绝 GET }
   /api:
     get:
       tags: [Legacy]
-      summary: 旧版 method 查询接口
+      summary: 旧版 method 查询接口（需开启 allowLegacyGetAPI=true）
       description: >-
         使用 query 参数 method 选择旧兼容操作。管理操作要求 X-Admin-Session
         或 session 参数；玩家操作使用 X-Web-Session。复杂请求优先使用 JSON POST。
@@ -790,7 +885,7 @@ paths:
           required: true
           schema:
             type: string
-            enum: [getShopItems, getAllUsers, getCoupons, activateUser, banUser, unbanUser, deleteUser, updateEmail, addShopItem, updateShopItem, deleteShopItem, generateCoupon, deleteCoupon, purchaseItem, changePassword, login, logout, regist, verifyRegist, repasswd, verifyCode, useCoupon]
+            enum: [getShopItems, getAllUsers, createUser, getCoupons, activateUser, banUser, unbanUser, deleteUser, updateEmail, addShopItem, updateShopItem, deleteShopItem, generateCoupon, deleteCoupon, purchaseItem, changePassword, login, logout, regist, verifyRegist, repasswd, verifyCode, useCoupon]
       responses:
         '200': { description: 旧兼容业务响应，需读取 success 字段 }
         '401': { description: useCoupon 在 Web listener 上禁止调用 }
@@ -798,22 +893,23 @@ paths:
       servers:
         - url: http://localhost:80
           description: Web/API listener（旧 method 分发器）
-        - url: http://localhost:18095
-          description: 内网兑换 listener（仅 useCoupon）
+        - url: http://127.0.0.1:18094
+          description: 统一插件内网 listener（GBCPlugin 默认主端口，仅 useCoupon）
+        - url: http://127.0.0.1:18095
+          description: 旧版独立兑换 listener（默认关闭，仅在显式启用 couponListen 时可用）
       tags: [Legacy, Plugin Coupons]
-      summary: Web 旧版 method 分发或内网兑换
+      summary: Web 旧版 method 分发或插件兑换码核销
       description: >-
-        Web listener 使用旧版 method 分发器，body 同名字段优先于 query 参数；
-        useCoupon 在 Web listener 上明确拒绝。兑换 listener 只接受 method=useCoupon，
-        要求 coupon.redeem Bearer token、X-Request-ID 和匹配的 requestId。
-        白名单与兑换 listener 供插件通过内网直连，不需要公网反向代理。两种 token 共用数据库配置的
-        serverID，但 scope、token_id 和 secret 必须分别签发；server_id 不匹配返回 403。
+        Web listener 使用旧版 method 分发器（含 createUser 等 22 个有效动作），body 同名字段优先于 query 参数；
+        useCoupon 在 Web listener 上明确拒绝。插件端口（默认 127.0.0.1:18094 或可选公网入口 /plugin-api/api）
+        只接受 method=useCoupon，要求 all 或 coupon.redeem scope Bearer token、X-Request-ID 和匹配的 requestId。
+        server_id 不匹配返回 403。
       security: []
       parameters:
         - name: X-Request-ID
           in: header
           required: false
-          description: 兑换 listener 必填，并须与 JSON requestId 一致；Web listener 不使用此头。
+          description: 插件兑换接口必填，并须与 JSON requestId 一致；Web listener 不使用此头。
           schema: { type: string }
       requestBody:
         required: true
@@ -827,7 +923,7 @@ paths:
         '200': { description: 旧兼容业务响应，需读取 success 字段 }
         '400': { description: 参数无效 }
         '401': { description: 会话或插件 token 无效，或 Web listener 拒绝 useCoupon }
-        '403': { description: 插件 token scope 或 server_id 不符，或内网访问策略拒绝 }
+        '403': { description: 插件 token scope 或 server_id 不符，或内网/CIDR 访问策略拒绝 }
         '409': { description: requestId 已用于不同兑换请求 }
         '413': { description: 请求体超过配置上限 }
         '415': { description: Content-Type 不是 application/json }
@@ -854,13 +950,43 @@ paths:
         '400': { description: 参数无效或服务未配置 }
         '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }
   /webhook/update-port/health:
-    get:
+    post:
       tags: [Web]
-      summary: 检查 Webhook 可用性 / Check webhook availability
+      summary: 检查 Webhook 可用性（默认 POST） / Check webhook availability
       description: '默认路径下的健康检查为 /webhook/update-port/health，可随 webhookPath 修改；仅在 portWebhookEnabled=true 时可用。English: Health check at the default path /webhook/update-port/health, which follows webhookPath. Available only when portWebhookEnabled=true.'
       responses:
         '200': { description: '服务可用。English: Service is available.' }
         '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }
+    get:
+      tags: [Web]
+      summary: 检查 Webhook 可用性（旧版兼容，需开启 allowLegacyGetAPI=true）
+      description: '默认 POST-only 模式下拒绝 GET，仅在 allowLegacyGetAPI=true 且 portWebhookEnabled=true 时可用。'
+      responses:
+        '200': { description: '服务可用。English: Service is available.' }
+        '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }
+        '405': { description: 默认 POST-only 模式下拒绝 GET }
+  /plugin-api/{pluginPath}:
+    post:
+      tags: [Plugin Unified]
+      summary: 可选跨公网受控插件入口 / Optional controlled public plugin entrypoint
+      description: >-
+        仅在显式启用 pluginPublicAccessEnabled=true 时由 Web listener 中间件挂载，路径前缀由 pluginPublicPath 配置（默认 /plugin-api）。
+        默认强制 HTTPS（pluginPublicRequireHTTPS=true），禁止在 URL query 中传递 token 或 session（返回 400 query_auth_forbidden）。
+        去除前缀后转发至统一插件处理器，支持 /handshake、/heartbeat、/check/{username}、/join/{username}、/logout/{username}、/api、/items/sync，
+        采用独立插件防爆破限流（AuthThrottle）与每节点 allowedCidrs 校验。
+      security: [{ PluginToken: [] }]
+      parameters:
+        - name: pluginPath
+          in: path
+          required: true
+          description: 插件子路径（handshake、heartbeat、check/{username}、join/{username}、logout/{username}、api、items/sync）
+          schema: { type: string }
+      responses:
+        '200': { description: 同对应插件子路由成功响应 }
+        '400': { description: 参数无效或 URL query 携带 token/session（error=query_auth_forbidden） }
+        '401': { description: 插件 Bearer Token 无效 }
+        '403': { description: 未满足 HTTPS 要求、来源不在节点 allowedCidrs、scope 或 server_id 不匹配 }
+        '429': { description: 触发插件鉴权失败锁定或频率限制 }
   /check/{username}:
     servers:
       - url: http://localhost:18094
