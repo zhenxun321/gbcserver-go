@@ -31,7 +31,7 @@ English: `{base}` refers to the Web/API base address.
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
 | `GET /healthz` | 无 | SQLite 可用时返回 `200 {"status":"ok"}`；数据库不可用时返回 `503`。 |
-| `POST /api/publicConfig` | 无 | 返回 `shopEnabled`（积分商城开关状态）及网页上传大小、商品数量和请求体限制，不包含密钥。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
+| `POST /api/publicConfig` | 无 | 返回 `shopEnabled`、`statusMonitorEnabled`、`announcement`（玩家端弹出式公告：`active/version/level/title/content/startAt/endAt`）及网页上传大小、商品数量和请求体限制，不包含密钥。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
 | `POST /api/webLogin` | 无 | 玩家网页登录。JSON `{ "username":"玩家名", "password":"口令" }`；成功返回 `success/session/username/message`。 |
 | `POST /api/webLogout` | Web session | 注销当前玩家 Web 会话。 |
 | `POST /api/userInfo` | Web session | 读取当前用户资料、积分、在线状态。Session 放在 `X-Web-Session`；可附 `username`，但必须和 session 用户相同。 |

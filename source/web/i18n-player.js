@@ -335,5 +335,15 @@ window.GBC_TRANSLATIONS_PLAYER = {
   '图片压缩后仍超过大小限制，请更换更小的图片': 'Image still exceeds the size limit after compression. Please choose a smaller image.',
   '头像正在上传中，请稍候': 'Avatar is uploading, please wait',
   '仅支持 PNG/JPG/JPEG/WebP 格式头像': 'Only PNG/JPG/JPEG/WebP avatar images are supported',
-  '原始头像文件不能超过${mb}MB': 'Original avatar file must not exceed ${mb} MB'
+  '原始头像文件不能超过${mb}MB': 'Original avatar file must not exceed ${mb} MB',
+  '系统公告': 'Announcement',
+  '查看系统公告': 'View announcement',
+  '公告通知': 'Notice',
+  '更新喜讯': 'Update',
+  '重要提醒': 'Important',
+  '紧急公告': 'Urgent',
+  '我知道了': 'Got it',
+  '公告生效时间：${startText} 至 ${endText}': 'Effective: ${startText} to ${endText}',
+  '公告生效时间：${startText} 起': 'Effective from: ${startText}',
+  '公告截止时间：${endText}': 'Effective until: ${endText}'
 };

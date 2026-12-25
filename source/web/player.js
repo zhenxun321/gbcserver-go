@@ -657,6 +657,7 @@
                 if (e.key === 'Escape') {
                     closeModal();
                     closeCouponModal();
+                    closeAnnouncementModal();
                 }
                 if (e.key === 'Tab') {
                     const modal = document.querySelector('.modal[aria-hidden="false"]');
@@ -1886,6 +1887,171 @@
             window.__avatarMaxBytes = window.__avatarMaxBytes || (9 * 1024 * 1024); // 兜底值
             window.__itemImageMaxBytes = window.__itemImageMaxBytes || (5 * 1024 * 1024);
             window.__couponItemMaxAmount = window.__couponItemMaxAmount || 2304;
+            const ANNOUNCEMENT_READ_STORAGE_KEY = 'gbc_announcement_read_version';
+            let currentPublicAnnouncement = null;
+            const ANNOUNCEMENT_LEVEL_META = {
+                info: { badge: '公告通知', icon: 'fas fa-bullhorn', cls: 'is-info' },
+                success: { badge: '更新喜讯', icon: 'fas fa-circle-check', cls: 'is-success' },
+                warning: { badge: '重要提醒', icon: 'fas fa-triangle-exclamation', cls: 'is-warning' },
+                danger: { badge: '紧急公告', icon: 'fas fa-circle-exclamation', cls: 'is-danger' }
+            };
+
+            function getAnnouncementReadVersion() {
+                try {
+                    return window.localStorage.getItem(ANNOUNCEMENT_READ_STORAGE_KEY) || '';
+                } catch {
+                    return '';
+                }
+            }
+
+            function setAnnouncementReadVersion(version) {
+                if (!version) return;
+                try {
+                    window.localStorage.setItem(ANNOUNCEMENT_READ_STORAGE_KEY, version);
+                } catch {
+                    // ignore storage errors in private mode
+                }
+            }
+
+            function getAnnouncementBellButtons() {
+                return [
+                    document.getElementById('login-announcement-bell-btn'),
+                    document.getElementById('player-announcement-bell-btn')
+                ].filter(Boolean);
+            }
+
+            function syncAnnouncementBellState() {
+                const buttons = getAnnouncementBellButtons();
+                const active = Boolean(currentPublicAnnouncement && currentPublicAnnouncement.active);
+                const unread = active && currentPublicAnnouncement.version && getAnnouncementReadVersion() !== currentPublicAnnouncement.version;
+                buttons.forEach(btn => {
+                    btn.hidden = !active;
+                    btn.classList.toggle('has-unread', Boolean(unread));
+                });
+            }
+
+            function renderAnnouncementBody(container, text) {
+                container.textContent = '';
+                const raw = typeof text === 'string' ? text : '';
+                if (!raw.trim()) return;
+                const urlRegex = /https?:\/\/[^\s<>"']+/g;
+                const lines = raw.split(/\r?\n/);
+                lines.forEach(line => {
+                    const p = document.createElement('p');
+                    if (!line.trim()) {
+                        p.appendChild(document.createElement('br'));
+                        container.appendChild(p);
+                        return;
+                    }
+                    let lastIndex = 0;
+                    urlRegex.lastIndex = 0;
+                    let match;
+                    while ((match = urlRegex.exec(line)) !== null) {
+                        if (match.index > lastIndex) {
+                            p.appendChild(document.createTextNode(line.slice(lastIndex, match.index)));
+                        }
+                        let urlText = match[0];
+                        let trailing = '';
+                        while (/[.,;:!?)]$/.test(urlText)) {
+                            trailing = urlText.slice(-1) + trailing;
+                            urlText = urlText.slice(0, -1);
+                        }
+                        const link = document.createElement('a');
+                        link.href = urlText;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        link.textContent = urlText;
+                        p.appendChild(link);
+                        if (trailing) {
+                            p.appendChild(document.createTextNode(trailing));
+                        }
+                        lastIndex = match.index + match[0].length;
+                    }
+                    if (lastIndex < line.length) {
+                        p.appendChild(document.createTextNode(line.slice(lastIndex)));
+                    }
+                    container.appendChild(p);
+                });
+            }
+
+            function formatAnnouncementTimeRange(startAt, endAt) {
+                const fmt = (iso) => {
+                    if (!iso) return '';
+                    const d = new Date(iso);
+                    if (Number.isNaN(d.getTime())) return '';
+                    const pad = n => String(n).padStart(2, '0');
+                    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                };
+                const startText = fmt(startAt);
+                const endText = fmt(endAt);
+                if (startText && endText) return `公告生效时间：${startText} 至 ${endText}`;
+                if (startText) return `公告生效时间：${startText} 起`;
+                if (endText) return `公告截止时间：${endText}`;
+                return '';
+            }
+
+            function renderAnnouncementModalContent(ann) {
+                const level = (ann && ANNOUNCEMENT_LEVEL_META[ann.level]) ? ann.level : 'info';
+                const meta = ANNOUNCEMENT_LEVEL_META[level];
+                const iconWrap = document.getElementById('announcement-modal-icon-wrap');
+                const iconEl = document.getElementById('announcement-modal-icon');
+                const badgeEl = document.getElementById('announcement-modal-badge');
+                const titleEl = document.getElementById('announcement-modal-title');
+                const bodyEl = document.getElementById('announcement-modal-content');
+                const timeEl = document.getElementById('announcement-modal-time');
+                if (iconWrap) {
+                    iconWrap.className = `modal-heading-icon ${meta.cls}`;
+                }
+                if (iconEl) {
+                    iconEl.className = meta.icon;
+                }
+                if (badgeEl) {
+                    badgeEl.className = `announcement-level-badge ${meta.cls}`;
+                    badgeEl.textContent = meta.badge;
+                }
+                if (titleEl) {
+                    titleEl.textContent = (ann && ann.title) ? ann.title : '系统公告';
+                }
+                if (bodyEl) {
+                    renderAnnouncementBody(bodyEl, ann ? ann.content : '');
+                }
+                if (timeEl) {
+                    const hint = formatAnnouncementTimeRange(ann && ann.startAt, ann && ann.endAt);
+                    timeEl.textContent = hint;
+                    timeEl.hidden = !hint;
+                }
+            }
+
+            function openAnnouncementModal() {
+                if (!currentPublicAnnouncement || !currentPublicAnnouncement.active) return;
+                renderAnnouncementModalContent(currentPublicAnnouncement);
+                openDialog('announcement-modal', '#announcement-confirm-btn');
+            }
+
+            function closeAnnouncementModal() {
+                if (currentPublicAnnouncement && currentPublicAnnouncement.version) {
+                    setAnnouncementReadVersion(currentPublicAnnouncement.version);
+                    syncAnnouncementBellState();
+                }
+                closeDialog('announcement-modal');
+            }
+
+            function applyPublicAnnouncement(announcement) {
+                if (!announcement || !announcement.active) {
+                    currentPublicAnnouncement = null;
+                    syncAnnouncementBellState();
+                    closeDialog('announcement-modal');
+                    return;
+                }
+                currentPublicAnnouncement = announcement;
+                syncAnnouncementBellState();
+                const unread = Boolean(announcement.version && getAnnouncementReadVersion() !== announcement.version);
+                const anyModalOpen = Boolean(document.querySelector('.modal[aria-hidden="false"]'));
+                if (unread && !anyModalOpen) {
+                    openAnnouncementModal();
+                }
+            }
+
             (function syncPublicLimits() {
                 fetch('/api/publicConfig', { method: 'POST', cache: 'no-store' })
                     .then(r => r.json())
@@ -1898,6 +2064,9 @@
                         }
                         if (cfg && cfg.success && Array.isArray(cfg.servers)) {
                             applyPublicServers(cfg.servers, cfg.defaultServerId);
+                        }
+                        if (cfg && cfg.success && Object.prototype.hasOwnProperty.call(cfg, 'announcement')) {
+                            applyPublicAnnouncement(cfg.announcement);
                         }
                         const avatarLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxAvatarBytes;
                         const itemImageLimit = cfg && cfg.success && cfg.limits && cfg.limits.maxItemImageBytes;

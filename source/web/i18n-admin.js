@@ -1021,5 +1021,20 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '已触发 Cloudflare 拉取更新并重新部署，通常 1–2 分钟后生效': 'Triggered Cloudflare update pull and redeploy; changes typically take effect in 1–2 minutes',
 
   '确认${action}用户': 'Confirm ${action} user',
-  '确认${action}': 'Confirm ${action}'
+  '确认${action}': 'Confirm ${action}',
+  '玩家端弹出式公告': 'Player Popup Announcement',
+  '开启后将在玩家登录页与用户中心顶栏显示铃铛入口，并在公告内容更新时向玩家自动弹出一次。': 'When enabled, displays a bell icon in the player login and dashboard top bars and pops up once automatically whenever the announcement changes.',
+  '启用玩家端弹出式公告': 'Enable player popup announcement',
+  '公告标题': 'Announcement Title',
+  '例如：服务器例行维护通知': 'e.g. Scheduled Server Maintenance',
+  '公告级别': 'Severity Level',
+  '普通通知 (info)': 'Notice (info)',
+  '更新喜讯 (success)': 'Update (success)',
+  '重要提醒 (warning)': 'Warning (warning)',
+  '紧急公告 (danger)': 'Urgent (danger)',
+  '生效开始时间（可选）': 'Start Time (optional)',
+  '生效结束时间（可选）': 'End Time (optional)',
+  '公告正文': 'Announcement Content',
+  '支持多行文本与 http(s):// 链接，保存并修改内容后玩家端将重新弹出一次': 'Supports multi-line text and http(s):// links; saving updated content will trigger the popup once again for players',
+  '标题与正文均留空或不在生效时间窗口内时，玩家端会自动隐藏公告与铃铛入口；无需重启服务即刻生效。': 'Hidden automatically on the player page when both title and content are empty or outside the scheduled window; takes effect immediately without restarting.'
 };
