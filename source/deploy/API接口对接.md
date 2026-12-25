@@ -54,13 +54,17 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/backups/create` | 管理员 session | 立即执行 SQLite `VACUUM INTO` 在线热备并打包 ZIP。 |
 | `POST /api/admin/backups/download` | 管理员 session | JSON `{ "filename":"..." }`；下载指定备份 ZIP 文件。 |
 | `POST /api/admin/backups/delete` | 管理员 session | JSON `{ "filename":"..." }`；永久删除指定备份 ZIP 文件。 |
+| `POST /api/admin/backups/export` | 管理员 session | 可选 JSON `{ "dbOnly":false }`；实时导出跨平台便携备份 ZIP（默认含数据库与头像/商品图片，`dbOnly:true` 仅导出数据库），直接返回 `application/zip` 下载流。 |
+| `POST /api/admin/backups/import` | 管理员 session | 支持 `multipart/form-data` 上传 `file`（`.zip` 或 `.db`，上限 256MB）或 JSON `{ "filename":"..." }` 指定现有备份；校验通过后先自动备份当前数据，返回 `202 Accepted` 并异步触发重载恢复（需通过管理式 `start` 启动）。 |
 | `GET /api/admin/minecraft-items` | 管理员 session | 获取合并后的 Minecraft 物品库（优先插件同步/在线同步/内置物品库，并合并自定义物品与商城提示）。 |
 | `POST /api/admin/minecraft-items/sync` | 管理员 session | 传入 `{ "items":[...], "sourceDetail":"..." }` 手动导入，或传空对象在线拉取最新 Minecraft 物品库。 |
 | `POST /api/admin/minecraft-items/custom` | 管理员 session | JSON `{ "action":"add|remove", "itemId":"minecraft:diamond" }`；添加或移除自定义物品 ID（最多 2000 项）。 |
+| `POST /api/admin/servers` | 管理员 session | 多服节点管理：空 body 或 `{"action":"list"}` 列出节点、实时插件连接状态与公网/内网接入配置；支持 `action` 为 `create`、`update`、`delete`、`config-snippet`（生成对应节点 `GBCPlugin` 配置片段）。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
+| `POST /api/admin/servers/{serverID}` | 管理员 session | 更新或删除（`{"action":"delete"}`）指定多服节点配置（兼容 `GET`/`PUT`/`DELETE` 需开启 `allowLegacyGetAPI`）。 |
 | `POST /api/admin/plugin-tokens` | 管理员 session | JSON `{"action":"list"}` 列出令牌元数据与当前 `serverID`；`{"action":"issue","scope":"...","apiHost":"...","expiresAt":"..."}` 签发令牌并返回 `apiURL` 与一次性 secret。 |
 | `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetAPI`）。 |
 | `POST /api/admin/control` | 管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理。 |
-| `POST /api/uploadAvatar` | Web session | JSON `{ "username":"玩家名", "avatar":"data:image/png;base64,..." }`；Session 通过 `X-Web-Session` 或 JSON `session` 传入。仅接受有效 PNG，服务端会把头像缩放到最长边 256 像素并重新编码。 |
+| `POST /api/uploadAvatar` | Web session | 支持 `multipart/form-data`（`file` 或 `avatar` 字段，可选 `username`）与 JSON `{ "username":"玩家名", "avatar":"data:image/png|jpeg;base64,..." }`；Session 默认通过 `X-Web-Session` 传入（旧版 body `session` 需开启 `allowLegacyQuerySession`）。接受有效 PNG/JPG/JPEG，服务端强制缩放到最长边 256 像素并重编码，且单玩家仅保留 1 份头像文件。 |
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
 | `POST /api/serverStatus` | 无 | 返回配置线路状态（直连 TCP 优先，失败再走备用 API，并带预序列化缓存与 singleflight）；每条线路包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。 |
 | `POST /ports` | 无 | 返回端口映射对象。 |
@@ -125,6 +129,7 @@ curl -sS -X POST 'https://gbc.example.com/api/uploadItemImage' \
 | `repasswd` | 无 | `name`、`newpasswd`；申请密码重置邮件。 |
 | `verifyCode` | 无 | `email`、`code`；验证重置验证码。 |
 | `getAllUsers` | 管理员 session | 查询用户列表；v1.0.7 起支持可选分页参数 `limit`（1–1000）与 `offset`（>=0），传入 `limit` 时返回 `total`、`limit`、`offset`（不传保持全量返回）。 |
+| `createUser` | 管理员 session | `name`、`passwd`、`email`、`session`；管理员直接创建玩家账户。 |
 | `activateUser` / `banUser` / `unbanUser` / `deleteUser` | 管理员 session | `name`；启用、封禁、解封或删除用户。 |
 | `updateEmail` | 管理员 session | `name`、`newEmail`；更新邮箱。 |
 | `addShopItem` | 管理员 session | JSON body 中提供 `name`、`itemId`、`amount`、`points`、`stock`、`image`、`description` 等商品字段；`image` 必须是上传接口返回的本地路径，省略时使用默认图。 |
@@ -193,6 +198,14 @@ X-GBC-Plugin-Protocol: 2
 成功响应为 `{"success":true,"message":"兑换成功","items":[{"itemId":"minecraft:diamond","amount":1}]}`；业务拒绝为 `success:false`。网络超时、408、425、429、5xx 等可重试响应时，客户端必须使用**同一个** `requestId` 重试。Go 在 SQLite 中以请求 ID 保存兑换结果，防止重试重复扣码；更换 request ID 会被视作新请求。调用方应核对响应成功后再发放物品。
 
 接口错误包括 400 参数不完整、401 token 缺失或无效、403 来源或权限不符、405 非 POST、415 非 JSON、429 限流、413 body 超限、503 服务不可用。不要把内网插件端口直接暴露公网。
+
+### 可选跨公网受控插件入口（默认 `/plugin-api/*`）
+
+当游戏服与 Web 服务不在同一内网时，可在管理端显式开启 `pluginPublicAccessEnabled=true`（默认关闭），通过 Web 端口挂载受控公网插件入口：
+
+- **路径前缀**：由 `pluginPublicPath` 配置（默认 `/plugin-api`，禁止与 `/api`、`/avatars`、`/healthz`、`/ports` 等系统保留路径冲突），其下完整转发上述 7 个插件路由（`/handshake`、`/heartbeat`、`/check/{username}`、`/join/{username}`、`/logout/{username}`、`/api`、`/items/sync`）。
+- **传输与鉴权约束**：默认强制 HTTPS（`pluginPublicRequireHTTPS=true`）；严格禁止通过 URL query 传递 `token` 或 `session`（命中直接返回 `400 {"success":false,"error":"query_auth_forbidden"}`）；仍须在请求头携带每服独立 `Authorization: Bearer <token>`，并支持按节点配置 `allowedCidrs` 限制来源网段。
+- **独立防爆破限流**：公网插件入口在全局 IP 黑白名单之后、Web 登录速率桶之前拦截，采用独立的插件鉴权失败锁定策略（默认 10 分钟内失败 15 次锁定 15 分钟，可通过 `pluginAuthMaxFailures`、`pluginAuthFailureWindowSec`、`pluginAuthLockSec` 调整）。
 
 ## 令牌与安全检查
 
