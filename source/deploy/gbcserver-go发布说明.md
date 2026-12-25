@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.5
+# Gbcserver-Go v1.1.6
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,17 +6,17 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [新增] **完整数据备份导入导出与跨端互通**：支持通过管理后台或 CLI（`gbcserver backup export` / `gbcserver backup import`）导出/导入包含数据库、玩家头像（`avatars/`）与商城图片（`shop_images/`）的完整 ZIP 备份包，同时内嵌跨端通用快照 `data.json`，实现与 Cloudflare Workers 版双向导入导出兼容；导入恢复兼容完整 ZIP、跨端 JSON、旧版纯库 ZIP 及裸 `.db`，恢复前自动备份当前数据并自动重载服务。
-- [新增] **自动检测与一键手动更新**：支持在管理后台或 CLI（`gbcserver update`）自动匹配当前平台 Release 压缩包，严格校验 `SHA256SUMS.txt` 后原地替换可执行文件并自动重启（启动时自动清理 `.old` 残留）。
-- [新增] **GBCPlugin `/gbc reload` 热重载指令**：新增管理员指令 `/gbc reload`（权限 `gbc.admin`，默认 OP），支持不重启游戏服重载配置与后台任务，配置校验失败时保留旧配置不中断服务。
-- [修复] **插件与服务端稳定性修复**：修复 `GBCPlugin` `connectTimeout` 下限被错误截断、插件卸载时未取消 Folia/Bukkit 心跳任务句柄及未重置升级提示冷却、升级响应头判断过宽等问题；修复 Go 服务端 `stop`/`reload` 参数校验、控制通道 3 秒超时防阻塞、`upgrade-db` 离线升级自动 WAL checkpoint + `.bak` 备份以及英文 CLI 重载提示翻译。
+- [新增] **第三方管理员 API 密钥认证体系**：支持在管理后台签发、撤销与审计多把第三方管理员 API 密钥（`Authorization: Bearer` / `X-Admin-API-Key`），底层采用 SHA-256 哈希存储与恒定时间校验，具备全局总开关（默认关闭）、非本机强制 HTTPS、单密钥 CIDR 来源白名单、6 项细粒度权限范围（`users`、`shop`、`coupons`、`servers`、`config`、`backups`）、高危接口与敏感配置项硬禁止以及防暴力破解限流保护。
+- [新增] **玩家端弹出式公告与顶栏铃铛入口**：支持在管理后台运行配置中热编辑单条公告（开关、标题、多行正文、4 档严重级别 `info/success/warning/danger` 及可选生效时间窗口），玩家登录页与用户中心顶栏自动显示线性铃铛图标与未读红点；公告内容或生效时间更新时自动弹出一次，关闭后按版本摘要记住已读状态，玩家可随时点击铃铛重看，正文纯 DOM 安全渲染并自动识别 `http(s)://` 链接。
+- [优化] **OpenAPI 契约与接口对接文档同步**：补齐 `openapi.yaml` 与 `source/deploy/API接口对接.md` 中 8 处接口契约漂移项，并同步 `/api/publicConfig` 公告字段与第三方管理员 API 密钥文档。
+- [修复] **服务管理器配置快照竞态修复**：调整服务启动顺序，在发布管理控制通道前完成 `lastGoodConfig` 快照，避免重载回滚基线在极端竞态下被污染。
 
 ## Changelog
 
-- [Feature] **Full Data Backup Import/Export & Cross-Edition Portability**: Export and import full backup ZIPs (SQLite DB + `avatars/` + `shop_images/` + portable `data.json` snapshot) via Web Admin UI or CLI (`gbcserver backup export` / `import`), enabling bidirectional data migration with the Cloudflare Workers edition. Imports accept full ZIPs, portable `.json` snapshots, legacy DB-only ZIPs, and raw `.db` files, automatically backing up current data and reloading the service.
-- [Feature] **Auto-Detection & One-Click Manual Update**: Added platform-matched manual updates in both Web Admin UI and CLI (`gbcserver update`), downloading the matching Release ZIP, strictly verifying `SHA256SUMS.txt`, atomically replacing the executable, and automatically restarting.
-- [Feature] **GBCPlugin `/gbc reload` Command**: Added `/gbc reload` (permission `gbc.admin`, default OP) to reload plugin configuration and background tasks without restarting the Minecraft server while keeping the previous valid configuration on validation errors.
-- [Fix] **Plugin & Server Reliability Fixes**: Fixed `GBCPlugin` `connectTimeout` lower-bound clamping, Folia/Bukkit heartbeat task cleanup and cooldown reset on `onDisable()`, and strict `X-GBC-Upgrade-Required` header checking; fixed Go server `stop`/`reload` `--data-dir` validation, 3-second control-channel send timeout, offline `upgrade-db` automatic WAL checkpoint + `.bak` backup, and English reload CLI locale text.
+- [Feature] **Third-Party Admin API Keys**: Added multi-key issuance, revocation, and auditing in the Admin UI (`Authorization: Bearer` / `X-Admin-API-Key`), backed by SHA-256 hashing and constant-time comparison, with a global master switch (off by default), HTTPS enforcement for non-loopback requests, per-key CIDR allowlists, 6 granular scopes (`users`, `shop`, `coupons`, `servers`, `config`, `backups`), hard blocks on ultra-high-risk endpoints and config keys, and brute-force throttling.
+- [Feature] **Player Popup Announcement & Bell Entry**: Added live-editable single-announcement settings in Admin Runtime Config (enable toggle, title, multi-line content, 4 severity levels `info/success/warning/danger`, and optional start/end schedule). Displays an outline bell button with an unread indicator in the player login and dashboard top bars, automatically pops up once whenever the announcement version changes, remembers read state locally, allows reopening via the bell at any time, and safely renders text and `http(s)://` links without `innerHTML`.
+- [Improvement] **OpenAPI & API Doc Alignment**: Resolved 8 API specification drifts across `openapi.yaml` and `source/deploy/API接口对接.md`, and documented `/api/publicConfig` announcement payloads and third-party admin API keys.
+- [Fix] **Service Manager Config Snapshot Race**: Moved `lastGoodConfig` snapshotting ahead of control-channel publication to prevent rollback baseline poisoning during startup races.
 
 ## 安装与启动
 
