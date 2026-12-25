@@ -18,8 +18,7 @@ func (s *Server) handleAdminPluginTokens(w http.ResponseWriter, r *http.Request)
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeServers); !ok {
 		return
 	}
 
@@ -176,8 +175,7 @@ func (s *Server) handleAdminPluginToken(w http.ResponseWriter, r *http.Request) 
 	if !s.allowPOSTOrLegacy(w, r, http.MethodDelete) {
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeServers); !ok {
 		return
 	}
 	tokenID := strings.TrimPrefix(r.URL.Path, "/api/admin/plugin-tokens/")

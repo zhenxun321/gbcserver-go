@@ -126,10 +126,8 @@ func (s *Server) handleUploadItemImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// 先校验管理员会话，避免未认证请求消耗 multipart / base64 解析内存与 CPU。
-	headerSession := strings.TrimSpace(r.Header.Get("X-Admin-Session"))
-	if _, ok := s.adminSessions.Get(headerSession); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效或已过期"})
+	// 先校验管理员会话或第三方 API 密钥，避免未认证请求消耗 multipart / base64 解析内存与 CPU。
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeShop); !ok {
 		return
 	}
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))

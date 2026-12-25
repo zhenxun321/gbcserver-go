@@ -28,6 +28,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"whitelistListen": {}, "couponListen": {}, "pluginAllowedCIDRs": {},
 	"pluginPublicAccessEnabled": {}, "pluginPublicPath": {}, "pluginPublicRequireHTTPS": {},
 	"pluginAuthMaxFailures": {}, "pluginAuthFailureWindowSec": {}, "pluginAuthLockSec": {},
+	"adminApiKeyEnabled": {}, "adminApiKeyRequireHTTPS": {},
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
@@ -102,6 +103,8 @@ var statusMonitorConfigDefaults = map[string]string{
 	"pluginAuthMaxFailures":       "15",
 	"pluginAuthFailureWindowSec":  "600",
 	"pluginAuthLockSec":           "900",
+	"adminApiKeyEnabled":          "false",
+	"adminApiKeyRequireHTTPS":     "true",
 	"updateCheckEnabled":          "true",
 	"updateCheckIntervalHours":    "12",
 	"updateCheckAPIBase":          "",
@@ -166,7 +169,23 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 		"initialized": s.adminConfigured(),
 		"version":     s.currentAppVersion(),
 	}
+	if hasForbiddenAPIKeyQuery(r) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   "query_auth_forbidden",
+			"message": "禁止通过 URL 查询参数传递管理员 API 密钥，请改用 Authorization: Bearer 或 X-Admin-API-Key 请求头",
+		})
+		return
+	}
+	isAdminAuthed := false
 	if _, ok := s.adminSessions.Get(strings.TrimSpace(r.Header.Get("X-Admin-Session"))); ok {
+		isAdminAuthed = true
+	} else if rawKey := extractAdminAPIKey(r); rawKey != "" {
+		if res, _, _ := s.verifyAdminAPIKey(r, rawKey, adminScopeConfig); res.OK {
+			isAdminAuthed = true
+		}
+	}
+	if isAdminAuthed {
 		totpSecret, err := s.adminTOTPSecret(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员状态失败"})
@@ -181,6 +200,21 @@ func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if hasForbiddenAPIKeyQuery(r) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   "query_auth_forbidden",
+			"message": "禁止通过 URL 查询参数传递管理员 API 密钥",
+		})
+		return
+	}
+	if extractAdminAPIKey(r) != "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"success": false,
+			"message": "该高危管理接口禁止使用第三方 API 密钥调用，请使用管理员网页会话",
+		})
 		return
 	}
 	s.adminSetupMu.Lock()
@@ -443,6 +477,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
 		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "hideVerificationEnumeration", "allowPrivateAlertWebhook",
 		"pluginPublicAccessEnabled", "pluginPublicRequireHTTPS",
+		"adminApiKeyEnabled", "adminApiKeyRequireHTTPS",
 		"updateCheckEnabled", "dbBackupEnabled",
 		"statusMonitorEnabled", "statusAlertEmailEnabled", "statusAlertWebhookEnabled", "statusAlertRecoveryEnabled":
 		parsed, err := strconv.ParseBool(trimmed)
@@ -854,11 +889,11 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet, http.MethodPut) {
 		return
 	}
-	sessionID := strings.TrimSpace(r.Header.Get("X-Admin-Session"))
-	if _, ok := s.adminSessions.Get(sessionID); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	auth, ok := s.authenticateAdminRequest(w, r, adminScopeConfig)
+	if !ok {
 		return
 	}
+	sessionID := auth.SessionID
 	reloadRequired := false
 	var input map[string]string
 	currentPassword := ""
@@ -906,6 +941,17 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if isUpdate {
+		if auth.IsAPIKey {
+			for key := range input {
+				if _, blocked := adminAPIKeyBlockedConfigKeys[key]; blocked {
+					writeJSON(w, http.StatusForbidden, map[string]any{
+						"success": false,
+						"message": "第三方 API 密钥禁止修改高危配置项: " + key,
+					})
+					return
+				}
+			}
+		}
 		if v, ok := input["currentPassword"]; ok {
 			if currentPassword == "" {
 				currentPassword = v

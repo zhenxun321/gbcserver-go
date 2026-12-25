@@ -145,8 +145,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeServers); !ok {
 		return
 	}
 
@@ -321,8 +320,7 @@ func (s *Server) handleAdminServerItem(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet, http.MethodPut, http.MethodDelete) {
 		return
 	}
-	if _, ok := s.adminSessions.Get(r.Header.Get("X-Admin-Session")); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "管理员会话无效"})
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeServers); !ok {
 		return
 	}
 	serverID := strings.TrimPrefix(r.URL.Path, "/api/admin/servers/")

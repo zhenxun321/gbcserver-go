@@ -45,6 +45,7 @@ var portableBackupTables = []string{
 	"coupon_items",
 	"coupon_usages",
 	"plugin_tokens",
+	"admin_api_keys",
 	"ports",
 	"app_config",
 	"status_samples",

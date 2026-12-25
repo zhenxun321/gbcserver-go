@@ -308,7 +308,7 @@ func (s *Server) handleAdminMinecraftItems(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "message": "仅支持 GET 请求"})
 		return
 	}
-	if !s.requireAdminAuth(w, r) {
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeShop); !ok {
 		return
 	}
 	serverID := strings.TrimSpace(r.URL.Query().Get("serverId"))
@@ -337,7 +337,7 @@ func (s *Server) handleAdminMinecraftItemsSync(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "message": "仅支持 POST 请求"})
 		return
 	}
-	if !s.requireAdminAuth(w, r) {
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeShop); !ok {
 		return
 	}
 	var req struct {
@@ -447,7 +447,7 @@ func (s *Server) handleAdminMinecraftItemsCustom(w http.ResponseWriter, r *http.
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "message": "仅支持 POST 请求"})
 		return
 	}
-	if !s.requireAdminAuth(w, r) {
+	if _, ok := s.authenticateAdminRequest(w, r, adminScopeShop); !ok {
 		return
 	}
 	var req struct {
