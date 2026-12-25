@@ -4,7 +4,7 @@
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
-    'trustedProxies', 'pluginAllowedCIDRs', 'pluginPublicBaseURL', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir',
+    'trustedProxies', 'pluginAllowedCIDRs', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir',
     'announcementTitle', 'announcementContent', 'announcementStartAt', 'announcementEndAt'
   ]);
   const readOnlyPathConfigKeys = new Set(['staticDir', 'avatarDir', 'tlsCertFile', 'tlsKeyFile']);
