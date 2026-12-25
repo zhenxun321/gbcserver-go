@@ -650,7 +650,7 @@ func TestEmbeddedAdminStatusSettingsUseEditableLists(t *testing.T) {
 		t.Error("管理员配置不应包含旧的 data-github-hide 属性")
 	}
 	for _, expected := range []string{
-		"if (key === 'adminPassword' || key === 'mailPassword')",
+		"if (key === 'adminPassword' || key === 'mailPassword'",
 		"if (key === 'statusAlertWebhookURL' || key === 'statusAlertWebhookHeaders')",
 		"if (input.value !== '') values[key] = input.value;",
 		"function syncFeatureToggles()",

@@ -212,6 +212,8 @@ func runManagedStartWithOptions(dataDir string, tray, strictLocalAdminSetup bool
 			cliFprintln(os.Stderr, "GBC Server 启动失败:", err)
 			return 1
 		}
+		// 必须在发布控制通道之前捕获基线配置快照，避免外部收到就绪信号后立即改库导致快照被脏配置污染。
+		lastGoodConfig, _ := snapshotManagedConfig(processContext, runtime.db)
 		if control == nil {
 			control, err = startControlServer(dataDir, commands)
 			if err != nil {
@@ -220,7 +222,6 @@ func runManagedStartWithOptions(dataDir string, tray, strictLocalAdminSetup bool
 				return 1
 			}
 		}
-		lastGoodConfig, _ := snapshotManagedConfig(processContext, runtime.db)
 
 	commandLoop:
 		for {
