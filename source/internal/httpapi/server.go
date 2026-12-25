@@ -631,6 +631,7 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 		"version":              s.currentAppVersion(),
 		"shopEnabled":          s.isShopEnabled(request.Context()),
 		"statusMonitorEnabled": s.isStatusMonitorEnabled(request.Context()),
+		"announcement":         s.publicAnnouncement(request.Context(), time.Now()),
 		"defaultServerId":      defaultServerID,
 		"servers":              publicServers,
 		"limits": map[string]any{

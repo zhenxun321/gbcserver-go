@@ -51,6 +51,17 @@ paths:
                   success: { type: boolean, const: true }
                   shopEnabled: { type: boolean, description: '积分商城是否对玩家开放。English: Whether the points shop is available to players.' }
                   statusMonitorEnabled: { type: boolean, description: '服务器在线检测是否启用。English: Whether server online detection is enabled.' }
+                  announcement:
+                    type: object
+                    description: '玩家端弹出式公告状态与内容（仅当已开启、非空且在生效时间窗口内时 active=true）。English: Player popup announcement state and content.'
+                    properties:
+                      active: { type: boolean }
+                      version: { type: string, description: '12位内容摘要版本号，玩家端据此判断已读状态' }
+                      level: { type: string, enum: [info, success, warning, danger] }
+                      title: { type: string }
+                      content: { type: string }
+                      startAt: { type: string, format: date-time }
+                      endAt: { type: string, format: date-time }
                   limits: { $ref: '#/components/schemas/PublicLimits' }
   /api/webLogin:
     post:

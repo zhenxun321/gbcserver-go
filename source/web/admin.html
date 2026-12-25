@@ -629,6 +629,49 @@
             </div>
           </div>
 
+          <div class="feature-toggle-card wide" data-feature-card="announcementEnabled">
+            <div class="feature-toggle-header">
+              <div class="feature-toggle-copy">
+                <span class="feature-toggle-title">玩家端弹出式公告</span>
+                <p class="feature-toggle-desc">开启后将在玩家登录页与用户中心顶栏显示铃铛入口，并在公告内容更新时向玩家自动弹出一次。</p>
+              </div>
+              <label class="admin-toggle feature-toggle-switch" aria-label="启用玩家端弹出式公告">
+                <input id="announcementEnabled" data-key="announcementEnabled" type="checkbox">
+                <span class="admin-toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="feature-toggle-body" data-toggle-body="announcementEnabled" hidden>
+              <div class="feature-toggle-grid">
+                <div class="admin-field">
+                  <label for="announcementTitle">公告标题</label>
+                  <input id="announcementTitle" data-key="announcementTitle" type="text" maxlength="120" placeholder="例如：服务器例行维护通知">
+                </div>
+                <div class="admin-field">
+                  <label for="announcementLevel">公告级别</label>
+                  <select id="announcementLevel" data-key="announcementLevel">
+                    <option value="info">普通通知 (info)</option>
+                    <option value="success">更新喜讯 (success)</option>
+                    <option value="warning">重要提醒 (warning)</option>
+                    <option value="danger">紧急公告 (danger)</option>
+                  </select>
+                </div>
+                <div class="admin-field">
+                  <label for="announcementStartAt">生效开始时间（可选）</label>
+                  <input id="announcementStartAt" data-key="announcementStartAt" type="datetime-local">
+                </div>
+                <div class="admin-field">
+                  <label for="announcementEndAt">生效结束时间（可选）</label>
+                  <input id="announcementEndAt" data-key="announcementEndAt" type="datetime-local">
+                </div>
+                <div class="admin-field wide">
+                  <label for="announcementContent">公告正文</label>
+                  <textarea id="announcementContent" data-key="announcementContent" rows="4" maxlength="4000" placeholder="支持多行文本与 http(s):// 链接，保存并修改内容后玩家端将重新弹出一次"></textarea>
+                </div>
+              </div>
+              <p class="admin-muted feature-toggle-hint">标题与正文均留空或不在生效时间窗口内时，玩家端会自动隐藏公告与铃铛入口；无需重启服务即刻生效。</p>
+            </div>
+          </div>
+
           <div class="feature-toggle-card wide" data-feature-card="portWebhookEnabled">
             <div class="feature-toggle-header">
               <div class="feature-toggle-copy">

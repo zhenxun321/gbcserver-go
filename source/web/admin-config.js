@@ -4,7 +4,8 @@
     'mailHost', 'mailUsername', 'mailFromName', 'mailFromAddress', 'mailTemplates',
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
-    'trustedProxies', 'pluginAllowedCIDRs', 'pluginPublicBaseURL', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir'
+    'trustedProxies', 'pluginAllowedCIDRs', 'pluginPublicBaseURL', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir',
+    'announcementTitle', 'announcementContent', 'announcementStartAt', 'announcementEndAt'
   ]);
   const readOnlyPathConfigKeys = new Set(['staticDir', 'avatarDir', 'tlsCertFile', 'tlsKeyFile']);
   let loadedAdminUsername = '';
@@ -776,6 +777,21 @@
         if (key === 'portWebhookSecret') input.type = 'password';
         return;
       }
+      if (input.type === 'datetime-local') {
+        const raw = String(values[key] ?? '').trim();
+        if (!raw) {
+          input.value = '';
+        } else {
+          const parsed = new Date(raw);
+          if (Number.isNaN(parsed.getTime())) {
+            input.value = '';
+          } else {
+            const pad = n => String(n).padStart(2, '0');
+            input.value = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+          }
+        }
+        return;
+      }
       if (values[key] !== undefined) input.value = String(values[key]);
     });
     renderStatusList('statusServers', values.statusServers);
@@ -975,6 +991,16 @@
       }
       if (input.type === 'checkbox') {
         values[key] = String(input.checked);
+        return;
+      }
+      if (input.type === 'datetime-local') {
+        const raw = input.value.trim();
+        if (!raw) {
+          if (clearableConfigKeys.has(key)) values[key] = '';
+        } else {
+          const parsed = new Date(raw);
+          values[key] = Number.isNaN(parsed.getTime()) ? raw : parsed.toISOString();
+        }
         return;
       }
       if (input.value !== '' || clearableConfigKeys.has(key)) values[key] = input.value;

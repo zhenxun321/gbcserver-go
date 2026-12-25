@@ -30,6 +30,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"pluginAuthMaxFailures": {}, "pluginAuthFailureWindowSec": {}, "pluginAuthLockSec": {},
 	"adminApiKeyEnabled": {}, "adminApiKeyRequireHTTPS": {},
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
+	"announcementEnabled": {}, "announcementTitle": {}, "announcementContent": {}, "announcementLevel": {}, "announcementStartAt": {}, "announcementEndAt": {},
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
 	"trustedProxies":      {},
@@ -66,6 +67,12 @@ var statusMonitorConfigDefaults = map[string]string{
 	"httpRedirectHTTPS":           "false",
 	"httpsRedirectHost":           "",
 	"shopEnabled":                 "true",
+	"announcementEnabled":         "false",
+	"announcementTitle":           "",
+	"announcementContent":         "",
+	"announcementLevel":           "info",
+	"announcementStartAt":         "",
+	"announcementEndAt":           "",
 	"mailEnabled":                 "false",
 	"portWebhookEnabled":          "false",
 	"portWebhookAuthEnabled":      "true",
@@ -374,6 +381,16 @@ func validateAdminConfigValue(key, value string) (string, error) {
 	if key == "statusAlertWebhookOutageBody" || key == "statusAlertWebhookRecoveryBody" {
 		return validateStatusAlertWebhookBody(value)
 	}
+	if key == "announcementContent" {
+		if strings.ContainsRune(value, '\x00') {
+			return "", errors.New("announcementContent 包含非法字符")
+		}
+		normalized := strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
+		if len([]rune(normalized)) > 4000 {
+			return "", errors.New("announcementContent 不能超过 4000 个字符")
+		}
+		return normalized, nil
+	}
 	if strings.ContainsAny(value, "\r\n") {
 		return "", fmt.Errorf("配置键 %s 不能包含换行", key)
 	}
@@ -456,6 +473,36 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("bodyLimitBytes 必须在 1 KiB 至 256 MiB 之间")
 		}
 		return strconv.FormatInt(limit, 10), nil
+	case "announcementTitle":
+		if len([]rune(trimmed)) > 120 {
+			return "", errors.New("announcementTitle 不能超过 120 个字符")
+		}
+		return trimmed, nil
+	case "announcementContent":
+		if len([]rune(trimmed)) > 4000 {
+			return "", errors.New("announcementContent 不能超过 4000 个字符")
+		}
+		return strings.TrimSpace(value), nil
+	case "announcementLevel":
+		level := strings.ToLower(trimmed)
+		if level == "" {
+			return "info", nil
+		}
+		switch level {
+		case "info", "success", "warning", "danger":
+			return level, nil
+		default:
+			return "", errors.New("announcementLevel 必须是 info、success、warning 或 danger")
+		}
+	case "announcementStartAt", "announcementEndAt":
+		if trimmed == "" {
+			return "", nil
+		}
+		parsed, err := parseAnnouncementTimestamp(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("%s 格式无效，请使用有效的时间格式", key)
+		}
+		return parsed.UTC().Format(time.RFC3339), nil
 	case "signTimezoneOffset":
 		offset, err := strconv.Atoi(trimmed)
 		if err != nil || offset < -12 || offset > 14 {
@@ -474,7 +521,7 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("statusAlertAfter 必须在 5s 至 30d 之间")
 		}
 		return duration.String(), nil
-	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
+	case "onlineMode", "mailEnabled", "mailSecure", "shopEnabled", "announcementEnabled", "portWebhookEnabled", "portWebhookAuthEnabled",
 		"httpRedirectHTTPS", "allowLegacyQuerySession", "allowLegacyGetApi", "webLoginThrottleEnabled", "hideLoginUserEnumeration", "hideVerificationEnumeration", "allowPrivateAlertWebhook",
 		"pluginPublicAccessEnabled", "pluginPublicRequireHTTPS",
 		"adminApiKeyEnabled", "adminApiKeyRequireHTTPS",
@@ -1065,6 +1112,10 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			updates[key] = normalized
 		}
 		if err := s.validateStatusAlertChannels(r.Context(), updates); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
+		if err := s.validateAnnouncementConfig(r.Context(), updates); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
 			return
 		}
