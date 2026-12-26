@@ -807,8 +807,12 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '正在启动更新至 ${targetTag}...': 'Starting update to ${targetTag}...',
   '已开始下载并校验 ${targetTag}，完成后将自动重启': 'Downloading and verifying ${targetTag}; the service will restart automatically once complete',
   '已成功更新到 v${ver}，正在刷新页面...': 'Updated to v${ver} successfully. Reloading page...',
+  '新版本服务已重启就绪，正在刷新页面重新登录...': 'New version is online. Reloading page to sign in again...',
+  '等待服务重启超时，请手动刷新页面确认版本': 'Timed out waiting for service restart; please refresh the page manually to verify the version',
   '服务正在重启至 ${targetTag}，请稍候...': 'Service is restarting to ${targetTag}, please wait...',
   '更新失败：${error}': 'Update failed: ${error}',
+  '更新失败': 'Update failed',
+  '自动重启失败': 'Automatic restart failed',
 
   '完整数据备份与导入导出': 'Full data backup & import/export',
   '定时自动备份（完整 ZIP 压缩）': 'Scheduled auto-backup (full ZIP archive)',

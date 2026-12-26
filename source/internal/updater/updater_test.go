@@ -110,3 +110,72 @@ func TestDownloadAndApplyUpdateWithSHA256Verification(t *testing.T) {
 		t.Fatalf("expected .old backup binary, got %q err=%v", string(oldBackup), err)
 	}
 }
+
+func TestNormalizeExecutablePathStripsDeletedSuffix(t *testing.T) {
+	if got := normalizeExecutablePath("/usr/local/lib/gbcserver/gbcserver (deleted)"); got != "/usr/local/lib/gbcserver/gbcserver" {
+		t.Fatalf("expected stripped path, got %q", got)
+	}
+	if got := normalizeExecutablePath("   "); got != "" {
+		t.Fatalf("expected empty path, got %q", got)
+	}
+}
+
+func TestRewriteMirrorDownloadURL(t *testing.T) {
+	assetURL := "https://github.com/zhenxun321/gbcserver-go/releases/download/v1.1.9/gbcserver-linux-amd64.zip"
+	cases := []struct {
+		name    string
+		rawURL  string
+		apiBase string
+		want    string
+	}{
+		{
+			name:    "prefix proxy rewrites github download URL",
+			rawURL:  assetURL,
+			apiBase: "https://mirror.example.com/https://api.github.com",
+			want:    "https://mirror.example.com/" + assetURL,
+		},
+		{
+			name:    "prefix proxy without trailing slash",
+			rawURL:  assetURL,
+			apiBase: "https://mirror.example.com/proxy/https://api.github.com",
+			want:    "https://mirror.example.com/proxy/" + assetURL,
+		},
+		{
+			name:    "already prefixed is not doubled",
+			rawURL:  "https://mirror.example.com/" + assetURL,
+			apiBase: "https://mirror.example.com/https://api.github.com",
+			want:    "https://mirror.example.com/" + assetURL,
+		},
+		{
+			name:    "default api base unchanged",
+			rawURL:  assetURL,
+			apiBase: "https://api.github.com",
+			want:    assetURL,
+		},
+		{
+			name:    "dedicated api reverse proxy unchanged",
+			rawURL:  assetURL,
+			apiBase: "https://gh-api.example.com",
+			want:    assetURL,
+		},
+	}
+	for _, tc := range cases {
+		if got := RewriteMirrorDownloadURL(tc.rawURL, tc.apiBase); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCanReplaceExecutable(t *testing.T) {
+	dir := t.TempDir()
+	fakeExe := filepath.Join(dir, ExpectedBinaryName(runtime.GOOS))
+	if err := os.WriteFile(fakeExe, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !CanReplaceExecutable(fakeExe) {
+		t.Fatalf("expected temp executable dir to be writable")
+	}
+	if CanReplaceExecutable(filepath.Join(dir, "nonexistent-subdir", "gbcserver")) {
+		t.Fatalf("expected non-existent directory to return false")
+	}
+}

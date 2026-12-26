@@ -5,8 +5,41 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"strings"
 	"time"
 )
+
+func isConfiguredEnvProxyAddress(address string) bool {
+	targetHost, targetPort, err := net.SplitHostPort(strings.TrimSpace(address))
+	if err != nil || targetHost == "" || targetPort == "" {
+		return false
+	}
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		parsed, parseErr := url.Parse(raw)
+		if parseErr != nil || parsed.Host == "" {
+			continue
+		}
+		proxyHost := parsed.Hostname()
+		proxyPort := parsed.Port()
+		if proxyPort == "" {
+			if strings.EqualFold(parsed.Scheme, "https") {
+				proxyPort = "443"
+			} else {
+				proxyPort = "80"
+			}
+		}
+		if strings.EqualFold(proxyHost, targetHost) && proxyPort == targetPort {
+			return true
+		}
+	}
+	return false
+}
 
 func newSafeOutboundDialContext(allowPrivate bool, blockedMessage string) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if blockedMessage == "" {
@@ -14,7 +47,7 @@ func newSafeOutboundDialContext(allowPrivate bool, blockedMessage string) func(c
 	}
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	return func(dialCtx context.Context, network, address string) (net.Conn, error) {
-		if allowPrivate {
+		if allowPrivate || isConfiguredEnvProxyAddress(address) {
 			return dialer.DialContext(dialCtx, network, address)
 		}
 		host, port, splitErr := net.SplitHostPort(address)

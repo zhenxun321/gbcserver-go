@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -21,12 +22,17 @@ import (
 
 const exitCodeRestartRequested = 75
 
-func relaunchCurrentExecutable(dataDir string, tray, background, strictLocalAdminSetup bool) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("获取可执行文件路径失败: %w", err)
-	}
-	if resolved, evalErr := filepath.EvalSymlinks(exe); evalErr == nil {
+func isManagedBySystemd() bool {
+	return runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("INVOCATION_ID")) != ""
+}
+
+func relaunchCurrentExecutable(preferredExe, dataDir string, tray, background, strictLocalAdminSetup bool) error {
+	exe := strings.TrimSpace(preferredExe)
+	if exe == "" {
+		resolved, err := updater.ResolveExecutablePath()
+		if err != nil {
+			return fmt.Errorf("获取可执行文件路径失败: %w", err)
+		}
 		exe = resolved
 	}
 	relaunchArgs := []string{"start", "--data-dir", dataDir}
@@ -143,6 +149,8 @@ func runUpdateCommand(args []string) int {
 	latestVer := strings.TrimPrefix(strings.TrimPrefix(latestTag, "v"), "V")
 	hasUpdate := latestVer != "" && !release.Draft && !release.Prerelease && httpapi.CompareSemver(latestVer, version.Current) > 0
 	match := updater.MatchReleaseAssets(release.Assets, "")
+	match.AssetURL = updater.RewriteMirrorDownloadURL(match.AssetURL, apiBase)
+	match.ChecksumURL = updater.RewriteMirrorDownloadURL(match.ChecksumURL, apiBase)
 
 	cliFprintf(os.Stdout, "当前版本：v%s | 最新版本：%s | 平台：%s\n", version.Current, latestTag, match.Target)
 	if release.HTMLURL != "" {
