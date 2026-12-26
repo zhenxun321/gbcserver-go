@@ -32,6 +32,7 @@ type pluginRuntimeBridge struct {
 	alertFn           func(context.Context, plugin.AlertEvent)
 	onLogConfigChange func(logging.Config)
 	nodeTracker       *plugin.NodeTracker
+	unlockAdminFn     func() int
 }
 
 func (b *pluginRuntimeBridge) SetStatuses(items []plugin.EndpointStatus) {
@@ -80,6 +81,28 @@ func (b *pluginRuntimeBridge) DispatchAlert(ctx context.Context, event plugin.Al
 	}
 }
 
+func (b *pluginRuntimeBridge) SetUnlockAdminHandler(fn func() int) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.unlockAdminFn = fn
+	b.mu.Unlock()
+}
+
+func (b *pluginRuntimeBridge) UnlockAdmin() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.RLock()
+	fn := b.unlockAdminFn
+	b.mu.RUnlock()
+	if fn == nil {
+		return 0
+	}
+	return fn()
+}
+
 type managedRuntime struct {
 	cancel     context.CancelFunc
 	webResults chan serviceExit
@@ -87,6 +110,7 @@ type managedRuntime struct {
 	ready      chan string
 	db         *sql.DB
 	readDB     *sql.DB
+	bridge     *pluginRuntimeBridge
 }
 
 func (r *managedRuntime) stop(webAlreadyExited bool) {
@@ -227,6 +251,11 @@ func runManagedStartWithOptions(dataDir string, tray, strictLocalAdminSetup bool
 		for {
 			select {
 			case command := <-commands:
+				if command.Action == "unlock-admin" {
+					cleared := runtime.bridge.UnlockAdmin()
+					log.Printf("[SECURITY] 收到 CLI 管理员配置变更通知，已立即解除管理员登录锁定（清除 %d 条记录）", cleared)
+					continue commandLoop
+				}
 				if command.Action == "reload" {
 					runtime.stop(false)
 					pendingImport, pendingErr := store.ConsumePendingImport(dataDir)
@@ -364,6 +393,7 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 		ready:      make(chan string, 1),
 		db:         sharedDB,
 		readDB:     sharedReadDB,
+		bridge:     bridge,
 	}
 	go func() {
 		runtime.webResults <- serviceExit{name: "Web", code: runWebServeWithOptions(webArgs, serviceContext, runtime.ready, adminControl, sharedDB, sharedReadDB, bridge)}

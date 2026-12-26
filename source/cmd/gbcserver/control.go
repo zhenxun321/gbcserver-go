@@ -136,7 +136,7 @@ func (server *controlServer) handle(connection net.Conn) {
 		writeControlResponse(connection, controlResponse{Message: "管理通道认证失败"})
 		return
 	}
-	if request.Action != "stop" && request.Action != "reload" && request.Action != "restart" {
+	if request.Action != "stop" && request.Action != "reload" && request.Action != "restart" && request.Action != "unlock-admin" {
 		writeControlResponse(connection, controlResponse{Message: "不支持的管理命令"})
 		return
 	}
