@@ -9,7 +9,7 @@
 - **内嵌前端唯一真源**：`source/web/` 与 `source/web/embed.go`（直接通过 `go:embed` 嵌入，不维护第二份网页副本）。
   - 新增前端静态资源时，须同步更新 `source/web/embed.go` 的 `go:embed` 清单；若属于受保护的管理端脚本/样式，必须同步加入 `isProtectedAdminAsset`。
   - `source/web/images/logo.png` 为程序内嵌 logo；`source/web/images/readme-login.png` 与 `logo-readme.png` 仅供 README 展示，不嵌入二进制。
-- **统一游戏插件**：位于 `plugins/gbc-plugin/`（`GBCPlugin`，多模块架构，分包发布 5 个独立 JAR：Bukkit/Spigot/Paper/Purpur/Leaves/Folia `1.13–26.4.1`、Legacy Bukkit/Spigot/Paper `1.8.8–1.12.2`、SpongeAPI 7 `1.12.2`、SpongeAPI 8 `1.16.5`、SpongeAPI 14 `1.21.4`）。自 `v1.0.9` 起仅维护并提供统一插件，不再新增或恢复旧版双插件（`WhiteListSync` / `CouponPlugin`）。
+- **统一游戏插件/模组**：共享核心与 Bukkit/Sponge 适配器位于 `plugins/gbc-plugin/`（Maven 构建），Fabric/Forge/NeoForge 模组适配器位于 `plugins/gbc-plugin-mods/`（Gradle 构建，直接复用 `plugins/gbc-plugin/core`）。按平台与版本分包发布 **9 个独立 JAR**：Bukkit/Spigot/Paper/Purpur/Leaves/Folia `1.13–26.4.1`、Legacy Bukkit/Spigot/Paper `1.8.8–1.12.2`、SpongeAPI 7 `1.12.2`、SpongeAPI 8 `1.16.5`、SpongeAPI 14 `1.21.4`、Fabric `1.20.1`、Fabric `1.21.1`、Forge `1.20.1`、NeoForge `1.21.1`。自 `v1.0.9` 起仅维护并提供统一插件，不再新增或恢复旧版双插件（`WhiteListSync` / `CouponPlugin`）。
 - **用户文档与接口契约**：
   - `README.md` / `README.en.md`
   - `openapi.yaml`
@@ -72,6 +72,12 @@ node scripts/check-i18n.cjs
 
 # 3. 统一插件打包验证（需 JDK 21+ 与 Maven 3.9+）
 mvn -f plugins/gbc-plugin/pom.xml clean package
+
+# 4. 模组端（Fabric / Forge / NeoForge）打包验证（需 JDK 21+）
+# 若本机未安装全局 Gradle，构建脚本会自动局部拉取 Gradle 8.10.2 至 ~/.gbc-toolchains/，
+# 仅限命令行局部调用，绝不修改或注册系统/用户环境变量；MC 1.20.1 模块通过 --release 17 输出 Java 17 字节码
+pwsh -NoProfile -File plugins/gbc-plugin-mods/build-mods.ps1   # Windows
+# sh plugins/gbc-plugin-mods/build-mods.sh                   # Linux / macOS
 ```
 
 ## 4. 文档时效性同步门禁（发版前必查）

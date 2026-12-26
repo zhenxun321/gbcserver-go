@@ -1,0 +1,92 @@
+plugins {
+    id 'net.neoforged.moddev' version '2.0.78'
+    id 'com.gradleup.shadow' version '8.3.5'
+}
+
+group = 'com.gbc'
+version = '1.1.0'
+
+base {
+    archivesName = 'GBCPlugin'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../../gbc-plugin/core/src/main/java'
+        }
+    }
+}
+
+neoForge {
+    version = '21.1.77'
+}
+
+repositories {
+    maven {
+        name = 'LocalFallback'
+        url = uri('local-maven')
+    }
+    maven {
+        name = 'MinecraftLibs'
+        url = 'https://libraries.minecraft.net'
+    }
+    maven {
+        name = 'CreeperHost'
+        url = 'https://maven.creeperhost.net'
+        content {
+            excludeModule('net.neoforged', 'minecraft-dependencies')
+        }
+    }
+    maven {
+        name = 'BMCLAPI'
+        url = 'https://bmclapi2.bangbang93.com/maven'
+        content {
+            excludeModule('net.neoforged', 'minecraft-dependencies')
+        }
+    }
+    mavenCentral()
+}
+
+repositories.all { repo ->
+    if (repo instanceof MavenArtifactRepository && repo.url?.host == 'maven.neoforged.net') {
+        repo.url = uri('https://maven.creeperhost.net')
+        repo.content {
+            excludeModule('net.neoforged', 'minecraft-dependencies')
+        }
+    }
+}
+
+configurations {
+    shade
+    implementation.extendsFrom(shade)
+}
+
+dependencies {
+    shade 'org.json:json:20250517'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+shadowJar {
+    configurations = [project.configurations.shade]
+    relocate 'org.json', 'com.gbc.plugin.libs.org.json'
+    exclude 'module-info.class'
+    exclude 'META-INF/versions/**/module-info.class'
+    exclude 'META-INF/maven/**'
+    archiveBaseName = 'GBCPlugin'
+    archiveVersion = project.version
+    archiveClassifier = 'neoforge-1.21.1'
+}
+
+tasks.named('assemble') {
+    dependsOn tasks.named('shadowJar')
+}

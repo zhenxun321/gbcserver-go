@@ -94,7 +94,7 @@ npx wrangler deploy
 
 ## 四、接入 Minecraft 服务端插件（GBCPlugin）
 
-1. 从 [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases) 下载对应服务端平台的 `GBCPlugin` JAR（分包提供 5 个独立发行版，覆盖 Bukkit/Spigot/Paper/Purpur/Leaves/Folia `1.8.8–26.4.1` 及 Sponge `API 7 / 8 / 14`），仅将对应的 1 个 JAR 放入服务端 `plugins/`（Bukkit 家族）或 `mods/`（Sponge 家族）目录并启动一次生成配置文件。
+1. 从 [GitHub Releases](https://github.com/zhenxun321/gbcserver-go/releases) 下载对应服务端平台的 `GBCPlugin` JAR（分包提供 9 个独立发行版，覆盖 Bukkit/Spigot/Paper/Purpur/Leaves/Folia `1.8.8–26.4.1`、Sponge `API 7 / 8 / 14` 以及 Fabric `1.20.1 / 1.21.1`、Forge `1.20.1`、NeoForge `1.21.1`），仅将对应的 1 个 JAR 放入服务端 `plugins/`（Bukkit 家族）或 `mods/`（Sponge / Fabric / Forge / NeoForge 家族）目录并启动一次生成配置文件。
 2. 登录网页管理后台 → **服务器管理**：确认默认服务器（`default`）或按需新增多个子服（如 `survival`、`skyblock`）。
 3. 进入 **插件接入**：选择目标服务器，生成一个 `scope=all` 的插件令牌并复制。
 4. 编辑 Minecraft 服务端 `plugins/GBCPlugin/config.yml`（只需填写 `api-url` 和 `plugin-token`，**无需**单独填写服务器 ID，后端已将令牌与目标服务器绑定）：
