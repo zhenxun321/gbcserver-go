@@ -482,32 +482,33 @@ func TestEmbeddedAdminViewsRemainInsideMainContent(t *testing.T) {
 	if strings.Count(string(page), `class="nav-divider"`) != 1 {
 		t.Fatal("管理员侧栏应只显示一个分隔线")
 	}
-	mainContentStyleStart := strings.Index(string(shell), ".system-page .main-content {")
+	shellText := strings.ReplaceAll(string(shell), "\r\n", "\n")
+	mainContentStyleStart := strings.Index(shellText, ".system-page .main-content {")
 	if mainContentStyleStart < 0 {
 		t.Fatal("管理员宽屏布局样式不存在")
 	}
-	mainContentStyleEnd := strings.Index(string(shell)[mainContentStyleStart:], "\n}")
-	if mainContentStyleEnd < 0 || !strings.Contains(string(shell)[mainContentStyleStart:mainContentStyleStart+mainContentStyleEnd], "max-width: none;") {
+	mainContentStyleEnd := strings.Index(shellText[mainContentStyleStart:], "\n}")
+	if mainContentStyleEnd < 0 || !strings.Contains(shellText[mainContentStyleStart:mainContentStyleStart+mainContentStyleEnd], "max-width: none;") {
 		t.Fatal("管理员宽屏内容区不能保留固定最大宽度")
 	}
-	couponManagementStart := strings.Index(string(shell), ".admin-page #shop .coupon-management {")
+	couponManagementStart := strings.Index(shellText, ".admin-page #shop .coupon-management {")
 	if couponManagementStart < 0 {
 		t.Fatal("管理员兑换码管理区域样式不存在")
 	}
-	couponManagementEnd := strings.Index(string(shell)[couponManagementStart:], "\n}")
-	if couponManagementEnd < 0 || !strings.Contains(string(shell)[couponManagementStart:couponManagementStart+couponManagementEnd], "max-width: none;") {
+	couponManagementEnd := strings.Index(shellText[couponManagementStart:], "\n}")
+	if couponManagementEnd < 0 || !strings.Contains(shellText[couponManagementStart:couponManagementStart+couponManagementEnd], "max-width: none;") {
 		t.Fatal("管理员兑换码管理区应与上方商城内容对齐并随面板伸缩")
 	}
-	couponLayout := string(shell)[couponManagementStart : couponManagementStart+couponManagementEnd]
+	couponLayout := shellText[couponManagementStart : couponManagementStart+couponManagementEnd]
 	if !strings.Contains(couponLayout, "display: grid;") || !strings.Contains(couponLayout, "gap: 20px;") {
 		t.Fatal("管理员兑换码管理区应使用带间距的网格布局")
 	}
-	couponControlsStart := strings.Index(string(shell), ".admin-page #shop .coupon-controls {\n    width: 100%;\n    max-width: none;")
+	couponControlsStart := strings.Index(shellText, ".admin-page #shop .coupon-controls {\n    width: 100%;\n    max-width: none;")
 	if couponControlsStart < 0 {
 		t.Fatal("管理员兑换码筛选区样式不存在")
 	}
-	couponControlsEnd := strings.Index(string(shell)[couponControlsStart:], "\n}")
-	if couponControlsEnd < 0 || !strings.Contains(string(shell)[couponControlsStart:couponControlsStart+couponControlsEnd], "width: 100%;") || !strings.Contains(string(shell)[couponControlsStart:couponControlsStart+couponControlsEnd], "max-width: none;") {
+	couponControlsEnd := strings.Index(shellText[couponControlsStart:], "\n}")
+	if couponControlsEnd < 0 || !strings.Contains(shellText[couponControlsStart:couponControlsStart+couponControlsEnd], "width: 100%;") || !strings.Contains(shellText[couponControlsStart:couponControlsStart+couponControlsEnd], "max-width: none;") {
 		t.Fatal("管理员兑换码筛选区应随管理区宽度伸缩")
 	}
 	couponScript, err := fs.ReadFile(static, "admin-legacy.js")
