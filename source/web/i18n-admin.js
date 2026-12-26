@@ -12,6 +12,7 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '密码': 'Password',
   'TOTP验证码': 'TOTP code',
   '显示密码': 'Show password',
+  '隐藏密码': 'Hide password',
   '显示 / 隐藏密码': 'Show or hide password',
   '切换深浅主题': 'Toggle light and dark mode',
   '系统启动中': 'Starting system',

@@ -78,6 +78,7 @@ func NormalizeAdminAPIScopes(raw []string) ([]string, error) {
 // AdminAPIKeyRecord 描述落库的第三方管理员 API 密钥元数据（绝不含明文密钥）。
 type AdminAPIKeyRecord struct {
 	KeyID        string   `json:"keyId"`
+	KeyPrefix    string   `json:"keyPrefix"`
 	Name         string   `json:"name"`
 	Scopes       []string `json:"scopes"`
 	AllowedCIDRs string   `json:"allowedCidrs"`
@@ -193,6 +194,7 @@ func (s AdminAPIKeyStore) Issue(ctx context.Context, name string, scopes []strin
 	}
 	rec := AdminAPIKeyRecord{
 		KeyID:        keyID,
+		KeyPrefix:    AdminAPIKeyPrefix + keyID,
 		Name:         cleanName,
 		Scopes:       normalizedScopes,
 		AllowedCIDRs: strings.TrimSpace(allowedCIDRs),
@@ -224,6 +226,7 @@ func (s AdminAPIKeyStore) List(ctx context.Context) ([]AdminAPIKeyRecord, error)
 		if err := rows.Scan(&rec.KeyID, &rec.Name, &scopesRaw, &rec.AllowedCIDRs, &rec.CreatedAt, &expiresAt, &revokedAt, &lastUsedAt, &rec.LastUsedIP); err != nil {
 			return nil, err
 		}
+		rec.KeyPrefix = AdminAPIKeyPrefix + rec.KeyID
 		rec.Scopes = splitScopes(scopesRaw)
 		if expiresAt.Valid {
 			v := expiresAt.Int64
@@ -291,6 +294,7 @@ func (s AdminAPIKeyStore) Authenticate(ctx context.Context, rawKey string, now t
 	if expiresAt.Valid && expiresAt.Int64 > 0 && now.UnixMilli() >= expiresAt.Int64 {
 		return nil, ErrAdminAPIKeyExpired
 	}
+	rec.KeyPrefix = AdminAPIKeyPrefix + rec.KeyID
 	rec.Scopes = splitScopes(scopesRaw)
 	if expiresAt.Valid {
 		v := expiresAt.Int64

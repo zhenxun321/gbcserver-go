@@ -1805,6 +1805,18 @@
     showNotification('管理员登录成功');
 }
 
+            // 密码显示/隐藏切换
+            function togglePasswordVisibility(button) {
+                const input = document.getElementById('login-password');
+                const icon = button?.querySelector('i');
+                if (!input || !icon) return;
+                const show = input.type === 'password';
+                input.type = show ? 'text' : 'password';
+                icon.className = show ? 'fas fa-eye-slash' : 'fas fa-eye';
+                const label = show ? '隐藏密码' : '显示密码';
+                button.setAttribute('aria-label', window.GBCI18N?.t ? window.GBCI18N.t(label) : label);
+            }
+
             // 登录功能（两步验证：先验证账号密码，启用 TOTP 时再单独弹出验证码弹窗）
             async function login() {
     const username = document.getElementById('login-username')?.value.trim() || '';

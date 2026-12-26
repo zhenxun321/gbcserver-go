@@ -42,6 +42,7 @@ var adminAPIKeyBlockedConfigKeys = map[string]struct{}{
 	"adminPath":               {},
 	"adminApiKeyEnabled":      {},
 	"adminApiKeyRequireHTTPS": {},
+	"updateCheckAPIBase":      {},
 }
 
 func (s *Server) adminAPIKeyStore() store.AdminAPIKeyStore {
@@ -263,7 +264,7 @@ func parseOptionalExpiryMillis(raw string) (*int64, error) {
 		ms := parsed.UnixMilli()
 		return &ms, nil
 	}
-	if parsed, err := time.Parse("2006-01-02T15:04", trimmed); err == nil {
+	if parsed, err := time.ParseInLocation("2006-01-02T15:04", trimmed, time.Local); err == nil {
 		if !parsed.After(time.Now()) {
 			return nil, errors.New("过期时间必须晚于当前时间")
 		}

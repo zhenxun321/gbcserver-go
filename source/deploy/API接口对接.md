@@ -91,8 +91,8 @@ English: `statusServers.recordType` accepts `a` or `srv`. An SRV host must be a 
 
 - **传递方式（仅请求头）**：`Authorization: Bearer gbc_ak_<keyID>_<secret>` 或 `X-Admin-API-Key: gbc_ak_<keyID>_<secret>`。严禁通过 URL 查询参数（`apiKey` / `api_key` / `adminApiKey`）传递，命中即返回 `400 query_auth_forbidden`。
 - **传输与来源防护**：非本机回环调用默认强制 HTTPS（`adminApiKeyRequireHTTPS=true`）；每把密钥支持独立的 `allowedCidrs` 源 IP 白名单、可选过期时间与随时撤销；连续 10 次认证失败（10 分钟窗口）将锁定该源 IP 15 分钟（`429`）。
-- **细粒度权限 Scope**：`users`（用户管理与排行榜）、`shop`（商城商品、物品库与商品图片上传）、`coupons`（兑换码管理）、`servers`（多服节点与插件令牌）、`config`（常规运行配置、安全锁定、邮件测试与更新检查）、`backups`（数据库备份与导出/导入）。调用旧版 `/api` 管理方法时，携带 API 密钥请求头后无需再传 `session` 字段。
-- **超高危操作硬隔离（始终返回 `403`，仅限网页管理员会话）**：`/api/admin/setup`、`/api/admin/totp/*`、`/api/admin/control`、`/api/admin/api-keys*`，以及 `/api/admin/config` 中对 `adminUsername`、`adminPassword`、`adminPasswordHash`、`totpSecret`、`adminTOTPSecret`、`adminPath`、`adminApiKeyEnabled`、`adminApiKeyRequireHTTPS` 的修改。
+- **细粒度权限 Scope**：`users`（用户管理与排行榜）、`shop`（商城商品、物品库与商品图片上传）、`coupons`（兑换码管理）、`servers`（多服节点与插件令牌）、`config`（常规运行配置、安全锁定、邮件测试与更新状态/检查）、`backups`（数据库备份列表、创建、下载与导出）。调用旧版 `/api` 管理方法时，携带 API 密钥请求头后无需再传 `session` 字段。
+- **超高危操作硬隔离（始终返回 `403`，仅限网页管理员会话）**：`/api/admin/setup`、`/api/admin/totp/*`、`/api/admin/control`、`/api/admin/api-keys*`、`/api/admin/update`（`action=apply` 在线自更新）、`/api/admin/backups/import`（数据库导入覆盖恢复），以及 `/api/admin/config` 中对 `adminUsername`、`adminPassword`、`adminPasswordHash`、`totpSecret`、`adminTOTPSecret`、`adminPath`、`adminApiKeyEnabled`、`adminApiKeyRequireHTTPS`、`updateCheckAPIBase` 的修改。
 
 第三方管理员 API 密钥调用示例：
 

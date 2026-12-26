@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.6
+# Gbcserver-Go v1.1.7
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,17 +6,19 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [新增] **第三方管理员 API 密钥认证体系**：支持在管理后台签发、撤销与审计多把第三方管理员 API 密钥（`Authorization: Bearer` / `X-Admin-API-Key`），底层采用 SHA-256 哈希存储与恒定时间校验，具备全局总开关（默认关闭）、非本机强制 HTTPS、单密钥 CIDR 来源白名单、6 项细粒度权限范围（`users`、`shop`、`coupons`、`servers`、`config`、`backups`）、高危接口与敏感配置项硬禁止以及防暴力破解限流保护。
-- [新增] **玩家端弹出式公告与顶栏铃铛入口**：支持在管理后台运行配置中热编辑单条公告（开关、标题、多行正文、4 档严重级别 `info/success/warning/danger` 及可选生效时间窗口），玩家登录页与用户中心顶栏自动显示线性铃铛图标与未读红点；公告内容或生效时间更新时自动弹出一次，关闭后按版本摘要记住已读状态，玩家可随时点击铃铛重看，正文纯 DOM 安全渲染并自动识别 `http(s)://` 链接。
-- [优化] **OpenAPI 契约与接口对接文档同步**：补齐 `openapi.yaml` 与 `source/deploy/API接口对接.md` 中 8 处接口契约漂移项，并同步 `/api/publicConfig` 公告字段与第三方管理员 API 密钥文档。
-- [修复] **服务管理器配置快照竞态修复**：调整服务启动顺序，在发布管理控制通道前完成 `lastGoodConfig` 快照，避免重载回滚基线在极端竞态下被污染。
+- [安全] **收紧第三方管理员 API 密钥超高危边界**：将 `/api/admin/update` 的 `action=apply`（在线自更新）、`/api/admin/backups/import`（数据库覆盖导入恢复）及配置项 `updateCheckAPIBase` 纳入网页管理员会话专属硬隔离清单，第三方 API 密钥调用固定返回 `403`（`status`/`check` 只读更新检查仍支持 `config` 权限范围）。
+- [修复] **管理后台 API 密钥前缀展示修复**：在后端 `AdminAPIKeyRecord` 补齐 `keyPrefix` 字段并在前端兼容回退至 `keyId`，修复后台已签发密钥列表中前缀列显示异常的问题。
+- [修复] **管理后台登录页密码可见性切换修复**：补齐 `admin-legacy.js` 中 `togglePasswordVisibility` 处理函数及对应双语字典项，修复登录页点击眼睛图标触发 `ReferenceError` 的问题。
+- [修复] **API 密钥过期时间本地时区解析**：签发密钥传入 `YYYY-MM-DDTHH:MM`（`datetime-local`）格式过期时间时改为按服务端本地时区（`time.ParseInLocation`）解析，与公告时间窗口保持一致，避免 UTC 偏移导致的提前/延后过期。
+- [优化] **监控页版本号与文档契约同步**：更新 `ping.html`、`i18n-player.js`、`openapi.yaml` 及 `source/deploy/API接口对接.md` 至 `v1.1.7`，并清理仓库根目录误残留的 0 字节文件。
 
 ## Changelog
 
-- [Feature] **Third-Party Admin API Keys**: Added multi-key issuance, revocation, and auditing in the Admin UI (`Authorization: Bearer` / `X-Admin-API-Key`), backed by SHA-256 hashing and constant-time comparison, with a global master switch (off by default), HTTPS enforcement for non-loopback requests, per-key CIDR allowlists, 6 granular scopes (`users`, `shop`, `coupons`, `servers`, `config`, `backups`), hard blocks on ultra-high-risk endpoints and config keys, and brute-force throttling.
-- [Feature] **Player Popup Announcement & Bell Entry**: Added live-editable single-announcement settings in Admin Runtime Config (enable toggle, title, multi-line content, 4 severity levels `info/success/warning/danger`, and optional start/end schedule). Displays an outline bell button with an unread indicator in the player login and dashboard top bars, automatically pops up once whenever the announcement version changes, remembers read state locally, allows reopening via the bell at any time, and safely renders text and `http(s)://` links without `innerHTML`.
-- [Improvement] **OpenAPI & API Doc Alignment**: Resolved 8 API specification drifts across `openapi.yaml` and `source/deploy/API接口对接.md`, and documented `/api/publicConfig` announcement payloads and third-party admin API keys.
-- [Fix] **Service Manager Config Snapshot Race**: Moved `lastGoodConfig` snapshotting ahead of control-channel publication to prevent rollback baseline poisoning during startup races.
+- [Security] **Tightened Third-Party Admin API Key Boundaries**: Restricted `/api/admin/update` (`action=apply` self-update), `/api/admin/backups/import` (database restore overwrite), and config key `updateCheckAPIBase` to web admin sessions only (API keys now receive HTTP `403`, while read-only `status`/`check` update queries continue to work with the `config` scope).
+- [Fix] **Admin API Key Prefix Display**: Populated `keyPrefix` in `AdminAPIKeyRecord` across issuance, listing, and authentication with a frontend fallback to `keyId`, fixing blank/broken prefix cells in the Admin UI key list.
+- [Fix] **Admin Login Password Visibility Toggle**: Implemented `togglePasswordVisibility` in `admin-legacy.js` along with its bilingual i18n entry, fixing the `ReferenceError` when clicking the password eye icon on the admin login page.
+- [Fix] **Local Timezone Parsing for API Key Expiration**: Switched `YYYY-MM-DDTHH:MM` (`datetime-local`) parsing to `time.ParseInLocation(..., time.Local)` to match announcement schedules and avoid UTC offset drift.
+- [Improvement] **Status Page Version & Doc Alignment**: Updated `ping.html`, `i18n-player.js`, `openapi.yaml`, and `source/deploy/API接口对接.md` for `v1.1.7`, and removed an accidental 0-byte root artifact.
 
 ## 安装与启动
 
