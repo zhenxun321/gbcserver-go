@@ -1,0 +1,16 @@
+# GBCPlugin 统一插件配置（低版本 Bukkit/Spigot/Paper 1.8.8–1.12.2）
+# 同机/内网直连示例（允许 HTTP 或 HTTPS）：http://127.0.0.1:18094
+# 跨网/异地节点统一控制台示例（公网或域名强制 HTTPS，可带自定义路径前缀）：https://your-domain.com/plugin-api
+api-url: "http://127.0.0.1:18094"
+# 推荐使用 scope=all 的统一令牌；若只启用单个模块，也可填写对应的 whitelist 或 coupon.redeem 令牌。
+plugin-token: "CHANGE_ME"
+request-timeout-seconds: 3
+
+# 模块开关：可按需独立启停白名单同步与兑换码功能
+modules:
+  whitelist:
+    enabled: true
+    heartbeat-interval-seconds: 30
+  coupon:
+    enabled: true
+    max-item-amount: 2304
