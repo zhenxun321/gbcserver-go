@@ -658,6 +658,50 @@ func (s *Server) recordAdminFailureWithPolicy(ip string, now time.Time, pol secu
 	return blocked
 }
 
+// AdminLockoutResetAtConfigKey 记录 CLI 变更管理员安全入口/账号/密码时写入的解锁时间戳（毫秒）。
+const AdminLockoutResetAtConfigKey = "adminLockoutResetAt"
+
+func (s *Server) readAdminLockoutResetAt(ctx context.Context) int64 {
+	if s.DB == nil {
+		return 0
+	}
+	raw, ok, err := s.configStore.Get(ctx, AdminLockoutResetAtConfigKey)
+	if err != nil || !ok {
+		return 0
+	}
+	parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
+}
+
+func (s *Server) syncAdminLockoutReset(ctx context.Context) {
+	resetAt := s.readAdminLockoutResetAt(ctx)
+	if resetAt <= 0 {
+		return
+	}
+	s.failureMu.Lock()
+	if resetAt > s.lastAdminLockoutResetAt {
+		s.adminFailures = make(map[string]adminFailure)
+		s.lastAdminLockoutResetAt = resetAt
+	}
+	s.failureMu.Unlock()
+}
+
+// ClearAllAdminFailures 立即清除全部管理员登录爆破计数与锁定记录（含按 IP 与全局锁定），返回清除条数。
+func (s *Server) ClearAllAdminFailures() int {
+	resetAt := s.readAdminLockoutResetAt(context.Background())
+	s.failureMu.Lock()
+	cleared := len(s.adminFailures)
+	s.adminFailures = make(map[string]adminFailure)
+	if resetAt > s.lastAdminLockoutResetAt {
+		s.lastAdminLockoutResetAt = resetAt
+	}
+	s.failureMu.Unlock()
+	return cleared
+}
+
 func (s *Server) clearAdminFailuresAll(ip string) {
 	s.failureMu.Lock()
 	defer s.failureMu.Unlock()
@@ -680,6 +724,7 @@ func (s *Server) handleAdminSecurityLockouts(w http.ResponseWriter, r *http.Requ
 	if _, ok := s.authenticateAdminRequest(w, r, adminScopeConfig); !ok {
 		return
 	}
+	s.syncAdminLockoutReset(r.Context())
 	var payload struct {
 		Action string `json:"action"`
 		Scope  string `json:"scope"`

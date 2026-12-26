@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.8
+# Gbcserver-Go v1.1.9
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,19 +6,13 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [修复] **前端 CSS 间距、截断与控件样式修复**：修复玩家端多服选择器（`目标服务器` 标签折行与 `全部服务器（一键全服授权）` 选项截断）、侧栏激活项左侧青色指示条在圆角处变形、管理端第三方 API 密钥 `授权权限范围（Scopes）` 复选框被全局表单样式撑大以及面板间距/多列行布局与公告按钮尺寸对齐问题。
-- [优化] **管理端“插件接入”更名为“插件与 API”并按开关联动显隐**：将侧栏导航与页头标题统一更名为 **插件与 API**（英文 `Plugins & API`）；第三方管理员 API 密钥管理面板默认隐藏，仅在「运行配置 → 安全防护」开启 `adminApiKeyEnabled` 时动态显示，避免关闭状态下的入口指代不明。
-- [修复] **状态监控页过期待采样轮询退避修复**：修复 `status-page.js` 中当服务端 `nextSampleAt` 已过期但尚未完成新一轮采样时前端回退等待完整 `samplingIntervalMs`（60 秒）的问题，改为按 `5s` 最小兜底间隔重试，确保状态页与测速/采样更新及时同步。
-- [修复] **Windows CRLF 换行符下的内嵌样式单测兼容**：规范化 `TestEmbeddedAdminViewsRemainInsideMainContent` 对内嵌 `shell-layout.css` 的换行符匹配，避免在 Windows 检出 CRLF 时触发误报。
-- [优化] **版本号与文档契约全量对齐**：同步更新 `version.go`、`ping.html`、`admin.html`、中英文 i18n 词典、`openapi.yaml`、`source/deploy/部署说明.md`（补齐 9 发行版插件/模组矩阵与新入口名）、`source/deploy/API接口对接.md`（补齐 `/api/admin/update` `apply` 动作与 `1.1.0` 插件版本示例）及 `plugins/gbc-plugin/插件说明.md`。
+- [修复] **服务器状态检测与第三方 API 降级链路修复**：修复 `newSafeOutboundDialContext` 解析双栈域名后仅拨号首个 IP（在无 IPv6 路由环境易在 AAAA 记录处超时卡死、导致直连 + 第三方 API 双重 5s 超时并显示 `检测来源: none` / `10005 ms`）的问题，改为在全量 SSRF 私网拦截后按 IPv4 优先顺序多 IP 自动回退；为第三方状态 API 请求补充标准 `User-Agent` 与 `Accept: application/json` 请求头及错误日志；修复 `probeStatusFallback` 提前返回首个 `online=false` 结果导致忽略其他在线响应的问题；状态页前端本地化显示 `TCP 直连` / `全部探测均失败` 并补齐中英文 I18N。
+- [新增] **命令行修改管理员安全入口/账号/密码自动解除爆破锁定**：执行 `admin-path`、`admin-username`、`admin-password` 时，自动写入单调递增的数据库解锁时间戳并通过本机管理通道发送 `unlock-admin` 通知运行中的服务，在不中断在线会话与监听端口的前提下立即清除按 IP 与全局管理员登录爆破锁定（兼容 `start` 与独立 `web-serve` 模式）。
 
 ## Changelog
 
-- [Fix] **Frontend CSS Spacing, Truncation & Control Layout**: Fixed player multi-server selector label wrapping and option truncation, curved cyan left-bar distortion on active sidebar nav items, oversized checkboxes in Admin API Key `Scopes` caused by global input rules, panel spacing/grid row wrapping, and announcement bell button sizing.
-- [Improvement] **Renamed "Plugins" to "Plugins & API" with Switch-Gated Panel**: Renamed the Admin Console navigation item and page title to **Plugins & API** (`插件与 API`), and gated the Third-Party Admin API Keys panel behind `adminApiKeyEnabled` (hidden by default until enabled in Runtime Settings).
-- [Fix] **Status Page Overdue-Sample Polling Backoff**: Fixed `computeNextPollDelay()` in `status-page.js` so an already-passed `nextSampleAt` retries after the 5s minimum fallback interval instead of waiting a full 60s sampling cycle.
-- [Fix] **Windows CRLF Compatibility in Embedded CSS Test**: Normalized `\r\n` line endings in `TestEmbeddedAdminViewsRemainInsideMainContent` so `go test` passes reliably across Windows CRLF and Unix LF checkouts.
-- [Improvement] **Version & Documentation Alignment**: Synchronized `version.go`, `ping.html`, `admin.html`, bilingual i18n dictionaries, `openapi.yaml`, `source/deploy/部署说明.md` (updated to the 9-edition plugin/mod matrix and new nav name), `source/deploy/API接口对接.md` (added `/api/admin/update` `apply` action and `1.1.0` plugin version examples), and `plugins/gbc-plugin/插件说明.md`.
+- [Fix] **Server Status Probing & Fallback API Resilience**: Fixed `newSafeOutboundDialContext` dialing only the first resolved IP (causing 5s stalls on IPv6-first dual-stack hosts without IPv6 routing, leading to `source: none` and `10005 ms` timeouts) by validating all resolved IPs against SSRF rules and falling back across IPv4-first candidates; added `User-Agent` / `Accept: application/json` headers and error logging for fallback status APIs; updated `probeStatusFallback` to prefer `online: true` responses over early `online: false` results; localized `Direct TCP` and `All probes failed` labels on the status page with full bilingual I18N coverage.
+- [Feature] **Instant Admin Brute-Force Lockout Reset on CLI Admin Changes**: Running `admin-path`, `admin-username`, or `admin-password` now records a monotonic database reset marker and dispatches a lightweight `unlock-admin` control action to the running instance, immediately clearing per-IP and global admin login lockouts without dropping active sessions or restarting listeners (works in both `start` and standalone `web-serve` modes).
 
 ## 安装与启动
 

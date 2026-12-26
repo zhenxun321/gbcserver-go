@@ -46,7 +46,7 @@
     "crons": ["*/5 * * * *"]
   },
   "vars": {
-    "APP_VERSION": "1.1.8-cf.1"
+    "APP_VERSION": "1.1.9-cf.1"
   }
   // 可选：如已开通 Cloudflare R2（需绑卡，享 10GB 免费额度），取消下方注释即可自动切换为 R2 存图；
   // 未绑定时自动回退至 SQLite media_blobs（零绑卡开箱即用）。

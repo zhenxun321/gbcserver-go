@@ -52,6 +52,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"success": false, "message": "参数不完整"})
 		return
 	}
+	s.syncAdminLockoutReset(request.Context())
 	pol := s.securityPolicy(request.Context())
 	key := s.clientIP(request)
 	if retryAfter := s.adminRetryAfterWithPolicy(key, time.Now(), pol); retryAfter > 0 {

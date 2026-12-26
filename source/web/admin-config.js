@@ -112,7 +112,7 @@
     const linkEl = document.querySelector('#updateReleaseLink');
     const applyBtn = document.querySelector('#applyUpdateNowButton');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.5';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.9';
     if (linkEl) {
       const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
       if (safeURL) {

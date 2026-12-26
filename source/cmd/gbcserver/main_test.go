@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gbcserver/source/internal/httpapi"
 	"gbcserver/source/internal/imageutil"
@@ -254,6 +255,47 @@ func TestAdminCommandsPersistAndHashPassword(t *testing.T) {
 	}
 	if bcrypt.CompareHashAndPassword([]byte(values["adminPasswordHash"]), []byte("correct-horse-battery")) != nil {
 		t.Fatal("管理员密码没有保存为可验证的 bcrypt 哈希")
+	}
+	var resetAt string
+	if err := db.QueryRow("SELECT value FROM app_config WHERE key='adminLockoutResetAt'").Scan(&resetAt); err != nil || strings.TrimSpace(resetAt) == "" {
+		t.Fatalf("管理员 CLI 命令应写入 adminLockoutResetAt 解锁标记: value=%q err=%v", resetAt, err)
+	}
+}
+
+func TestAdminCommandsNotifyRunningControlServerToUnlock(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	resolved, _, err := bootstrapDeployment(dataDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := make(chan managedCommand, 4)
+	control, err := startControlServer(resolved, commands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+
+	cases := [][]string{
+		{"admin-path", "/ops-entry", "--data-dir", resolved},
+		{"admin-username", "ops-admin", "--data-dir", resolved},
+		{"admin-password", "new-strong-password", "--data-dir", resolved},
+	}
+	for _, args := range cases {
+		code, output := captureCommand(t, args)
+		if code != 0 {
+			t.Fatalf("命令 %v 失败: code=%d output=%s", args, code, output)
+		}
+		if !strings.Contains(output, "解除管理员登录锁定") {
+			t.Fatalf("命令 %v 应提示已通知解除锁定，实际输出: %s", args, output)
+		}
+		select {
+		case cmd := <-commands:
+			if cmd.Action != "unlock-admin" {
+				t.Fatalf("命令 %v 期望发送 unlock-admin，实际收到 %+v", args, cmd)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("命令 %v 未发送 unlock-admin 控制指令", args)
+		}
 	}
 }
 
@@ -704,4 +746,3 @@ func TestWebServeRejectsOutOfRangeHTTPSPort(t *testing.T) {
 		})
 	}
 }
-
