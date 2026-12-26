@@ -64,6 +64,15 @@
     return wrapper;
   }
 
+  function formatCheckSource(source) {
+    const raw = String(source || '').trim();
+    if (!raw) return '状态探测';
+    const lowered = raw.toLowerCase();
+    if (lowered === 'direct') return 'TCP 直连';
+    if (lowered === 'none') return '全部探测均失败';
+    return raw;
+  }
+
   function renderDiagnostics(server) {
     const details = element('details', 'status-details');
     details.appendChild(element('summary', '', '检测详情'));
@@ -71,7 +80,7 @@
     const players = server.players || {};
     const latency = Number(server.latencyMs);
     const values = [
-      ['检测来源', server.source || '状态探测'],
+      ['检测来源', formatCheckSource(server.source)],
       ['响应时间', Number.isFinite(latency) ? `${Math.round(latency)} ms` : '--'],
       ['版本', server.version || '未知'],
       ['玩家', `${Number(players.online) || 0} / ${Number(players.max) || 0}`],

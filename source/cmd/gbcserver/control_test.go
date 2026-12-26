@@ -19,6 +19,7 @@ func TestControlServerForwardsReloadAndStop(t *testing.T) {
 
 	for _, expected := range []managedCommand{
 		{Action: "reload"},
+		{Action: "unlock-admin"},
 		{Action: "stop"},
 	} {
 		if err := sendControlCommand(dataDir, expected.Action); err != nil {

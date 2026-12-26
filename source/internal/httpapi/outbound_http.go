@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -41,6 +42,73 @@ func isConfiguredEnvProxyAddress(address string) bool {
 	return false
 }
 
+func orderSafeDialCandidates(ips []netip.Addr) []netip.Addr {
+	ipv4 := make([]netip.Addr, 0, len(ips))
+	ipv6 := make([]netip.Addr, 0, len(ips))
+	seen := make(map[netip.Addr]struct{}, len(ips))
+	for _, raw := range ips {
+		ip := raw.Unmap()
+		if !ip.IsValid() {
+			continue
+		}
+		if _, exists := seen[ip]; exists {
+			continue
+		}
+		seen[ip] = struct{}{}
+		if ip.Is4() {
+			ipv4 = append(ipv4, ip)
+		} else {
+			ipv6 = append(ipv6, ip)
+		}
+	}
+	return append(ipv4, ipv6...)
+}
+
+func dialVerifiedCandidates(dialCtx context.Context, dialer *net.Dialer, network string, candidates []netip.Addr, port string) (net.Conn, error) {
+	if len(candidates) == 0 {
+		return nil, errors.New("目标主机解析失败")
+	}
+	if len(candidates) == 1 {
+		return dialer.DialContext(dialCtx, network, net.JoinHostPort(candidates[0].String(), port))
+	}
+	var lastErr error
+	for idx, ip := range candidates {
+		if err := dialCtx.Err(); err != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, err
+		}
+		attemptCtx := dialCtx
+		var cancel context.CancelFunc
+		remaining := len(candidates) - idx
+		if remaining > 1 {
+			attemptTimeout := 2500 * time.Millisecond
+			if deadline, ok := dialCtx.Deadline(); ok {
+				if left := time.Until(deadline); left > 0 {
+					share := left / time.Duration(remaining)
+					if share < 500*time.Millisecond {
+						share = 500 * time.Millisecond
+					}
+					if share < attemptTimeout {
+						attemptTimeout = share
+					}
+				}
+			}
+			attemptCtx, cancel = context.WithTimeout(dialCtx, attemptTimeout)
+		}
+		conn, err := dialer.DialContext(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
 func newSafeOutboundDialContext(allowPrivate bool, blockedMessage string) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if blockedMessage == "" {
 		blockedMessage = "已拦截私网或本机外连目标"
@@ -63,7 +131,8 @@ func newSafeOutboundDialContext(allowPrivate bool, blockedMessage string) func(c
 				return nil, errors.New(blockedMessage)
 			}
 		}
-		return dialer.DialContext(dialCtx, network, net.JoinHostPort(ips[0].String(), port))
+		candidates := orderSafeDialCandidates(ips)
+		return dialVerifiedCandidates(dialCtx, dialer, network, candidates, port)
 	}
 }
 

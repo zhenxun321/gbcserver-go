@@ -209,6 +209,7 @@ type Server struct {
 	avatarUploadMu           sync.Mutex
 	failureMu                sync.Mutex
 	adminFailures            map[string]adminFailure
+	lastAdminLockoutResetAt  int64
 	webFailureMu             sync.Mutex
 	webLoginFailures         map[string]adminFailure
 	adminTOTPEnrollMu        sync.Mutex
@@ -413,6 +414,7 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
+	server.lastAdminLockoutResetAt = server.readAdminLockoutResetAt(context.Background())
 	server.initAdminAPIKeyThrottle()
 	server.initPublicPluginHandler()
 	server.routes()

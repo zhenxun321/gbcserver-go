@@ -301,11 +301,15 @@ func runAdminValueCommand(commandName, key string, args []string) int {
 		cliFprintln(os.Stderr, "配置值不能为空")
 		return 2
 	}
-	if err := writeDatabaseConfigValue(*dataDir, key, value); err != nil {
+	unlocked, err := writeAdminConfigAndUnlock(*dataDir, key, value)
+	if err != nil {
 		cliFprintln(os.Stderr, err)
 		return 1
 	}
 	cliFprintf(os.Stdout, "%s 已永久写入数据库。\n", commandName)
+	if unlocked {
+		cliFprintln(os.Stdout, "已通知运行中的服务立即解除管理员登录锁定。")
+	}
 	return 0
 }
 
@@ -387,12 +391,46 @@ func runAdminPasswordCommand(args []string) int {
 		cliFprintln(os.Stderr, "生成管理员密码哈希失败:", err)
 		return 1
 	}
-	if err := writeDatabaseConfigValue(*dataDir, "adminPasswordHash", string(hash)); err != nil {
+	unlocked, err := writeAdminConfigAndUnlock(*dataDir, "adminPasswordHash", string(hash))
+	if err != nil {
 		cliFprintln(os.Stderr, err)
 		return 1
 	}
 	cliFprintln(os.Stdout, "admin-password 已将 bcrypt 哈希永久写入数据库。")
+	if unlocked {
+		cliFprintln(os.Stdout, "已通知运行中的服务立即解除管理员登录锁定。")
+	}
 	return 0
+}
+
+func writeAdminConfigAndUnlock(dataDir, key, value string) (bool, error) {
+	resolvedDataDir, _, err := bootstrapDeployment(dataDir, "")
+	if err != nil {
+		return false, fmt.Errorf("准备数据库失败: %w", err)
+	}
+	db, err := openNormalizedDB(filepath.Join(resolvedDataDir, "gbcserver.db"))
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	cfgStore := store.ConfigStore{DB: db}
+	ctx := context.Background()
+	if err := cfgStore.Set(ctx, key, value); err != nil {
+		return false, fmt.Errorf("写入数据库配置失败: %w", err)
+	}
+	resetAt := time.Now().UnixMilli()
+	if existing, ok, getErr := cfgStore.Get(ctx, httpapi.AdminLockoutResetAtConfigKey); getErr == nil && ok {
+		if prev, parseErr := strconv.ParseInt(strings.TrimSpace(existing), 10, 64); parseErr == nil && prev >= resetAt {
+			resetAt = prev + 1
+		}
+	}
+	if err := cfgStore.Set(ctx, httpapi.AdminLockoutResetAtConfigKey, strconv.FormatInt(resetAt, 10)); err != nil {
+		return false, fmt.Errorf("写入数据库配置失败: %w", err)
+	}
+	if err := sendControlCommand(resolvedDataDir, "unlock-admin"); err == nil {
+		return true, nil
+	}
+	return false, nil
 }
 
 func writeDatabaseConfigValue(dataDir, key, value string) error {
@@ -890,6 +928,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	}
 	if pluginBridge != nil {
 		pluginBridge.SetAlertHandler(handler.DispatchPluginAlert)
+		pluginBridge.SetUnlockAdminHandler(handler.ClearAllAdminFailures)
 	}
 	handler.StartStatusMonitor(ctx)
 	handler.StartBackgroundCleanup(ctx)

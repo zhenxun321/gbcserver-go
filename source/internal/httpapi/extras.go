@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"gbcserver/source/internal/imageutil"
+	"gbcserver/source/internal/version"
 )
 
 func playerAvatarPrefix(username string) string {
@@ -790,6 +791,7 @@ func (s *Server) probeStatusFallback(ctx context.Context, host string, port int,
 		go func() {
 			data, err := s.fetchStatusAPI(fallbackCtx, api, host, port, omitPortForSRV)
 			if err != nil {
+				log.Printf("[STATUS] fallback API %s (%s:%d) failed: %v", strings.TrimSpace(api.Name), host, port, err)
 				data = nil
 			}
 			select {
@@ -798,17 +800,23 @@ func (s *Server) probeStatusFallback(ctx context.Context, host string, port int,
 			}
 		}()
 	}
+	var offlineFallback map[string]any
 	for range apis {
 		select {
 		case result := <-results:
 			if result != nil {
-				return result
+				if online, _ := result["online"].(bool); online {
+					return result
+				}
+				if offlineFallback == nil {
+					offlineFallback = result
+				}
 			}
 		case <-fallbackCtx.Done():
-			return nil
+			return offlineFallback
 		}
 	}
-	return nil
+	return offlineFallback
 }
 
 func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host string, port int, omitPortForSRV bool) (map[string]any, error) {
@@ -824,6 +832,8 @@ func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host s
 	if err != nil {
 		return nil, err
 	}
+	request.Header.Set("User-Agent", "gbcserver-go/"+version.Current)
+	request.Header.Set("Accept", "application/json")
 	started := time.Now()
 	client := s.statusHTTPClient
 	if client == nil {
