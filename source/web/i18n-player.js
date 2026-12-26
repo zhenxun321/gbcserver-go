@@ -121,7 +121,7 @@ window.GBC_TRANSLATIONS_PLAYER = {
   '暂无记录': 'No records yet',
   '在线玩家': 'Online players',
   '数据更新 ': 'Updated ',
-  '© 2024-2026 嘎嘣脆 | 监控系统版本 v1.1.7': '© 2024–2026 GBC | Status monitor v1.1.7',
+  '© 2024-2026 嘎嘣脆 | 监控系统版本 v1.1.8': '© 2024–2026 GBC | Status monitor v1.1.8',
   '今日已签到': 'Checked in today',
   '立即签到': 'Check in now',
   '签到处理中…': 'Checking in…',

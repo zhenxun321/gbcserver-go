@@ -49,7 +49,7 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。 |
 | `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP。 |
 | `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存配置，发送测试告警并返回目标 HTTP 状态码。 |
-| `POST /api/admin/update` | 管理员 session | JSON `{ "action":"status|check" }`；查询或立即触发 GitHub Releases 新版本检测（仅提示，不自动升级）。 |
+| `POST /api/admin/update` | 管理员 session / API Key (`config` 仅限只读) | JSON `{ "action":"status|check|apply" }`；`status`/`check` 查询或触发 GitHub Releases 新版本检测，`apply` 执行在线下载并替换二进制自更新（超高危操作，仅限网页管理员会话，第三方 API 密钥返回 403）。 |
 | `POST /api/admin/backups/list` | 管理员 session | 列出当前数据库自动/手动热备 ZIP 文件、目录与最近错误。 |
 | `POST /api/admin/backups/create` | 管理员 session | 立即执行 SQLite `VACUUM INTO` 在线热备并打包 ZIP。 |
 | `POST /api/admin/backups/download` | 管理员 session | JSON `{ "filename":"..." }`；下载指定备份 ZIP 文件。 |
@@ -87,7 +87,7 @@ English: `statusServers.recordType` accepts `a` or `srv`. An SRV host must be a 
 
 ### 第三方管理员 API 密钥认证（v1.1.6+）
 
-除网页后台 `X-Admin-Session` 外，可在「运行配置 → 安全防护」开启 `adminApiKeyEnabled=true`（默认关闭）后，在「插件接入 → 第三方管理员 API 密钥」签发独立密钥供机器人、脚本或外部服务调用：
+除网页后台 `X-Admin-Session` 外，可在「运行配置 → 安全防护」开启 `adminApiKeyEnabled=true`（默认关闭）后，在「插件与 API → 第三方管理员 API 密钥」签发独立密钥供机器人、脚本或外部服务调用：
 
 - **传递方式（仅请求头）**：`Authorization: Bearer gbc_ak_<keyID>_<secret>` 或 `X-Admin-API-Key: gbc_ak_<keyID>_<secret>`。严禁通过 URL 查询参数（`apiKey` / `api_key` / `adminApiKey`）传递，命中即返回 `400 query_auth_forbidden`。
 - **传输与来源防护**：非本机回环调用默认强制 HTTPS（`adminApiKeyRequireHTTPS=true`）；每把密钥支持独立的 `allowedCidrs` 源 IP 白名单、可选过期时间与随时撤销；连续 10 次认证失败（10 分钟窗口）将锁定该源 IP 15 分钟（`429`）。
@@ -167,13 +167,13 @@ curl -sS -X POST 'https://gbc.example.com/api/uploadItemImage' \
 
 自 `v1.0.9` 起仅提供并支持统一插件 `GBCPlugin`；自 `v1.1.1` 起默认仅启用主插件端口（`127.0.0.1:18094`，跨机器时配置为服务端私网 IP 如 `http://10.20.0.5:18094`），默认关闭旧版独立 `18095`（`couponListen`）端口。地址只允许 loopback、RFC1918、IPv6 ULA 或 link-local IP 字面地址，协议使用内网 HTTP，不经公网反向代理。
 
-每台游戏服使用 `plugin-token issue --server-id <稳定服务ID> --scope all`（或在管理员网页“插件接入”页）签发一个独立的 `all` scope Bearer token（`server_id` 必须与数据库配置 `serverID` 一致，默认 `default`）。所有插件接口均为 `POST`，统一携带请求头：
+每台游戏服使用 `plugin-token issue --server-id <稳定服务ID> --scope all`（或在管理员网页“插件与 API”页）签发一个独立的 `all` scope Bearer token（`server_id` 必须与数据库配置 `serverID` 一致，默认 `default`）。所有插件接口均为 `POST`，统一携带请求头：
 
 ```http
 Authorization: Bearer <all-scope-token>
 Content-Type: application/json
 X-GBC-Plugin-Name: GBCPlugin
-X-GBC-Plugin-Version: 1.0.0
+X-GBC-Plugin-Version: 1.1.0
 X-GBC-Plugin-Protocol: 2
 ```
 
@@ -183,7 +183,7 @@ X-GBC-Plugin-Protocol: 2
 
 | 路径 | 请求 | 成功响应与说明 |
 | --- | --- | --- |
-| `POST /handshake` | 可选 JSON `{"serverVersion":"1.21.8","pluginVersion":"1.0.0","heartbeatIntervalSeconds":30}`（严格校验 `Content-Type: application/json` 且拒绝尾随垃圾 JSON） | `{"ok":true,"serverId":"default","protocol":2}`。触发插件守护状态由「监听中 · 等待 MC 握手」切换为就绪，并登记心跳超时基准 `max(90s, 3×heartbeatIntervalSeconds)`。 |
+| `POST /handshake` | 可选 JSON `{"serverVersion":"1.21.8","pluginVersion":"1.1.0","heartbeatIntervalSeconds":30}`（严格校验 `Content-Type: application/json` 且拒绝尾随垃圾 JSON） | `{"ok":true,"serverId":"default","protocol":2}`。触发插件守护状态由「监听中 · 等待 MC 握手」切换为就绪，并登记心跳超时基准 `max(90s, 3×heartbeatIntervalSeconds)`。 |
 | `POST /check/{username}` | 空 body | `{"allowed":true,"reason":"authorized","loginAttemptId":"...","expiresAt":<毫秒时间戳>}`。业务拒绝返回 `403`、`allowed:false` 与稳定 `reason`。 |
 | `POST /join/{username}` | Header `X-Login-Attempt-ID: <loginAttemptId>` | `{"ok":true,"alreadyOpen":false}`。仅确认 `/check` 创建的有效登录尝试。 |
 | `POST /heartbeat` | JSON `{"players":["Steve","Alex"],"serverVersion":"1.21.8","heartbeatIntervalSeconds":30}`（`serverVersion`、`heartbeatIntervalSeconds` 可选，用于服务端重载后的状态与元数据恢复） | `{"ok":true,"rejectedPlayers":[]}`；最多 5000 名玩家。无有效账户或在线授权记录的在线玩家会列入 `rejectedPlayers`，插件应将其移出服务器。 |
@@ -204,7 +204,7 @@ Authorization: Bearer <all-scope-token>
 Content-Type: application/json
 X-Request-ID: <稳定且唯一的请求ID>
 X-GBC-Plugin-Name: GBCPlugin
-X-GBC-Plugin-Version: 1.0.0
+X-GBC-Plugin-Version: 1.1.0
 X-GBC-Plugin-Protocol: 2
 ```
 

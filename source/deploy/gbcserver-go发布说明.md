@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.7
+# Gbcserver-Go v1.1.8
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,23 +6,19 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [新增] **三大模组加载器支持（9 发行版 `GBCPlugin` 矩阵）**：新增 Fabric（`1.20.1`、`1.21.1`）、Forge（`1.20.1`）与 NeoForge（`1.21.1`）4 个精简服务端模组发行版，与原有 5 个 Bukkit/Sponge 发行版共同构成 9 个独立 JAR 随发布包一并分发（纯服务端运行，客户端无需安装）。
-- [优化] **状态页动态轮询与后端采样缓存联动**：前端状态页移除固定 15s `setInterval`，改为基于 `nextSampleAt` 的 `setTimeout` 动态调度（过期或缺失时回退 `samplingIntervalMs` 并做 5s–60s 上下限兜底）；后端 `statusMonitorInterval` 改为实时读取 `configStore` 并在后台修改后动态重置采样定时器，每次采样完成后主动清空状态响应缓存并将缓存 TTL 限制为不超过当前采样间隔。
-- [安全] **收紧第三方管理员 API 密钥超高危边界**：将 `/api/admin/update` 的 `action=apply`（在线自更新）、`/api/admin/backups/import`（数据库覆盖导入恢复）及配置项 `updateCheckAPIBase` 纳入网页管理员会话专属硬隔离清单，第三方 API 密钥调用固定返回 `403`（`status`/`check` 只读更新检查仍支持 `config` 权限范围）。
-- [修复] **管理后台 API 密钥前缀展示修复**：在后端 `AdminAPIKeyRecord` 补齐 `keyPrefix` 字段并在前端兼容回退至 `keyId`，修复后台已签发密钥列表中前缀列显示异常的问题。
-- [修复] **管理后台登录页密码可见性切换修复**：补齐 `admin-legacy.js` 中 `togglePasswordVisibility` 处理函数及对应双语字典项，修复登录页点击眼睛图标触发 `ReferenceError` 的问题。
-- [修复] **API 密钥过期时间本地时区解析**：签发密钥传入 `YYYY-MM-DDTHH:MM`（`datetime-local`）格式过期时间时改为按服务端本地时区（`time.ParseInLocation`）解析，与公告时间窗口保持一致，避免 UTC 偏移导致的提前/延后过期。
-- [优化] **监控页版本号与文档契约同步**：更新 `ping.html`、`i18n-player.js`、`openapi.yaml` 及 `source/deploy/API接口对接.md` 至 `v1.1.7`，并清理仓库根目录误残留的 0 字节文件。
+- [修复] **前端 CSS 间距、截断与控件样式修复**：修复玩家端多服选择器（`目标服务器` 标签折行与 `全部服务器（一键全服授权）` 选项截断）、侧栏激活项左侧青色指示条在圆角处变形、管理端第三方 API 密钥 `授权权限范围（Scopes）` 复选框被全局表单样式撑大以及面板间距/多列行布局与公告按钮尺寸对齐问题。
+- [优化] **管理端“插件接入”更名为“插件与 API”并按开关联动显隐**：将侧栏导航与页头标题统一更名为 **插件与 API**（英文 `Plugins & API`）；第三方管理员 API 密钥管理面板默认隐藏，仅在「运行配置 → 安全防护」开启 `adminApiKeyEnabled` 时动态显示，避免关闭状态下的入口指代不明。
+- [修复] **状态监控页过期待采样轮询退避修复**：修复 `status-page.js` 中当服务端 `nextSampleAt` 已过期但尚未完成新一轮采样时前端回退等待完整 `samplingIntervalMs`（60 秒）的问题，改为按 `5s` 最小兜底间隔重试，确保状态页与测速/采样更新及时同步。
+- [修复] **Windows CRLF 换行符下的内嵌样式单测兼容**：规范化 `TestEmbeddedAdminViewsRemainInsideMainContent` 对内嵌 `shell-layout.css` 的换行符匹配，避免在 Windows 检出 CRLF 时触发误报。
+- [优化] **版本号与文档契约全量对齐**：同步更新 `version.go`、`ping.html`、`admin.html`、中英文 i18n 词典、`openapi.yaml`、`source/deploy/部署说明.md`（补齐 9 发行版插件/模组矩阵与新入口名）、`source/deploy/API接口对接.md`（补齐 `/api/admin/update` `apply` 动作与 `1.1.0` 插件版本示例）及 `plugins/gbc-plugin/插件说明.md`。
 
 ## Changelog
 
-- [New] **Fabric, Forge & NeoForge Mod Loader Support (9-Edition `GBCPlugin` Matrix)**: Added 4 streamlined server-side mod editions — Fabric (`1.20.1`, `1.21.1`), Forge (`1.20.1`), and NeoForge (`1.21.1`) — alongside the existing 5 Bukkit/Sponge editions for a total of 9 standalone JARs bundled in every release archive (server-side only; no client installation required).
-- [Improvement] **Dynamic Status Page Polling & Real-Time Sampling Cache Sync**: Replaced the fixed 15s `setInterval` in `status-page.js` with dynamic `setTimeout` scheduling driven by `nextSampleAt` (falling back to `samplingIntervalMs` clamped to 5s–60s when missing or expired); updated the backend to read `statusMonitorInterval` live from `configStore`, dynamically reset the monitor timer on config changes, invalidate the cached status response after each completed sampling pass, and cap response cache TTL to the current sampling interval.
-- [Security] **Tightened Third-Party Admin API Key Boundaries**: Restricted `/api/admin/update` (`action=apply` self-update), `/api/admin/backups/import` (database restore overwrite), and config key `updateCheckAPIBase` to web admin sessions only (API keys now receive HTTP `403`, while read-only `status`/`check` update queries continue to work with the `config` scope).
-- [Fix] **Admin API Key Prefix Display**: Populated `keyPrefix` in `AdminAPIKeyRecord` across issuance, listing, and authentication with a frontend fallback to `keyId`, fixing blank/broken prefix cells in the Admin UI key list.
-- [Fix] **Admin Login Password Visibility Toggle**: Implemented `togglePasswordVisibility` in `admin-legacy.js` along with its bilingual i18n entry, fixing the `ReferenceError` when clicking the password eye icon on the admin login page.
-- [Fix] **Local Timezone Parsing for API Key Expiration**: Switched `YYYY-MM-DDTHH:MM` (`datetime-local`) parsing to `time.ParseInLocation(..., time.Local)` to match announcement schedules and avoid UTC offset drift.
-- [Improvement] **Status Page Version & Doc Alignment**: Updated `ping.html`, `i18n-player.js`, `openapi.yaml`, and `source/deploy/API接口对接.md` for `v1.1.7`, and removed an accidental 0-byte root artifact.
+- [Fix] **Frontend CSS Spacing, Truncation & Control Layout**: Fixed player multi-server selector label wrapping and option truncation, curved cyan left-bar distortion on active sidebar nav items, oversized checkboxes in Admin API Key `Scopes` caused by global input rules, panel spacing/grid row wrapping, and announcement bell button sizing.
+- [Improvement] **Renamed "Plugins" to "Plugins & API" with Switch-Gated Panel**: Renamed the Admin Console navigation item and page title to **Plugins & API** (`插件与 API`), and gated the Third-Party Admin API Keys panel behind `adminApiKeyEnabled` (hidden by default until enabled in Runtime Settings).
+- [Fix] **Status Page Overdue-Sample Polling Backoff**: Fixed `computeNextPollDelay()` in `status-page.js` so an already-passed `nextSampleAt` retries after the 5s minimum fallback interval instead of waiting a full 60s sampling cycle.
+- [Fix] **Windows CRLF Compatibility in Embedded CSS Test**: Normalized `\r\n` line endings in `TestEmbeddedAdminViewsRemainInsideMainContent` so `go test` passes reliably across Windows CRLF and Unix LF checkouts.
+- [Improvement] **Version & Documentation Alignment**: Synchronized `version.go`, `ping.html`, `admin.html`, bilingual i18n dictionaries, `openapi.yaml`, `source/deploy/部署说明.md` (updated to the 9-edition plugin/mod matrix and new nav name), `source/deploy/API接口对接.md` (added `/api/admin/update` `apply` action and `1.1.0` plugin version examples), and `plugins/gbc-plugin/插件说明.md`.
 
 ## 安装与启动
 

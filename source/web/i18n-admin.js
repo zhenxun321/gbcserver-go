@@ -789,7 +789,7 @@ window.GBC_TRANSLATIONS_ADMIN = {
 
   // Update, Backup, Logs & Read-only Paths
   'GitHub 新版本检测（自动检测，支持一键手动更新）': 'GitHub update check (auto-check with 1-click manual update)',
-  '当前版本：v1.1.5（尚未检测）': 'Current version: v1.1.5 (not checked yet)',
+  '当前版本：v1.1.8（尚未检测）': 'Current version: v1.1.8 (not checked yet)',
   '当前版本：${current}（尚未检测）': 'Current version: ${current} (not checked yet)',
   '立即手动更新': 'Update now',
   '立即更新': 'Update now',
