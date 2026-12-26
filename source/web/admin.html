@@ -117,7 +117,7 @@
 
 
                 <div class="nav-item" data-page="admin-config" onclick="switchPage('admin-config')"><i aria-hidden="true" class="fas fa-sliders nav-icon"></i><span class="nav-text">运行配置</span></div>
-                <div class="nav-item" data-page="plugin-tokens" onclick="switchPage('plugin-tokens')"><i aria-hidden="true" class="fas fa-key nav-icon"></i><span class="nav-text">插件接入</span></div>
+                <div class="nav-item" data-page="plugin-tokens" onclick="switchPage('plugin-tokens')"><i aria-hidden="true" class="fas fa-key nav-icon"></i><span class="nav-text">插件与 API</span></div>
                 <div class="nav-divider"></div>
                 <div aria-label="切换深浅主题" class="nav-item theme-item" data-theme-toggle="" id="theme-toggle-item" role="button" tabindex="0">
                     <i aria-hidden="true" class="fas fa-circle-half-stroke nav-icon"></i>
@@ -1151,7 +1151,7 @@
                     </div>
                     <div id="plugin-token-list" class="plugin-token-list" aria-live="polite"></div>
                 </section>
-                <section class="admin-panel" id="admin-api-keys-panel">
+                <section class="admin-panel" id="admin-api-keys-panel" hidden>
                     <div class="admin-panel-heading">
                         <div>
                             <span class="admin-panel-kicker">ADMIN API KEYS</span>
@@ -1176,13 +1176,13 @@
                         </div>
                         <div class="admin-field wide">
                             <label>授权权限范围（Scopes）</label>
-                            <div class="admin-api-key-scopes" id="admin-api-key-scopes" style="display:flex;flex-wrap:wrap;gap:10px 16px;padding-top:4px;">
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="users" checked> 用户管理（users）</label>
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="shop"> 商城与物品（shop）</label>
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="coupons"> 兑换码（coupons）</label>
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="servers"> 节点与插件令牌（servers）</label>
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="config"> 常规运行配置（config）</label>
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" name="admin-api-key-scope" value="backups"> 数据库备份（backups）</label>
+                            <div class="admin-api-key-scopes" id="admin-api-key-scopes">
+                                <label><input type="checkbox" name="admin-api-key-scope" value="users" checked><span>用户管理（users）</span></label>
+                                <label><input type="checkbox" name="admin-api-key-scope" value="shop"><span>商城与物品（shop）</span></label>
+                                <label><input type="checkbox" name="admin-api-key-scope" value="coupons"><span>兑换码（coupons）</span></label>
+                                <label><input type="checkbox" name="admin-api-key-scope" value="servers"><span>节点与插件令牌（servers）</span></label>
+                                <label><input type="checkbox" name="admin-api-key-scope" value="config"><span>常规运行配置（config）</span></label>
+                                <label><input type="checkbox" name="admin-api-key-scope" value="backups"><span>数据库备份（backups）</span></label>
                             </div>
                         </div>
                         <div class="admin-field plugin-token-submit">

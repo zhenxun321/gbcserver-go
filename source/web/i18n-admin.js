@@ -30,7 +30,7 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '用户管理': 'User management',
   '积分商城': 'Points shop',
   '运行配置': 'Runtime settings',
-  '插件接入': 'Plugin integration',
+  '插件与 API': 'Plugins & API',
   '深色模式': 'Dark mode',
   '退出登录': 'Log out',
   '用户中心': 'Dashboard',
