@@ -1119,6 +1119,7 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
 			return
 		}
+		statusConfigChanged := false
 		for key, value := range updates {
 			if err := s.configStore.Set(r.Context(), key, value); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存配置失败"})
@@ -1126,7 +1127,13 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			if strings.HasPrefix(key, "status") {
 				s.invalidateServerStatusResponse()
+				if key == "statusMonitorInterval" || key == "statusMonitorEnabled" {
+					statusConfigChanged = true
+				}
 			}
+		}
+		if statusConfigChanged {
+			s.notifyStatusMonitorConfigChanged()
 		}
 		reloadRequired = len(updates) > 0
 		s.updateFallbackAdminConfig(func(cfg *Config) {

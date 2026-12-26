@@ -6,6 +6,8 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
+- [新增] **三大模组加载器支持（9 发行版 `GBCPlugin` 矩阵）**：新增 Fabric（`1.20.1`、`1.21.1`）、Forge（`1.20.1`）与 NeoForge（`1.21.1`）4 个精简服务端模组发行版，与原有 5 个 Bukkit/Sponge 发行版共同构成 9 个独立 JAR 随发布包一并分发（纯服务端运行，客户端无需安装）。
+- [优化] **状态页动态轮询与后端采样缓存联动**：前端状态页移除固定 15s `setInterval`，改为基于 `nextSampleAt` 的 `setTimeout` 动态调度（过期或缺失时回退 `samplingIntervalMs` 并做 5s–60s 上下限兜底）；后端 `statusMonitorInterval` 改为实时读取 `configStore` 并在后台修改后动态重置采样定时器，每次采样完成后主动清空状态响应缓存并将缓存 TTL 限制为不超过当前采样间隔。
 - [安全] **收紧第三方管理员 API 密钥超高危边界**：将 `/api/admin/update` 的 `action=apply`（在线自更新）、`/api/admin/backups/import`（数据库覆盖导入恢复）及配置项 `updateCheckAPIBase` 纳入网页管理员会话专属硬隔离清单，第三方 API 密钥调用固定返回 `403`（`status`/`check` 只读更新检查仍支持 `config` 权限范围）。
 - [修复] **管理后台 API 密钥前缀展示修复**：在后端 `AdminAPIKeyRecord` 补齐 `keyPrefix` 字段并在前端兼容回退至 `keyId`，修复后台已签发密钥列表中前缀列显示异常的问题。
 - [修复] **管理后台登录页密码可见性切换修复**：补齐 `admin-legacy.js` 中 `togglePasswordVisibility` 处理函数及对应双语字典项，修复登录页点击眼睛图标触发 `ReferenceError` 的问题。
@@ -14,6 +16,8 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## Changelog
 
+- [New] **Fabric, Forge & NeoForge Mod Loader Support (9-Edition `GBCPlugin` Matrix)**: Added 4 streamlined server-side mod editions — Fabric (`1.20.1`, `1.21.1`), Forge (`1.20.1`), and NeoForge (`1.21.1`) — alongside the existing 5 Bukkit/Sponge editions for a total of 9 standalone JARs bundled in every release archive (server-side only; no client installation required).
+- [Improvement] **Dynamic Status Page Polling & Real-Time Sampling Cache Sync**: Replaced the fixed 15s `setInterval` in `status-page.js` with dynamic `setTimeout` scheduling driven by `nextSampleAt` (falling back to `samplingIntervalMs` clamped to 5s–60s when missing or expired); updated the backend to read `statusMonitorInterval` live from `configStore`, dynamically reset the monitor timer on config changes, invalidate the cached status response after each completed sampling pass, and cap response cache TTL to the current sampling interval.
 - [Security] **Tightened Third-Party Admin API Key Boundaries**: Restricted `/api/admin/update` (`action=apply` self-update), `/api/admin/backups/import` (database restore overwrite), and config key `updateCheckAPIBase` to web admin sessions only (API keys now receive HTTP `403`, while read-only `status`/`check` update queries continue to work with the `config` scope).
 - [Fix] **Admin API Key Prefix Display**: Populated `keyPrefix` in `AdminAPIKeyRecord` across issuance, listing, and authentication with a frontend fallback to `keyId`, fixing blank/broken prefix cells in the Admin UI key list.
 - [Fix] **Admin Login Password Visibility Toggle**: Implemented `togglePasswordVisibility` in `admin-legacy.js` along with its bilingual i18n entry, fixing the `ReferenceError` when clicking the password eye icon on the admin login page.
