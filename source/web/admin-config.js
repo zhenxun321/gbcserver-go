@@ -75,7 +75,7 @@
     const linkEl = document.querySelector('#updateReleaseLink');
     const applyBtn = document.querySelector('#applyUpdateNowButton');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.5';
+    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.8';
     if (linkEl) {
       const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
       if (safeURL) {
@@ -1232,6 +1232,7 @@
 
   document.querySelector('#applyUpdateNowButton')?.addEventListener('click', async event => {
     const button = event.currentTarget;
+    const previousVersion = latestUpdateInfo?.currentVersion || '';
     const targetTag = latestUpdateInfo?.latestTag || '最新版本';
     const assetName = latestUpdateInfo?.assetName || '';
     const confirmed = typeof window.confirmAdminAction === 'function'
@@ -1253,18 +1254,48 @@
       let polls = 0;
       const timer = setInterval(async () => {
         polls += 1;
-        if (polls > 45) {
+        if (polls > 60) {
           clearInterval(timer);
+          button.disabled = false;
+          if (statusEl) statusEl.textContent = '等待服务重启超时，请手动刷新页面确认版本';
           return;
         }
         try {
-          const next = await requestUpdate('status');
+          const resp = await fetch('/api/admin/update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Admin-Session': currentSession() },
+            body: JSON.stringify({ action: 'status' })
+          });
+          if (resp.status === 401) {
+            clearInterval(timer);
+            const doneMsg = '新版本服务已重启就绪，正在刷新页面重新登录...';
+            if (statusEl) statusEl.textContent = doneMsg;
+            setMessage(doneMsg);
+            setTimeout(() => window.location.reload(), 1200);
+            return;
+          }
+          if (!resp.ok) {
+            if (statusEl) statusEl.textContent = `服务正在重启至 ${targetTag}，请稍候...`;
+            return;
+          }
+          const next = await resp.json();
           if (next.update) {
             renderUpdateStatus(next.update);
-            if (!next.update.updating && next.update.currentVersion && next.update.currentVersion === next.update.latestVersion) {
-              clearInterval(timer);
-              setMessage(`已成功更新到 v${next.update.currentVersion}，正在刷新页面...`);
-              setTimeout(() => window.location.reload(), 1200);
+            if (!next.update.updating) {
+              const msg = String(next.update.updateMessage || '');
+              if (msg.startsWith('更新失败') || msg.includes('自动重启失败')) {
+                clearInterval(timer);
+                button.disabled = false;
+                setMessage(msg);
+                return;
+              }
+              const versionChanged = Boolean(previousVersion && next.update.currentVersion && next.update.currentVersion !== previousVersion);
+              const reachedLatest = Boolean(next.update.currentVersion && next.update.latestVersion && next.update.currentVersion === next.update.latestVersion);
+              if (versionChanged || reachedLatest) {
+                clearInterval(timer);
+                setMessage(`已成功更新到 v${next.update.currentVersion}，正在刷新页面...`);
+                setTimeout(() => window.location.reload(), 1200);
+              }
             }
           }
         } catch (_) {

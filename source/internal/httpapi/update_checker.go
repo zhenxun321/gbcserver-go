@@ -232,7 +232,10 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 		hasUpdate = CompareSemver(latestVer, current) > 0
 	}
 	matched := updater.MatchReleaseAssets(release.Assets, "")
-	canSelfUpdate := hasUpdate && matched.AssetURL != "" && matched.ChecksumURL != "" && s.Config.AdminControl != nil
+	apiBase := s.updateCheckAPIBase(ctx)
+	matched.AssetURL = updater.RewriteMirrorDownloadURL(matched.AssetURL, apiBase)
+	matched.ChecksumURL = updater.RewriteMirrorDownloadURL(matched.ChecksumURL, apiBase)
+	canSelfUpdate := hasUpdate && matched.AssetURL != "" && matched.ChecksumURL != "" && s.Config.AdminControl != nil && updater.CanReplaceExecutable("")
 
 	return s.storeUpdateStatus(UpdateCheckStatus{
 		CurrentVersion: current,
@@ -424,6 +427,10 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.Config.AdminControl == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "当前启动方式不支持在线一键更新，请使用 gbcserver update 命令"})
+		return
+	}
+	if !updater.CanReplaceExecutable("") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"success": false, "message": "当前安装目录不可写（例如 systemd ProtectSystem=strict），请使用 sudo gbcserver update 或 install.sh 手动更新"})
 		return
 	}
 

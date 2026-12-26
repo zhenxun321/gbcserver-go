@@ -187,13 +187,19 @@ func runUnifiedStart(args []string) int {
 		}
 	}
 	defer cleanupBackgroundPID(*dataDir)
+	// 提前记录启动时的真实可执行文件路径，避免 Linux 原子替换二进制后 /proc/self/exe 带 " (deleted)" 后缀。
+	startupExe, _ := updater.ResolveExecutablePath()
 	// start 是单一编排入口，同时启动 Web/API、白名单和兑换 listener。
 	// Minecraft JAR 仍由 Leaves/Paper 游戏服加载，不在此进程内执行。
 	exitCode := runManagedStartWithOptions(*dataDir, *tray, *strictLocalAdminSetup)
 	if exitCode == exitCodeRestartRequested {
 		cleanupBackgroundPID(*dataDir)
 		lock.Release()
-		if err := relaunchCurrentExecutable(*dataDir, *tray, *background || os.Getenv("GBCSERVER_DAEMON") == "1", *strictLocalAdminSetup); err != nil {
+		if isManagedBySystemd() {
+			cliFprintln(os.Stdout, "检测到 systemd 托管环境，交由 systemd 自动拉起新版本服务。")
+			return exitCodeRestartRequested
+		}
+		if err := relaunchCurrentExecutable(startupExe, *dataDir, *tray, *background || os.Getenv("GBCSERVER_DAEMON") == "1", *strictLocalAdminSetup); err != nil {
 			cliFprintln(os.Stderr, "拉起新版本进程失败:", err)
 			return 1
 		}

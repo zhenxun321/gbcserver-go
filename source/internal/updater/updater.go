@@ -123,6 +123,38 @@ func MatchReleaseAssets(assets []ReleaseAsset, target string) MatchResult {
 	return res
 }
 
+// RewriteMirrorDownloadURL 当用户配置了前缀型 GitHub 代理（如 https://mirror.example.com/https://api.github.com）
+// 时，为 GitHub Release 资产与校验文件链接自动补齐相同的代理前缀；普通直连或仅反代 API 域名的配置保持原样。
+func RewriteMirrorDownloadURL(rawURL, apiBase string) string {
+	trimmedURL := strings.TrimSpace(rawURL)
+	trimmedBase := strings.TrimSpace(apiBase)
+	if trimmedURL == "" || trimmedBase == "" {
+		return trimmedURL
+	}
+	lowerBase := strings.ToLower(trimmedBase)
+	const apiMarker = "https://api.github.com"
+	idx := strings.Index(lowerBase, apiMarker)
+	if idx <= 0 {
+		return trimmedURL
+	}
+	prefix := trimmedBase[:idx]
+	lowerPrefix := strings.ToLower(prefix)
+	if !strings.HasPrefix(lowerPrefix, "https://") && !strings.HasPrefix(lowerPrefix, "http://") {
+		return trimmedURL
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	lowerURL := strings.ToLower(trimmedURL)
+	if strings.HasPrefix(lowerURL, strings.ToLower(prefix)) {
+		return trimmedURL
+	}
+	if strings.HasPrefix(lowerURL, "https://github.com/") || strings.HasPrefix(lowerURL, "http://github.com/") {
+		return prefix + trimmedURL
+	}
+	return trimmedURL
+}
+
 // ParseSHA256Sums 解析标准两空格/空白分隔的 SHA256SUMS.txt。
 func ParseSHA256Sums(r io.Reader) (map[string]string, error) {
 	sums := make(map[string]string)
@@ -165,12 +197,9 @@ func DownloadAndApplyUpdate(ctx context.Context, client *http.Client, match Matc
 		return ApplyResult{}, errors.New("Release 缺少 SHA256SUMS.txt 校验文件，已拒绝自动替换")
 	}
 	if strings.TrimSpace(targetExe) == "" {
-		exe, err := os.Executable()
+		exe, err := ResolveExecutablePath()
 		if err != nil {
 			return ApplyResult{}, fmt.Errorf("获取当前程序路径失败: %w", err)
-		}
-		if resolved, evalErr := filepath.EvalSymlinks(exe); evalErr == nil {
-			exe = resolved
 		}
 		targetExe = exe
 	}
@@ -404,14 +433,61 @@ func ReplaceExecutable(targetExe, newBinaryPath string) (string, error) {
 	return backupPath, nil
 }
 
-// CleanupOldBinary 在新进程启动时静默清理上一次更新残留的 .old 旧程序文件。
-func CleanupOldBinary() {
+// ResolveExecutablePath 解析当前可执行文件的真实路径。
+// 在 Linux 上，若原二进制已被原子 rename 替换，/proc/self/exe 会带 " (deleted)" 后缀；
+// 此处统一剥离该后缀后再解析符号链接，避免自重启时找不到新文件。
+func ResolveExecutablePath() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return
+		return "", err
 	}
-	if resolved, evalErr := filepath.EvalSymlinks(exe); evalErr == nil {
-		exe = resolved
+	return normalizeExecutablePath(exe), nil
+}
+
+func normalizeExecutablePath(exe string) string {
+	cleaned := strings.TrimSpace(exe)
+	if cleaned == "" {
+		return ""
+	}
+	if strings.HasSuffix(cleaned, " (deleted)") {
+		cleaned = strings.TrimSuffix(cleaned, " (deleted)")
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(cleaned); evalErr == nil && strings.TrimSpace(resolved) != "" {
+		return resolved
+	}
+	return cleaned
+}
+
+// CanReplaceExecutable 检测当前进程是否具备替换目标可执行文件所在目录的写权限
+// （例如 systemd ProtectSystem=strict 或只读安装目录会返回 false）。
+func CanReplaceExecutable(targetExe string) bool {
+	if strings.TrimSpace(targetExe) == "" {
+		exe, err := ResolveExecutablePath()
+		if err != nil || strings.TrimSpace(exe) == "" {
+			return false
+		}
+		targetExe = exe
+	}
+	absExe, err := filepath.Abs(targetExe)
+	if err != nil {
+		return false
+	}
+	dir := filepath.Dir(absExe)
+	probe, err := os.CreateTemp(dir, ".gbcserver-write-probe-*")
+	if err != nil {
+		return false
+	}
+	probePath := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probePath)
+	return true
+}
+
+// CleanupOldBinary 在新进程启动时静默清理上一次更新残留的 .old 旧程序文件。
+func CleanupOldBinary() {
+	exe, err := ResolveExecutablePath()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return
 	}
 	_ = os.Remove(exe + ".old")
 }
