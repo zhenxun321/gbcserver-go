@@ -490,3 +490,71 @@ func TestStatusProbeTimeoutBudget(t *testing.T) {
 	}
 }
 
+func TestStatusMonitorIntervalDynamicAndCacheTTLCap(t *testing.T) {
+	server, db := testServer(t)
+	ctx := context.Background()
+	server.adminSessions.Put("admin-sess", "admin", time.Now().Add(time.Hour))
+	server.Config.StatusMonitorInterval = 45 * time.Second
+	server.Config.StatusCacheTTL = 15 * time.Second
+	server.Config.StatusServers = []StatusServerConfig{{Name: "主线路", Host: "example.test", DefaultPort: 25565}}
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	server.statusMonitorStarted = true
+	server.statusMonitorResetCh = make(chan struct{}, 1)
+
+	if got := server.statusMonitorInterval(ctx); got != 45*time.Second {
+		t.Fatalf("未设置配置项时应回退到 Config.StatusMonitorInterval(45s)，实际=%v", got)
+	}
+
+	checkedAt := time.Now().UnixMilli()
+	if _, err := db.Exec(`
+		INSERT INTO status_samples(server_key,server_name,host,port,online,status_json,checked_at)
+		VALUES('example.test:25565','主线路','example.test',25565,1,
+		'{"online":true,"source":"test","latencyMs":12}',?)`, checkedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	// 通过后台接口把采样间隔改为 6s，应实时生效、清空响应缓存并发送重置信号。
+	updateReq := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"statusMonitorInterval":"6s"}}`))
+	updateReq.Header.Set("X-Admin-Session", "admin-sess")
+	updateReq.Header.Set("Content-Type", "application/json")
+	updateResp := httptest.NewRecorder()
+	server.ServeHTTP(updateResp, updateReq)
+	if updateResp.Code != http.StatusOK {
+		t.Fatalf("更新 statusMonitorInterval 失败: %d %s", updateResp.Code, updateResp.Body.String())
+	}
+	select {
+	case <-server.statusMonitorResetCh:
+	default:
+		t.Fatalf("更新 statusMonitorInterval 后应通知后台监控循环重置调度")
+	}
+	if got := server.statusMonitorInterval(ctx); got != 6*time.Second {
+		t.Fatalf("应实时读取 configStore 中的 6s，实际=%v", got)
+	}
+
+	before := time.Now()
+	statusResp := httptest.NewRecorder()
+	server.ServeHTTP(statusResp, httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil))
+	var payload struct {
+		Success            bool  `json:"success"`
+		SamplingIntervalMs int64 `json:"samplingIntervalMs"`
+		NextSampleAt       int64 `json:"nextSampleAt"`
+	}
+	if err := json.Unmarshal(statusResp.Body.Bytes(), &payload); err != nil || !payload.Success {
+		t.Fatalf("读取 /api/serverStatus 失败: %d %s", statusResp.Code, statusResp.Body.String())
+	}
+	if payload.SamplingIntervalMs != 6000 {
+		t.Fatalf("samplingIntervalMs 应为 6000，实际=%d", payload.SamplingIntervalMs)
+	}
+	if payload.NextSampleAt != checkedAt+6000 {
+		t.Fatalf("nextSampleAt 应为 checkedAt+6000 (%d)，实际=%d", checkedAt+6000, payload.NextSampleAt)
+	}
+
+	server.statusRespMu.RLock()
+	ttlRemaining := server.statusRespExpiresAt.Sub(before)
+	server.statusRespMu.RUnlock()
+	if ttlRemaining > 6*time.Second+500*time.Millisecond {
+		t.Fatalf("响应缓存 TTL 应受限于当前采样间隔 6s，实际=%v", ttlRemaining)
+	}
+}
+
+

@@ -466,10 +466,13 @@ func (s *Server) cachedServerStatusResponse() ([]byte, bool) {
 	return nil, false
 }
 
-func (s *Server) storeServerStatusResponse(payload []byte) {
+func (s *Server) storeServerStatusResponse(payload []byte, samplingInterval time.Duration) {
 	ttl := s.Config.StatusCacheTTL
 	if ttl <= 0 || ttl > 15*time.Second {
 		ttl = 15 * time.Second
+	}
+	if samplingInterval > 0 && ttl > samplingInterval {
+		ttl = samplingInterval
 	}
 	s.statusRespMu.Lock()
 	s.statusRespJSON = payload
@@ -566,16 +569,17 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		item["address"] = displayAddress
 		result = append(result, item)
 	}
+	samplingInterval := s.statusMonitorInterval(r.Context())
 	encoded, err := json.Marshal(map[string]any{
 		"success": true, "enabled": true, "servers": result,
-		"samplingIntervalMs": s.Config.StatusMonitorInterval.Milliseconds(),
-		"nextSampleAt":       latestCheckedAt + s.Config.StatusMonitorInterval.Milliseconds(),
+		"samplingIntervalMs": samplingInterval.Milliseconds(),
+		"nextSampleAt":       latestCheckedAt + samplingInterval.Milliseconds(),
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "编码状态响应失败"})
 		return
 	}
-	s.storeServerStatusResponse(encoded)
+	s.storeServerStatusResponse(encoded, samplingInterval)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)

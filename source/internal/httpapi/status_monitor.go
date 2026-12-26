@@ -20,9 +20,11 @@ import (
 )
 
 const (
-	statusHistoryWindow = 7 * 24 * time.Hour
-	statusHistoryLimit  = 60
-	statusProbeWorkers  = 4
+	statusHistoryWindow      = 7 * 24 * time.Hour
+	statusHistoryLimit       = 60
+	statusProbeWorkers       = 4
+	minStatusMonitorInterval = 5 * time.Second
+	maxStatusMonitorInterval = 24 * time.Hour
 )
 
 type statusTarget struct {
@@ -57,8 +59,12 @@ func (s *Server) StartStatusMonitor(ctx context.Context) {
 	}
 	s.statusMonitorStarted = true
 	s.statusMonitorStartedAt = time.Now().UnixMilli()
+	if s.statusMonitorResetCh == nil {
+		s.statusMonitorResetCh = make(chan struct{}, 1)
+	}
+	resetCh := s.statusMonitorResetCh
 	s.statusMu.Unlock()
-	go s.runStatusMonitor(ctx)
+	go s.runStatusMonitor(ctx, resetCh)
 }
 
 func (s *Server) statusMonitorRunning() bool {
@@ -73,20 +79,85 @@ func (s *Server) statusMonitorStartTime() int64 {
 	return s.statusMonitorStartedAt
 }
 
-func (s *Server) runStatusMonitor(ctx context.Context) {
-	ticker := time.NewTicker(s.Config.StatusMonitorInterval)
-	defer ticker.Stop()
+func (s *Server) statusMonitorInterval(ctx context.Context) time.Duration {
+	if s.DB != nil {
+		if raw, ok, err := s.configStore.Get(ctx, "statusMonitorInterval"); err == nil && ok {
+			if d, parseErr := time.ParseDuration(strings.TrimSpace(raw)); parseErr == nil && d >= minStatusMonitorInterval && d <= maxStatusMonitorInterval {
+				return d
+			}
+		}
+	}
+	if s.Config.StatusMonitorInterval > 0 {
+		return s.Config.StatusMonitorInterval
+	}
+	return time.Minute
+}
+
+func (s *Server) notifyStatusMonitorConfigChanged() {
+	s.statusMu.Lock()
+	ch := s.statusMonitorResetCh
+	s.statusMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) runStatusMonitor(ctx context.Context, resetCh <-chan struct{}) {
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
+
+	var lastSampleAt time.Time
 	for {
 		if s.isStatusMonitorEnabled(ctx) {
 			if err := s.sampleStatusTargets(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("状态监控采样失败: %v", err)
 			}
+			lastSampleAt = time.Now()
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+
+		for {
+			interval := s.statusMonitorInterval(ctx)
+			wait := interval
+			if !lastSampleAt.IsZero() {
+				elapsed := time.Since(lastSampleAt)
+				if elapsed >= interval {
+					wait = 0
+				} else {
+					wait = interval - elapsed
+				}
+			}
+			if wait <= 0 {
+				break
+			}
+			timer.Reset(wait)
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				goto nextSample
+			case <-resetCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				if lastSampleAt.IsZero() && s.isStatusMonitorEnabled(ctx) {
+					goto nextSample
+				}
+			}
 		}
+	nextSample:
 	}
 }
 
@@ -170,6 +241,7 @@ func (s *Server) sampleStatusTargets(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, "DELETE FROM status_samples WHERE checked_at < ?", checkedAt.Add(-statusHistoryWindow).UnixMilli()); err != nil {
 		return err
 	}
+	s.invalidateServerStatusResponse()
 	if err := store.CheckpointWAL(ctx, s.DB, "PASSIVE"); err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("SQLite WAL passive checkpoint 失败: %v", err)
 	}

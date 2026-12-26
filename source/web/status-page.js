@@ -4,9 +4,16 @@
   const board = document.querySelector('#statusBoard');
   const globalStatus = document.querySelector('#globalStatus');
   const updatedAt = document.querySelector('#updatedAt');
+  const MIN_POLL_DELAY_MS = 1000;
+  const MIN_FALLBACK_POLL_MS = 5000;
+  const MAX_POLL_DELAY_MS = 60000;
+  const DEFAULT_POLL_DELAY_MS = 15000;
+
   let nextSampleAt = 0;
+  let samplingIntervalMs = DEFAULT_POLL_DELAY_MS;
   let lastCheckedAt = 0;
   let isRefreshing = false;
+  let refreshTimerId = 0;
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -127,8 +134,44 @@
 
   let lastFetchAt = 0;
 
+  function clampFallbackInterval(ms) {
+    const parsed = Number(ms);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return DEFAULT_POLL_DELAY_MS;
+    }
+    return Math.min(MAX_POLL_DELAY_MS, Math.max(MIN_FALLBACK_POLL_MS, Math.round(parsed)));
+  }
+
+  function computeNextPollDelay() {
+    const now = Date.now();
+    if (nextSampleAt > now) {
+      return Math.min(MAX_POLL_DELAY_MS, Math.max(MIN_POLL_DELAY_MS, nextSampleAt - now + 500));
+    }
+    return clampFallbackInterval(samplingIntervalMs);
+  }
+
+  function scheduleNextRefresh() {
+    if (refreshTimerId) {
+      window.clearTimeout(refreshTimerId);
+      refreshTimerId = 0;
+    }
+    const delay = computeNextPollDelay();
+    refreshTimerId = window.setTimeout(() => {
+      refreshTimerId = 0;
+      if (!document.hidden) {
+        updateStatus();
+      } else {
+        scheduleNextRefresh();
+      }
+    }, delay);
+  }
+
   async function updateStatus() {
     if (isRefreshing) return;
+    if (refreshTimerId) {
+      window.clearTimeout(refreshTimerId);
+      refreshTimerId = 0;
+    }
     isRefreshing = true;
     lastFetchAt = Date.now();
     const refreshButton = document.querySelector('#refreshStatus');
@@ -138,6 +181,9 @@
       const data = await response.json();
       if (!response.ok || !data.success || !Array.isArray(data.servers)) {
         throw new Error(data.message || '状态接口暂不可用');
+      }
+      if (Number.isFinite(Number(data.samplingIntervalMs)) && Number(data.samplingIntervalMs) > 0) {
+        samplingIntervalMs = Number(data.samplingIntervalMs);
       }
       board.replaceChildren();
       if (data.disabled || data.enabled === false) {
@@ -189,6 +235,7 @@
     } finally {
       isRefreshing = false;
       refreshButton?.classList.remove('is-refreshing');
+      scheduleNextRefresh();
     }
   }
 
@@ -214,14 +261,13 @@
   window.setInterval(() => {
     if (!document.hidden) updateCountdown();
   }, 1000);
-  window.setInterval(() => {
-    if (!document.hidden) updateStatus();
-  }, 15000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       updateCountdown();
-      if (Date.now() - lastFetchAt >= 5000) {
+      if (Date.now() - lastFetchAt >= MIN_FALLBACK_POLL_MS) {
         updateStatus();
+      } else {
+        scheduleNextRefresh();
       }
     }
   });

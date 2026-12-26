@@ -237,6 +237,7 @@ type Server struct {
 	minecraftItemsExpiresAt  time.Time
 	statusMonitorStarted     bool
 	statusMonitorStartedAt   int64
+	statusMonitorResetCh     chan struct{}
 	statusFlightMu           sync.Mutex
 	statusFlights            map[string]*statusFlightCall
 	leaderboardMu            sync.Mutex
