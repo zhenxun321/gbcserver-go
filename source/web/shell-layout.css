@@ -82,6 +82,7 @@
 }
 
 .nav-item {
+    position: relative;
     min-height: 48px;
     margin: 3px 0;
     padding: 10px 12px;
@@ -97,14 +98,24 @@
     border-color: transparent;
     background: var(--primary-soft);
     color: var(--primary-hover);
+    box-shadow: none;
 }
 
 html[data-theme="dark"] .nav-item.active {
     color: var(--primary);
 }
 
-.nav-item.active::before {
-    display: none;
+.system-page .nav-item.active::before {
+    content: "";
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--primary);
+    pointer-events: none;
 }
 
 .nav-divider {
@@ -174,10 +185,11 @@ html[data-theme="dark"] .nav-item.active {
 
 .admin-page .plugin-token-page > .admin-panel {
     width: 100%;
+    margin-top: 0;
 }
 
-.admin-page .plugin-token-list-panel {
-    margin-top: 16px;
+.admin-page .plugin-token-page > .admin-panel + .admin-panel {
+    margin-top: 20px;
 }
 
 .admin-page .plugin-token-form {
@@ -190,6 +202,10 @@ html[data-theme="dark"] .nav-item.active {
 
 .admin-page .plugin-token-form .admin-field {
     min-width: 0;
+}
+
+.admin-page .plugin-token-form .admin-field.wide {
+    grid-column: 1 / -1;
 }
 
 .admin-page .plugin-token-form .admin-field label {
@@ -747,6 +763,10 @@ html .system-page .login-container {
         margin: 0;
         padding: 8px 4px;
         border-radius: 0;
+    }
+
+    .system-page .nav-item.active::before {
+        display: none;
     }
 
     .system-page .main-content {

@@ -158,7 +158,7 @@ html .system-page .main-system { background: var(--page); }
 .system-page .nav-item { border: 0; border-radius: var(--radius); min-height: 44px; margin: 3px 14px; padding: 11px 12px; gap: 12px; }
 .system-page .sidebar-header + .nav-item { margin-top: 20px; }
 .system-page .nav-item:hover { transform: none; color: var(--ink); background: var(--surface-soft); }
-.system-page .nav-item.active { background: var(--primary-soft); color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
+.system-page .nav-item.active { background: var(--primary-soft); color: var(--primary); box-shadow: none; }
 .system-page .nav-item.active::before { display: none; }
 .system-page .nav-text { font-size: 13px; }
 .system-page .nav-icon { font-size: 15px; }
@@ -545,8 +545,9 @@ html .system-page .announcement-bell-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 38px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
     padding: 0;
     border: 1px solid var(--line);
     border-radius: var(--radius);

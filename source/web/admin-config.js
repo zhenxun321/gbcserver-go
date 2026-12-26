@@ -1101,19 +1101,10 @@
     }
     items.forEach(item => {
       const row = document.createElement('div');
-      row.style.display = 'flex';
-      row.style.flexWrap = 'wrap';
-      row.style.alignItems = 'center';
-      row.style.justifyContent = 'space-between';
-      row.style.gap = '8px';
-      row.style.padding = '8px 10px';
-      row.style.borderRadius = '8px';
-      row.style.border = '1px solid var(--md-sys-color-outline-variant, rgba(128,128,128,0.25))';
+      row.className = 'db-backup-row';
 
       const meta = document.createElement('div');
-      meta.style.display = 'flex';
-      meta.style.flexDirection = 'column';
-      meta.style.gap = '2px';
+      meta.className = 'db-backup-meta';
       const nameEl = document.createElement('strong');
       nameEl.textContent = item.filename;
       const subEl = document.createElement('span');
@@ -1123,8 +1114,7 @@
       meta.appendChild(subEl);
 
       const actions = document.createElement('div');
-      actions.style.display = 'flex';
-      actions.style.gap = '6px';
+      actions.className = 'db-backup-actions';
 
       const downloadBtn = document.createElement('button');
       downloadBtn.type = 'button';

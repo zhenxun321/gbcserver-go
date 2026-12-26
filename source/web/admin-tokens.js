@@ -18,6 +18,7 @@
   const nodeStatusEl = document.querySelector('#server-node-status');
   const nodeListEl = document.querySelector('#server-nodes-list');
 
+  const apiKeysPanel = document.querySelector('#admin-api-keys-panel');
   const apiKeyNameInput = document.querySelector('#admin-api-key-name');
   const apiKeyCIDRsInput = document.querySelector('#admin-api-key-cidrs');
   const apiKeyExpiryInput = document.querySelector('#admin-api-key-expiry');
@@ -74,7 +75,7 @@
     const t = s => window.GBCI18N?.t ? window.GBCI18N.t(s) : s;
     for (const item of items) {
       const row = document.createElement('div');
-      row.className = 'plugin-token-row';
+      row.className = 'plugin-token-row admin-api-key-row';
 
       const info = document.createElement('span');
       const isRevoked = Boolean(item.revokedAt);
@@ -119,15 +120,26 @@
     if (!apiKeyListEl) return;
     try {
       const data = await request('/api/admin/api-keys', 'POST', { action: 'list' });
+      const enabled = Boolean(data.enabled);
+      if (apiKeysPanel) {
+        apiKeysPanel.hidden = !enabled;
+      }
+      if (!enabled && apiKeyIssuedPanel) {
+        apiKeyIssuedPanel.hidden = true;
+      }
       if (apiKeyGlobalStatusEl) {
         const t = s => window.GBCI18N?.t ? window.GBCI18N.t(s) : s;
-        const switchText = data.enabled ? t('已开启') : t('已关闭（需在运行配置中开启）');
+        const switchText = enabled ? t('已开启') : t('已关闭（需在运行配置中开启）');
         const httpsText = data.requireHttps === false ? t('允许 HTTP') : t('非本机强制 HTTPS');
         const globalLabel = t('全局状态');
         const transportLabel = t('传输要求');
         apiKeyGlobalStatusEl.textContent = globalLabel + ': ' + switchText + ' · ' + transportLabel + ': ' + httpsText;
       }
-      renderAdminAPIKeys(data.keys || []);
+      if (enabled) {
+        renderAdminAPIKeys(data.keys || []);
+      } else {
+        apiKeyListEl.textContent = '';
+      }
     } catch (error) {
       setAPIKeyStatus(error.message, true);
     }

@@ -147,6 +147,9 @@
     if (nextSampleAt > now) {
       return Math.min(MAX_POLL_DELAY_MS, Math.max(MIN_POLL_DELAY_MS, nextSampleAt - now + 500));
     }
+    if (nextSampleAt > 0) {
+      return MIN_FALLBACK_POLL_MS;
+    }
     return clampFallbackInterval(samplingIntervalMs);
   }
 

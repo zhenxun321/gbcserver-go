@@ -2458,7 +2458,7 @@ document.addEventListener('keydown', event => {
 
             // 获取页面标题
             function getPageTitle(page) {
-    return ({ 'user-center': '用户管理', shop: '积分商城', 'admin-config': '运行配置', 'plugin-tokens': '插件接入' })[page] || '管理控制台';
+    return ({ 'user-center': '用户管理', shop: '积分商城', 'admin-config': '运行配置', 'plugin-tokens': '插件与 API' })[page] || '管理控制台';
 }
 
             // 退出登录
