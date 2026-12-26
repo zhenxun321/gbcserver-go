@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GBC Server API
-  version: 1.1.6
+  version: 1.1.7
   description: >-
-    GBC Server v1.1.6 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
+    GBC Server v1.1.7 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
     默认采用 POST-only 模式（allowLegacyGetAPI=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
     Web（支持 HTTP/2）与内网统一插件端口（默认 127.0.0.1:18094，默认关闭旧版独立 18095 couponListen）使用独立 listener；
     统一插件 GBCPlugin 可通过内网 HTTP 接入，也可在显式开启 pluginPublicAccessEnabled=true 后经由 Web 端口的受控公网入口
@@ -659,7 +659,10 @@ paths:
   /api/admin/update:
     post:
       tags: [Admin]
-      summary: 查询或触发 GitHub Releases 新版本检测 / Check GitHub release updates
+      summary: 查询、触发新版本检测或执行在线自更新 / Check or apply GitHub release updates
+      description: >-
+        status 与 check 支持管理员网页会话及具备 config 权限范围的第三方管理员 API 密钥；
+        apply（在线下载并替换二进制自更新）属于超高危操作，仅允许管理员网页会话调用，第三方 API 密钥固定返回 403。
       security: [{ AdminSession: [] }]
       requestBody:
         required: true
@@ -668,7 +671,7 @@ paths:
             schema:
               type: object
               properties:
-                action: { type: string, enum: [status, check] }
+                action: { type: string, enum: [status, check, apply] }
       responses:
         '200': { description: 返回当前版本、最新版本与检测时间 }
         '401': { description: 管理员会话无效 }
@@ -761,7 +764,7 @@ paths:
       description: >-
         支持 multipart/form-data 上传 .zip/.db 备份文件（上限 256MB）或 JSON 指定现有备份 filename。
         校验通过后会先自动生成一份当前数据的完整备份，再写入待恢复任务并返回 202 Accepted 异步重载服务。
-        需要通过管理式 start 启动服务，否则返回 503。
+        需要通过管理式 start 启动服务，否则返回 503。该接口属于超高危操作，仅允许管理员网页会话调用，第三方 API 密钥固定返回 403。
       security: [{ AdminSession: [] }]
       requestBody:
         required: true

@@ -38,13 +38,14 @@ func issueAdminAPIKeyForTest(t *testing.T, server *Server, adminSession, name st
 		Success bool   `json:"success"`
 		APIKey  string `json:"apiKey"`
 		Key     struct {
-			KeyID string `json:"keyId"`
+			KeyID     string `json:"keyId"`
+			KeyPrefix string `json:"keyPrefix"`
 		} `json:"key"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if !resp.Success || !strings.HasPrefix(resp.APIKey, store.AdminAPIKeyPrefix) || resp.Key.KeyID == "" {
+	if !resp.Success || !strings.HasPrefix(resp.APIKey, store.AdminAPIKeyPrefix) || resp.Key.KeyID == "" || resp.Key.KeyPrefix != store.AdminAPIKeyPrefix+resp.Key.KeyID {
 		t.Fatalf("unexpected issue response: %s", rec.Body.String())
 	}
 	return resp.Key.KeyID, resp.APIKey
@@ -100,7 +101,7 @@ func TestAdminAPIKeyMasterSwitchAndManagement(t *testing.T) {
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if !listResp.Enabled || len(listResp.Keys) != 1 || listResp.Keys[0].KeyID != keyID {
+	if !listResp.Enabled || len(listResp.Keys) != 1 || listResp.Keys[0].KeyID != keyID || listResp.Keys[0].KeyPrefix != store.AdminAPIKeyPrefix+keyID {
 		t.Fatalf("unexpected list response: %+v", listResp)
 	}
 	if listResp.Keys[0].LastUsedAt == nil || listResp.Keys[0].LastUsedIP != "127.0.0.1" {
@@ -237,6 +238,8 @@ func TestAdminAPIKeyScopesHighRiskBlockAndQueryForbidden(t *testing.T) {
 		{"/api/admin/totp/begin", `{}`},
 		{"/api/admin/control", `{"action":"reload"}`},
 		{"/api/admin/setup", `{}`},
+		{"/api/admin/update", `{"action":"apply"}`},
+		{"/api/admin/backups/import", `{"filename":"dummy.zip"}`},
 	}
 	for _, tc := range highRiskCases {
 		r := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
@@ -248,6 +251,17 @@ func TestAdminAPIKeyScopesHighRiskBlockAndQueryForbidden(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("expected 403 for high-risk route %s with API key, got %d: %s", tc.path, w.Code, w.Body.String())
 		}
+	}
+
+	// Full-scope key can still query read-only update status -> 200
+	updStatusReq := httptest.NewRequest(http.MethodPost, "/api/admin/update", strings.NewReader(`{"action":"status"}`))
+	updStatusReq.RemoteAddr = "127.0.0.1:12345"
+	updStatusReq.Header.Set("Content-Type", "application/json")
+	updStatusReq.Header.Set("Authorization", "Bearer "+fullKey)
+	updStatusRec := httptest.NewRecorder()
+	server.ServeHTTP(updStatusRec, updStatusReq)
+	if updStatusRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/admin/update status with config scope, got %d: %s", updStatusRec.Code, updStatusRec.Body.String())
 	}
 
 	// Full-scope key can update benign config (shopEnabled) -> 200
@@ -262,7 +276,7 @@ func TestAdminAPIKeyScopesHighRiskBlockAndQueryForbidden(t *testing.T) {
 	}
 
 	// Full-scope key CANNOT update sensitive config keys -> 403
-	for _, sensitiveKey := range []string{"adminUsername", "adminPassword", "adminPath", "adminApiKeyEnabled", "adminApiKeyRequireHTTPS"} {
+	for _, sensitiveKey := range []string{"adminUsername", "adminPassword", "adminPath", "adminApiKeyEnabled", "adminApiKeyRequireHTTPS", "updateCheckAPIBase"} {
 		badCfgReq := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"update","values":{"`+sensitiveKey+`":"x"}}`))
 		badCfgReq.RemoteAddr = "127.0.0.1:12345"
 		badCfgReq.Header.Set("Content-Type", "application/json")

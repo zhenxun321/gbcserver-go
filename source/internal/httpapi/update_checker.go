@@ -343,7 +343,8 @@ func (s *Server) handleAdminUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPOSTOrLegacy(w, r, http.MethodGet) {
 		return
 	}
-	if _, ok := s.authenticateAdminRequest(w, r, adminScopeConfig); !ok {
+	auth, ok := s.authenticateAdminRequest(w, r, adminScopeConfig)
+	if !ok {
 		return
 	}
 
@@ -376,6 +377,13 @@ func (s *Server) handleAdminUpdate(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		status = s.GetUpdateStatus(r.Context())
 	case "apply":
+		if auth.IsAPIKey {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"success": false,
+				"message": "该高危管理接口禁止使用第三方 API 密钥调用，请使用管理员网页会话",
+			})
+			return
+		}
 		s.handleAdminUpdateApply(w, r)
 		return
 	default:

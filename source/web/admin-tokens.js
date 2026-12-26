@@ -89,7 +89,7 @@
         ? usedLabel + ': ' + formatAPIKeyTime(item.lastUsedAt) + (item.lastUsedIp ? ' (' + item.lastUsedIp + ')' : '')
         : t('尚未调用');
       const expText = item.expiresAt ? expLabel + ': ' + formatAPIKeyTime(item.expiresAt) : t('长期有效');
-      info.textContent = (item.name || item.keyId) + ' [' + item.keyPrefix + '...] · ' + stateLabel + ' · ' + permLabel + ': ' + scopesText + ' · ' + cidrText + ' · ' + expText + ' · ' + usedText;
+      info.textContent = (item.name || item.keyId) + ' [' + (item.keyPrefix || item.keyId) + '...] · ' + stateLabel + ' · ' + permLabel + ': ' + scopesText + ' · ' + cidrText + ' · ' + expText + ' · ' + usedText;
       row.append(info);
 
       if (!isRevoked) {

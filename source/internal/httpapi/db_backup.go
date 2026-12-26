@@ -546,7 +546,7 @@ func (s *Server) handleAdminBackupsImport(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "message": "请使用 POST 请求"})
 		return
 	}
-	if !s.requireAdminAuth(w, r) {
+	if _, ok := s.requireWebAdminSessionOnly(w, r); !ok {
 		return
 	}
 	if s.Config.AdminControl == nil {
