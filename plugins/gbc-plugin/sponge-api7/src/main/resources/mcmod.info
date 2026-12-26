@@ -1,0 +1,17 @@
+[
+  {
+    "modid": "gbcplugin",
+    "name": "GBCPlugin",
+    "version": "1.1.0",
+    "description": "SpongeAPI 7 (MC 1.12.2) plugin for GBC whitelist sync and coupon redemption.",
+    "authorList": [
+      "GBC_Team"
+    ],
+    "dependencies": [
+      "spongeapi"
+    ],
+    "requiredMods": [
+      "spongeapi"
+    ]
+  }
+]

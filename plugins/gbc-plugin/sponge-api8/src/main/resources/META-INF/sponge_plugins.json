@@ -1,0 +1,29 @@
+{
+  "loader": {
+    "name": "java_plain",
+    "version": "1.0"
+  },
+  "license": "GPL-3.0",
+  "plugins": [
+    {
+      "id": "gbcplugin",
+      "name": "GBCPlugin",
+      "version": "1.1.0",
+      "entrypoint": "com.gbc.plugin.sponge8.GBCSponge8Plugin",
+      "description": "SpongeAPI 8 (MC 1.16.5) plugin for GBC whitelist sync and coupon redemption.",
+      "contributors": [
+        {
+          "name": "GBC_Team"
+        }
+      ],
+      "dependencies": [
+        {
+          "id": "spongeapi",
+          "version": "8.0.0",
+          "load-order": "after",
+          "optional": false
+        }
+      ]
+    }
+  ]
+}

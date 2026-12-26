@@ -9,7 +9,7 @@
 - **内嵌前端唯一真源**：`source/web/` 与 `source/web/embed.go`（直接通过 `go:embed` 嵌入，不维护第二份网页副本）。
   - 新增前端静态资源时，须同步更新 `source/web/embed.go` 的 `go:embed` 清单；若属于受保护的管理端脚本/样式，必须同步加入 `isProtectedAdminAsset`。
   - `source/web/images/logo.png` 为程序内嵌 logo；`source/web/images/readme-login.png` 与 `logo-readme.png` 仅供 README 展示，不嵌入二进制。
-- **统一游戏插件**：位于 `plugins/gbc-plugin/`（`GBCPlugin`，Java 8 / Spigot 1.13+ API，兼容 Spigot/Paper/Purpur/Leaves/Folia）。自 `v1.0.9` 起仅维护并提供统一插件，不再新增或恢复旧版双插件（`WhiteListSync` / `CouponPlugin`）。
+- **统一游戏插件**：位于 `plugins/gbc-plugin/`（`GBCPlugin`，多模块架构，分包发布 5 个独立 JAR：Bukkit/Spigot/Paper/Purpur/Leaves/Folia `1.13–26.4.1`、Legacy Bukkit/Spigot/Paper `1.8.8–1.12.2`、SpongeAPI 7 `1.12.2`、SpongeAPI 8 `1.16.5`、SpongeAPI 14 `1.21.4`）。自 `v1.0.9` 起仅维护并提供统一插件，不再新增或恢复旧版双插件（`WhiteListSync` / `CouponPlugin`）。
 - **用户文档与接口契约**：
   - `README.md` / `README.en.md`
   - `openapi.yaml`
@@ -70,7 +70,7 @@ node --check web/i18n-admin.js
 cd ..
 node scripts/check-i18n.cjs
 
-# 3. 统一插件打包验证（需 JDK 8+ 与 Maven 3.9+）
+# 3. 统一插件打包验证（需 JDK 21+ 与 Maven 3.9+）
 mvn -f plugins/gbc-plugin/pom.xml clean package
 ```
 
