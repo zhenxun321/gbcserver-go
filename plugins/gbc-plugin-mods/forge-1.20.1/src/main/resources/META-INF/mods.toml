@@ -1,0 +1,27 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="GPL-3.0-only"
+
+[[mods]]
+modId="gbcplugin"
+version="1.1.0"
+displayName="GBCPlugin"
+authors="GBCServer"
+displayTest="IGNORE_ALL_VERSION"
+description='''
+Unified GBC whitelist and coupon sync mod for Forge 1.20.1 servers.
+'''
+
+[[dependencies.gbcplugin]]
+modId="forge"
+mandatory=true
+versionRange="[47,)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.gbcplugin]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+ordering="NONE"
+side="SERVER"
