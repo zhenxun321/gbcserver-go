@@ -10,7 +10,6 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/modules/shop"
 	"gbcserver/source/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -612,20 +612,10 @@ func (s *Server) adminAddShopItem(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "库存(stock)不合法"})
 		return
 	}
-	id := s.nextShopItemID()
-	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
 	image, validImage := normalizeShopImageForWrite(item.Image)
 	if !validImage {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": errInvalidShopImageReference.Error()})
 		return
-	}
-	description := strings.TrimSpace(item.Description)
-	if description == "" {
-		description = "暂无描述"
-	}
-	var stockValue any
-	if stock != nil {
-		stockValue = *stock
 	}
 	serverID := ""
 	if item.ServerID != nil {
@@ -636,16 +626,21 @@ func (s *Server) adminAddShopItem(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 	}
-	if _, err := s.DB.ExecContext(request.Context(), `INSERT INTO shop_items(id,name,item_id,amount,points,stock,image,description,server_id,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,NULL)`, id, item.Name, item.ItemID, amount, points, stockValue, image, description, serverID, createdAt); err != nil {
+	created, total, err := s.shop.AddItem(request.Context(), shop.AddItemInput{
+		Name:        item.Name,
+		ItemID:      item.ItemID,
+		Amount:      amount,
+		Points:      points,
+		Stock:       stock,
+		Image:       image,
+		Description: item.Description,
+		ServerID:    serverID,
+	})
+	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "添加商品失败"})
 		return
 	}
-	s.invalidateShopItemsCache()
-	result := map[string]any{"id": id, "name": item.Name, "itemId": item.ItemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "serverId": serverID, "createdAt": createdAt}
-	var total int
-	_ = s.DB.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM shop_items").Scan(&total)
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品添加成功", "item": result, "total": total})
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品添加成功", "item": created, "total": total})
 }
 
 func (s *Server) adminUpdateShopItem(writer http.ResponseWriter, request *http.Request) {
@@ -669,83 +664,67 @@ func (s *Server) adminUpdateShopItem(writer http.ResponseWriter, request *http.R
 		return
 	}
 	amount := positiveOrDefault(item.Amount, 1)
-	var current shopItemPayload
-	var currentStock sql.NullInt64
-	var currentServerID, createdAt string
-	err = s.DB.QueryRowContext(request.Context(), "SELECT id,name,item_id,amount,points,stock,image,description,COALESCE(server_id,''),created_at FROM shop_items WHERE id=?", item.ID).
-		Scan(&current.ID, &current.Name, &current.ItemID, &current.Amount, &current.Points, &currentStock, &current.Image, &current.Description, &currentServerID, &createdAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
-		return
-	}
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新商品失败"})
-		return
-	}
-	if item.Name == "" {
-		item.Name = current.Name
-	}
-	if item.ItemID == "" {
-		item.ItemID = current.ItemID
-	}
-	if item.Image == "" {
-		item.Image = current.Image
-	}
-	image, validImage := normalizeShopImageForWrite(item.Image)
-	if !validImage {
-		if repaired, ok := normalizeLegacyShopImage(item.Image); ok {
-			image = repaired
-		} else {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": errInvalidShopImageReference.Error()})
-			return
-		}
-	}
-	if item.Description == "" {
-		item.Description = current.Description
-	}
-	serverID := currentServerID
+	var serverIDPtr *string
 	if item.ServerID != nil {
-		var srvErr error
-		serverID, srvErr = normalizeOptionalServerScope(*item.ServerID)
+		normalized, srvErr := normalizeOptionalServerScope(*item.ServerID)
 		if srvErr != nil {
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": srvErr.Error()})
 			return
 		}
+		serverIDPtr = &normalized
 	}
-	var stockValue any
-	if stock != nil {
-		stockValue = *stock
+	updated, err := s.shop.UpdateItem(request.Context(), shop.UpdateItemInput{
+		ID:          item.ID,
+		Name:        item.Name,
+		ItemID:      item.ItemID,
+		Amount:      amount,
+		Points:      points,
+		Stock:       stock,
+		Image:       item.Image,
+		Description: item.Description,
+		ServerID:    serverIDPtr,
+		ResolveImage: func(rawImage string) (string, error) {
+			image, validImage := normalizeShopImageForWrite(rawImage)
+			if validImage {
+				return image, nil
+			}
+			if repaired, ok := normalizeLegacyShopImage(rawImage); ok {
+				return repaired, nil
+			}
+			return "", errInvalidShopImageReference
+		},
+	})
+	if errors.Is(err, shop.ErrItemNotFound) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
+		return
 	}
-	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := s.DB.ExecContext(request.Context(), `UPDATE shop_items SET name=?,item_id=?,amount=?,points=?,stock=?,image=?,description=?,server_id=?,updated_at=? WHERE id=?`,
-		item.Name, item.ItemID, amount, points, stockValue, image, item.Description, serverID, updatedAt, item.ID); err != nil {
+	if errors.Is(err, errInvalidShopImageReference) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": errInvalidShopImageReference.Error()})
+		return
+	}
+	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新商品失败"})
 		return
 	}
-	if current.Image != "" && current.Image != image {
-		s.cleanupOrphanShopImage(request.Context(), current.Image)
+	if updated.OldImage != "" {
+		s.cleanupOrphanShopImage(request.Context(), updated.OldImage)
 	}
-	s.invalidateShopItemsCache()
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品更新成功", "item": map[string]any{"id": item.ID, "name": item.Name, "itemId": item.ItemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": item.Description, "serverId": serverID, "createdAt": createdAt, "updatedAt": updatedAt}})
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品更新成功", "item": updated.Item})
 }
 
 func (s *Server) adminDeleteShopItem(writer http.ResponseWriter, ctx context.Context, id string) {
-	var oldImage string
-	_ = s.DB.QueryRowContext(ctx, "SELECT COALESCE(image,'') FROM shop_items WHERE id=?", id).Scan(&oldImage)
-	result, err := s.DB.ExecContext(ctx, "DELETE FROM shop_items WHERE id=?", id)
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除商品失败"})
+	oldImage, err := s.shop.DeleteItem(ctx, id)
+	if errors.Is(err, shop.ErrItemNotFound) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
 		return
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
+	if err != nil {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除商品失败"})
 		return
 	}
 	if oldImage != "" {
 		s.cleanupOrphanShopImage(ctx, oldImage)
 	}
-	s.invalidateShopItemsCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "商品删除成功"})
 }
 
@@ -758,112 +737,30 @@ func (s *Server) purchaseItem(writer http.ResponseWriter, request *http.Request,
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	tx, err := s.DB.BeginTx(request.Context(), nil)
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-		return
-	}
-	defer tx.Rollback()
-	var userID int64
-	var username string
-	var points int64
-	var status string
-	if err := tx.QueryRowContext(request.Context(), `SELECT u.id,u.name,u.status,COALESCE(a.points,0)
-		FROM users u LEFT JOIN sign_accounts a ON a.user_id=u.id WHERE u.name_key=?`, strings.ToLower(sessionUser)).
-		Scan(&userID, &username, &status, &points); err != nil || status != "active" {
-		if err == nil || errors.Is(err, sql.ErrNoRows) {
-			s.sessions.DeleteUser(sessionUser)
-		}
+	res, err := s.shop.PurchaseItem(request.Context(), sessionUser, itemID)
+	if errors.Is(err, shop.ErrUserSessionInvalid) {
+		s.sessions.DeleteUser(sessionUser)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	var name, gameItem string
-	var amount, cost int64
-	var stock sql.NullInt64
-	var image, description, itemServerID, createdAt string
-	err = tx.QueryRowContext(request.Context(), "SELECT name,item_id,amount,points,stock,image,description,COALESCE(server_id,''),created_at FROM shop_items WHERE id=?", itemID).
-		Scan(&name, &gameItem, &amount, &cost, &stock, &image, &description, &itemServerID, &createdAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, shop.ErrItemNotFound) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品不存在"})
 		return
 	}
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-		return
-	}
-	if stock.Valid && stock.Int64 <= 0 {
+	if errors.Is(err, shop.ErrOutOfStock) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品已售罄"})
 		return
 	}
-	if points < cost {
+	if errors.Is(err, shop.ErrInsufficientPoints) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
 		return
 	}
-	code, err := newCouponCode()
 	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-		return
-	}
-	now := time.Now()
-	if cost > 0 {
-		var currentPoints int64
-		if err := tx.QueryRowContext(request.Context(), "SELECT points FROM sign_accounts WHERE user_id=?", userID).Scan(&currentPoints); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
-				return
-			}
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-			return
-		}
-		if currentPoints < cost {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
-			return
-		}
-		pointsResult, err := tx.ExecContext(request.Context(), "UPDATE sign_accounts SET points=points-?,updated_at=? WHERE user_id=? AND points>=?", cost, now.UnixMilli(), userID, cost)
-		if err != nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-			return
-		}
-		if affected, _ := pointsResult.RowsAffected(); affected == 0 {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "积分不足"})
-			return
-		}
-	}
-	if stock.Valid {
-		stockResult, err := tx.ExecContext(request.Context(), "UPDATE shop_items SET stock=stock-1 WHERE id=? AND stock>0", itemID)
-		if err != nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-			return
-		}
-		if affected, _ := stockResult.RowsAffected(); affected == 0 {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "商品已售罄"})
-			return
-		}
-	}
-	expiresAt := now.Add(72 * time.Hour).UTC().Format(time.RFC3339Nano)
-	_, err = tx.ExecContext(request.Context(), `INSERT INTO coupons(code,type,designated_player,expires_at,one_time_use,used,server_id,created_at,updated_at)
-		VALUES(?,'item',?,?,1,0,?,?,?)`, code, username, expiresAt, itemServerID, now.UTC().Format(time.RFC3339Nano), now.UnixMilli())
-	if err == nil {
-		_, err = tx.ExecContext(request.Context(), "INSERT INTO coupon_items(coupon_code,position,item_id,amount) VALUES(?,0,?,?)", code, gameItem, amount)
-	}
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
-		return
-	}
-	if err := tx.Commit(); err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换失败"})
 		return
 	}
 	s.invalidateLeaderboardCache()
-	if stock.Valid {
-		stock.Int64--
-		s.invalidateShopItemsCache()
-	}
-	item := map[string]any{"id": itemID, "name": name, "itemId": gameItem, "amount": amount, "points": cost, "stock": nil, "image": image, "description": description, "serverId": itemServerID, "createdAt": createdAt}
-	if stock.Valid {
-		item["stock"] = stock.Int64
-	}
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "coupon": code, "item": item, "message": "兑换成功！有效期3天，请尽快使用"})
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "coupon": res.CouponCode, "item": res.Item, "message": "兑换成功！有效期3天，请尽快使用"})
 }
 
 type couponItemPayload struct {
@@ -910,43 +807,29 @@ func (s *Server) adminGenerateCoupon(writer http.ResponseWriter, request *http.R
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换码物品列表不合法"})
 		return
 	}
+	rewards := make([]shop.CouponReward, 0, len(payload.Items))
 	for _, item := range payload.Items {
 		if strings.TrimSpace(item.ItemID) == "" || item.Amount < 1 || item.Amount > int64(s.Config.MaxCouponItemAmount) {
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换码物品数量或物品ID不合法"})
 			return
 		}
+		rewards = append(rewards, shop.CouponReward{ItemID: strings.TrimSpace(item.ItemID), Amount: item.Amount})
 	}
 	serverID, err := normalizeOptionalServerScope(payload.ServerID)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
 	}
-	code, err := newCouponCode()
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "生成兑换码失败"})
-		return
-	}
-	now := time.Now()
 	oneTime := payload.OneTimeUse == true || payload.OneTimeUse == "true"
-	tx, err := s.DB.BeginTx(request.Context(), nil)
+	code, err := s.shop.GenerateCoupon(request.Context(), shop.GenerateCouponInput{
+		Type:             payload.Type,
+		Items:            rewards,
+		ExpiresAt:        expiry,
+		DesignatedPlayer: payload.DesignatedPlayer,
+		OneTimeUse:       oneTime,
+		ServerID:         serverID,
+	})
 	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "生成兑换码失败"})
-		return
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(request.Context(), `INSERT INTO coupons(code,type,designated_player,expires_at,one_time_use,used,server_id,created_at,updated_at)
-		VALUES(?,?,?,?,?,0,?,?,?)`, code, payload.Type, nullableText(payload.DesignatedPlayer), expiry.UTC().Format(time.RFC3339Nano), boolInt(oneTime), serverID, now.UTC().Format(time.RFC3339Nano), now.UnixMilli())
-	for index, item := range payload.Items {
-		if err != nil {
-			break
-		}
-		_, err = tx.ExecContext(request.Context(), "INSERT INTO coupon_items(coupon_code,position,item_id,amount) VALUES(?,?,?,?)", code, index, strings.TrimSpace(item.ItemID), item.Amount)
-	}
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "生成兑换码失败"})
-		return
-	}
-	if err := tx.Commit(); err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "生成兑换码失败"})
 		return
 	}
@@ -955,175 +838,31 @@ func (s *Server) adminGenerateCoupon(writer http.ResponseWriter, request *http.R
 
 func (s *Server) adminGetCoupons(writer http.ResponseWriter, ctx context.Context, params map[string]any) {
 	limit, offset, paginated := parseOptionalPagination(params)
-	query := `SELECT code,type,designated_player,expires_at,one_time_use,used,COALESCE(server_id,''),created_at FROM coupons ORDER BY rowid`
-	var args []any
-	if paginated {
-		query += ` LIMIT ? OFFSET ?`
-		args = []any{limit, offset}
-	}
-	rows, err := s.readDB().QueryContext(ctx, query, args...)
+	res, err := s.shop.ListCoupons(ctx, limit, offset, paginated)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
 		return
 	}
-	defer rows.Close()
-	type couponRow struct {
-		code, kind, expires, serverID, created string
-		designated                             sql.NullString
-		oneTime, used                          int
-	}
-	var storedCoupons []couponRow
-	for rows.Next() {
-		var coupon couponRow
-		if err := rows.Scan(&coupon.code, &coupon.kind, &coupon.designated, &coupon.expires, &coupon.oneTime, &coupon.used, &coupon.serverID, &coupon.created); err != nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-			return
-		}
-		storedCoupons = append(storedCoupons, coupon)
-	}
-	if err := rows.Err(); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-		return
-	}
-	if err := rows.Close(); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-		return
-	}
-
-	type couponItemResp struct {
-		ItemID string `json:"itemId"`
-		Amount int64  `json:"amount"`
-	}
-	type couponResp struct {
-		Code             string           `json:"code"`
-		Type             string           `json:"type"`
-		Items            []couponItemResp `json:"items"`
-		DesignatedPlayer any              `json:"designatedPlayer"`
-		ExpiresAt        string           `json:"expiresAt"`
-		OneTimeUse       bool             `json:"oneTimeUse"`
-		ServerID         string           `json:"serverId"`
-		CreatedAt        string           `json:"createdAt"`
-		Used             bool             `json:"used"`
-		UsedBy           []string         `json:"usedBy"`
-	}
-
-	itemsByCode := make(map[string][]couponItemResp, len(storedCoupons))
-	usagesByCode := make(map[string][]string, len(storedCoupons))
-	if len(storedCoupons) > 0 {
-		// 按当前结果集分批 IN 查询关联明细与核销记录，避免分页时扫描整张子表。
-		const inBatchSize = 200
-		for start := 0; start < len(storedCoupons); start += inBatchSize {
-			end := start + inBatchSize
-			if end > len(storedCoupons) {
-				end = len(storedCoupons)
-			}
-			chunk := storedCoupons[start:end]
-			placeholders := strings.Repeat("?,", len(chunk))
-			placeholders = placeholders[:len(placeholders)-1]
-			codeArgs := make([]any, len(chunk))
-			for i, c := range chunk {
-				codeArgs[i] = c.code
-			}
-
-			itemRows, itemErr := s.readDB().QueryContext(ctx,
-				"SELECT coupon_code,item_id,amount FROM coupon_items WHERE coupon_code IN ("+placeholders+") ORDER BY coupon_code,position",
-				codeArgs...)
-			if itemErr != nil {
-				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-				return
-			}
-			for itemRows.Next() {
-				var couponCode, itemID string
-				var amount int64
-				if scanErr := itemRows.Scan(&couponCode, &itemID, &amount); scanErr != nil {
-					itemRows.Close()
-					writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-					return
-				}
-				key := strings.ToUpper(couponCode)
-				itemsByCode[key] = append(itemsByCode[key], couponItemResp{ItemID: itemID, Amount: amount})
-			}
-			if rowsErr := itemRows.Err(); rowsErr != nil {
-				itemRows.Close()
-				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-				return
-			}
-			itemRows.Close()
-
-			usageRows, usageErr := s.readDB().QueryContext(ctx,
-				"SELECT coupon_code,username FROM coupon_usages WHERE coupon_code IN ("+placeholders+") ORDER BY coupon_code,used_at",
-				codeArgs...)
-			if usageErr != nil {
-				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-				return
-			}
-			for usageRows.Next() {
-				var couponCode, username string
-				if scanErr := usageRows.Scan(&couponCode, &username); scanErr != nil {
-					usageRows.Close()
-					writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-					return
-				}
-				key := strings.ToUpper(couponCode)
-				usagesByCode[key] = append(usagesByCode[key], username)
-			}
-			if rowsErr := usageRows.Err(); rowsErr != nil {
-				usageRows.Close()
-				writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "获取兑换码失败"})
-				return
-			}
-			usageRows.Close()
-		}
-	}
-
-	coupons := make([]couponResp, 0, len(storedCoupons))
-	for _, coupon := range storedCoupons {
-		key := strings.ToUpper(coupon.code)
-		items := itemsByCode[key]
-		if items == nil {
-			items = make([]couponItemResp, 0)
-		}
-		usedBy := usagesByCode[key]
-		if usedBy == nil {
-			usedBy = make([]string, 0)
-		}
-		coupons = append(coupons, couponResp{
-			Code:             coupon.code,
-			Type:             coupon.kind,
-			Items:            items,
-			DesignatedPlayer: nullStringValue(coupon.designated),
-			ExpiresAt:        coupon.expires,
-			OneTimeUse:       coupon.oneTime == 1,
-			ServerID:         coupon.serverID,
-			CreatedAt:        coupon.created,
-			Used:             coupon.used == 1,
-			UsedBy:           usedBy,
-		})
-	}
 	writer.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
 	writer.Header().Set("Pragma", "no-cache")
 	writer.Header().Set("Expires", "0")
-	resp := map[string]any{"success": true, "coupons": coupons}
-	if paginated {
-		var total int64
-		if err := s.readDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM coupons").Scan(&total); err == nil {
-			resp["total"] = total
-			resp["limit"] = limit
-			resp["offset"] = offset
-		}
+	resp := map[string]any{"success": true, "coupons": res.Coupons}
+	if res.Paginated && res.HasTotal {
+		resp["total"] = res.Total
+		resp["limit"] = res.Limit
+		resp["offset"] = res.Offset
 	}
 	writeJSON(writer, http.StatusOK, resp)
 }
 
 func (s *Server) adminDeleteCoupon(writer http.ResponseWriter, ctx context.Context, code string) {
-	result, err := s.DB.ExecContext(ctx, "DELETE FROM coupons WHERE code=? COLLATE NOCASE", strings.ToUpper(code))
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除兑换码失败"})
+	err := s.shop.DeleteCoupon(ctx, code)
+	if errors.Is(err, shop.ErrCouponNotFound) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换码不存在"})
 		return
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "兑换码不存在"})
+	if err != nil {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除兑换码失败"})
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "兑换码删除成功"})
@@ -1165,33 +904,11 @@ func nullableText(value string) any {
 	return trimmed
 }
 
-func (s *Server) nextShopItemID() string {
-	now := time.Now().UnixMilli()
-	for {
-		prev := s.shopItemSeq.Load()
-		next := now
-		if next <= prev {
-			next = prev + 1
-		}
-		if s.shopItemSeq.CompareAndSwap(prev, next) {
-			return strconv.FormatInt(next, 10)
-		}
-	}
-}
-
 func boolInt(value bool) int {
 	if value {
 		return 1
 	}
 	return 0
-}
-
-func newCouponCode() (string, error) {
-	bytes := make([]byte, 5)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", err
-	}
-	return strings.ToUpper(hex.EncodeToString(bytes)), nil
 }
 
 func bcryptCompare(password, encoded string) error {

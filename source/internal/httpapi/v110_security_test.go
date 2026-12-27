@@ -47,12 +47,12 @@ func TestConfigurableWebAndAdminLockoutsAndUnlockAPI(t *testing.T) {
 	updateBody, _ := json.Marshal(map[string]any{
 		"action": "update",
 		"values": map[string]string{
-			"webLoginMaxFailures":     "2",
-			"webAccountMaxFailures":   "3",
-			"webLoginLockSec":         "120",
-			"adminLoginMaxFailures":   "2",
-			"adminGlobalMaxFailures":  "3",
-			"adminLoginLockSec":       "120",
+			"webLoginMaxFailures":    "2",
+			"webAccountMaxFailures":  "3",
+			"webLoginLockSec":        "120",
+			"adminLoginMaxFailures":  "2",
+			"adminGlobalMaxFailures": "3",
+			"adminLoginLockSec":      "120",
 		},
 	})
 	cfgReq := httptest.NewRequest(http.MethodPost, "/api/admin/config", bytes.NewReader(updateBody))

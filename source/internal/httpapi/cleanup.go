@@ -112,14 +112,9 @@ func (s *Server) PruneExpiredState(now time.Time) int {
 	}
 	s.adminTOTPEnrollMu.Unlock()
 
-	s.statusMu.Lock()
-	for key, entry := range s.statusCache {
-		if !entry.ExpiresAt.After(now) {
-			delete(s.statusCache, key)
-			removed++
-		}
+	if s.status != nil {
+		removed += s.status.PruneExpiredCache(now)
 	}
-	s.statusMu.Unlock()
 
 	s.leaderboardMu.Lock()
 	for key, entry := range s.leaderboardCache {
@@ -130,13 +125,9 @@ func (s *Server) PruneExpiredState(now time.Time) int {
 	}
 	s.leaderboardMu.Unlock()
 
-	s.shopCacheMu.Lock()
-	if len(s.shopCacheItemsJSON) > 0 && !s.shopCacheExpiresAt.After(now) {
-		s.shopCacheItemsJSON = nil
-		s.shopCacheExpiresAt = time.Time{}
-		removed++
+	if s.shop != nil {
+		removed += s.shop.PruneExpiredCache(now)
 	}
-	s.shopCacheMu.Unlock()
 
 	if s.rateLimiter != nil {
 		removed += s.rateLimiter.Prune(now)

@@ -22,10 +22,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"gbcserver/source/internal/logging"
+	"gbcserver/source/internal/modules/shop"
+	statusmod "gbcserver/source/internal/modules/status"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
 	"golang.org/x/crypto/bcrypt"
@@ -227,29 +228,15 @@ type Server struct {
 	mailCooldowns            map[string]time.Time
 	verificationMu           sync.Mutex
 	verifications            map[string]verificationRecord
-	statusHTTPClient         *http.Client
-	statusMu                 sync.Mutex
-	statusCache              map[string]statusCacheEntry
-	statusRespMu             sync.RWMutex
-	statusRespJSON           []byte
-	statusRespExpiresAt      time.Time
+	status                   *statusmod.Service
 	minecraftItemsMu         sync.RWMutex
 	minecraftItemsJSON       []byte
 	minecraftItemsExpiresAt  time.Time
-	statusMonitorStarted     bool
-	statusMonitorStartedAt   int64
-	statusMonitorResetCh     chan struct{}
-	statusFlightMu           sync.Mutex
-	statusFlights            map[string]*statusFlightCall
 	leaderboardMu            sync.Mutex
 	leaderboardGen           uint64
 	leaderboardCache         map[string]leaderboardCacheEntry
 	leaderboardFlights       map[string]*leaderboardFlightCall
-	shopCacheMu              sync.RWMutex
-	shopCacheGen             uint64
-	shopCacheItemsJSON       []byte
-	shopCacheExpiresAt       time.Time
-	shopItemSeq              atomic.Int64
+	shop                     *shop.Service
 	cleanupMu                sync.Mutex
 	cleanupStarted           bool
 	updateMu                 sync.Mutex
@@ -276,21 +263,12 @@ type leaderboardFlightCall struct {
 	err     error
 }
 
-type statusFlightCall struct {
-	done chan struct{}
-	data map[string]any
-}
-
 type verificationRecord struct {
 	Code, Name, PasswordHash, UUID string
 	UserID                         int64
 	FailedAttempts                 int
 	ExpiresAt                      time.Time
 	Kind                           string
-}
-type statusCacheEntry struct {
-	Data      map[string]any
-	ExpiresAt time.Time
 }
 
 var legacyMethods = map[string]struct{}{
@@ -383,8 +361,10 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		}
 		avatarDir = abs
 	}
+	shopSvc := shop.NewService(db, config.ReadDB)
 	plugins := plugin.NewSQLiteService(db)
 	plugins.ReadDB = config.ReadDB
+	plugins.Shop = shopSvc
 	plugins.LoginTimezoneOffsetHours = config.SignTimezoneOffset
 	statusTransport := newSafeOutboundTransport(false, "已拦截私网或本机状态 API 目标")
 	server := &Server{
@@ -399,14 +379,13 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		sessions:             newSessionStore(),
 		adminSessions:        newSessionStore(),
 		plugins:              plugins,
+		shop:                 shopSvc,
 		adminFailures:        make(map[string]adminFailure),
 		webLoginFailures:     make(map[string]adminFailure),
 		adminTOTPEnrollments: make(map[string]adminTOTPEnrollment),
 		mailCooldowns:        make(map[string]time.Time),
 		verifications:        make(map[string]verificationRecord),
-		statusHTTPClient:     &http.Client{Transport: statusTransport},
-		statusCache:          make(map[string]statusCacheEntry),
-		statusFlights:        make(map[string]*statusFlightCall),
+		status:               statusmod.NewService(db, config.ReadDB, config.StatusCacheTTL, &http.Client{Transport: statusTransport}),
 		leaderboardCache:     make(map[string]leaderboardCacheEntry),
 		leaderboardFlights:   make(map[string]*leaderboardFlightCall),
 		configStore:          store.NewConfigStore(db, config.ReadDB),
@@ -1672,70 +1651,18 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 	})
 }
 
-const shopItemsCacheTTL = 15 * time.Second
-
 func (s *Server) invalidateShopItemsCache() {
-	if s == nil {
+	if s == nil || s.shop == nil {
 		return
 	}
-	s.shopCacheMu.Lock()
-	s.shopCacheGen++
-	s.shopCacheItemsJSON = nil
-	s.shopCacheExpiresAt = time.Time{}
-	s.shopCacheMu.Unlock()
+	s.shop.InvalidateItemsCache()
 }
 
 func (s *Server) getShopItemsJSON(ctx context.Context) (json.RawMessage, error) {
-	now := time.Now()
-	s.shopCacheMu.RLock()
-	if len(s.shopCacheItemsJSON) > 0 && now.Before(s.shopCacheExpiresAt) {
-		cached := s.shopCacheItemsJSON
-		s.shopCacheMu.RUnlock()
-		return json.RawMessage(cached), nil
+	if s == nil || s.shop == nil {
+		return nil, shop.ErrServiceNotInitialized
 	}
-	gen := s.shopCacheGen
-	s.shopCacheMu.RUnlock()
-
-	rows, err := s.readDB().QueryContext(ctx, `
-		SELECT id,name,item_id,amount,points,stock,image,description,COALESCE(server_id,''),created_at,updated_at
-		FROM shop_items ORDER BY rowid`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, name, itemID, image, description, serverID, createdAt string
-		var amount, points int64
-		var stock sql.NullInt64
-		var updatedAt sql.NullString
-		if err := rows.Scan(&id, &name, &itemID, &amount, &points, &stock, &image, &description, &serverID, &createdAt, &updatedAt); err != nil {
-			return nil, err
-		}
-		var stockValue any
-		if stock.Valid {
-			stockValue = stock.Int64
-		}
-		item := map[string]any{"id": id, "name": name, "itemId": itemID, "amount": amount, "points": points, "stock": stockValue, "image": image, "description": description, "serverId": serverID, "createdAt": createdAt}
-		if updatedAt.Valid {
-			item["updatedAt"] = updatedAt.String
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	encoded, err := json.Marshal(items)
-	if err != nil {
-		return nil, err
-	}
-	s.shopCacheMu.Lock()
-	if s.shopCacheGen == gen {
-		s.shopCacheItemsJSON = encoded
-		s.shopCacheExpiresAt = time.Now().Add(shopItemsCacheTTL)
-	}
-	s.shopCacheMu.Unlock()
-	return json.RawMessage(encoded), nil
+	return s.shop.ListItemsJSON(ctx)
 }
 
 func (s *Server) handleShopItems(writer http.ResponseWriter, request *http.Request) {

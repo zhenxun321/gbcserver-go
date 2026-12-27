@@ -284,7 +284,7 @@ func TestMinecraftStatusFallsBackToConfiguredAPI(t *testing.T) {
 	defer statusServer.Close()
 
 	server, _ := testServer(t)
-	server.statusHTTPClient = statusServer.Client()
+	server.status.SetHTTPClient(statusServer.Client())
 	server.Config.StatusServers = []StatusServerConfig{{Name: "fallback", Host: "127.0.0.1", DefaultPort: 25565}}
 	server.Config.StatusAPIs = []StatusAPIConfig{{Name: "test-status", URLTemplate: statusServer.URL + "/{host}/{port}"}}
 	server.Config.StatusTimeout = time.Second
@@ -436,4 +436,3 @@ func TestMinecraftStatusSRVSkipsFallbackAPIs(t *testing.T) {
 		t.Fatalf("SRV 失败时也不应请求第三方状态 API，实际请求次数=%d", apiHits.Load())
 	}
 }
-

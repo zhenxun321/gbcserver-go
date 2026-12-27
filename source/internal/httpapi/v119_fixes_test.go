@@ -79,7 +79,7 @@ func TestStatusFallbackPrefersOnlineOverEarlyOfflineAndSetsUserAgent(t *testing.
 	defer slowOnline.Close()
 
 	server, _ := testServer(t)
-	server.statusHTTPClient = fastOffline.Client()
+	server.status.SetHTTPClient(fastOffline.Client())
 	server.Config.StatusTimeout = 2 * time.Second
 	server.Config.StatusAPIs = []StatusAPIConfig{
 		{Name: "fast-offline", URLTemplate: fastOffline.URL + "/{hostport}"},

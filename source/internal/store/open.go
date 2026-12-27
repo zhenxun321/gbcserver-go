@@ -16,8 +16,8 @@ import (
 
 const (
 	DefaultBusyTimeoutMS       = 5000
-	defaultWriteCacheKB        = 8000            // 8 MiB
-	defaultReadCacheKB         = 2000            // 2 MiB per read connection
+	defaultWriteCacheKB        = 8000             // 8 MiB
+	defaultReadCacheKB         = 2000             // 2 MiB per read connection
 	defaultMmapSizeBytes64     = 64 * 1024 * 1024 // 64 MiB on 64-bit
 	defaultReadMaxIdleConns    = 2
 	defaultReadConnMaxIdleTime = 2 * time.Minute

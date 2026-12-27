@@ -45,17 +45,24 @@
 5. **打包与提交禁止项**：
    - 严禁提交运行数据、凭据或密钥（`config.json`、`*.db`、`*.sqlite`、`server.key`、`server.pem`、`*.pfx`、`avatars/`、`source/web/items/`）。
    - 严禁提交本地构建缓存、临时测试目录或仅用于内部运维/交接的文档（已在 `.gitignore` 中排除）。
+6. **模块化单体演进与代码边界规则（自 `v1.2.0` 起强制执行）**：
+   - **禁止扩大全局耦合**：新业务必须归属到明确模块（`source/internal/modules/<domain>`），**禁止**向全局 `httpapi.Server` 继续添加跨业务的缓存、锁、计数器或定时器字段。
+   - **单一业务真源与依赖方向**：HTTP Handler 与插件协议 Handler 仅负责协议适配、参数解析与错误映射，不承载跨入口重复的复杂业务规则（例如网页与插件兑换码核销统一复用 `internal/modules/shop.Service`）；禁止模块间循环依赖或直接导入其他模块内部实现。
+   - **数据与事务边界**：每张核心业务表应有明确归属模块；跨表或跨模块写操作必须在单个 SQLite 事务中原子完成；多服务器数据在查询与写入两侧均须校验 `serverID`。
+   - **缓存与后台任务边界**：缓存归属对应业务模块并明确 Key、TTL 与失效条件（不能作为唯一数据真源）；后台 Worker 必须接受可取消 `context.Context`、支持幂等启停与优雅退出，并可脱离完整 HTTP Server 独立单测。
+   - **CI 门禁**：`.github/workflows/ci.yml` 对每次 PR/推送自动执行 `gofmt`、`go vet`、全量 `go test`、核心模块 `-race` 竞态检查、零 CGO 编译、前端语法与 I18N 校验及按路径触发的插件/模组构建。
 
 ## 3. 本地开发与验证
 
 修改 Go 源码、前端脚本或插件后，提交前请完成以下检查：
 
 ```sh
-# 1. Go 格式化、静态检查与全量单测
+# 1. Go 格式化、静态检查、全量单测与核心模块竞态检测
 cd source
 go fmt ./...
 go vet ./...
-go test ./...
+go test -count=1 ./...
+go test -race -count=1 ./internal/modules/... ./internal/plugin/... ./internal/store/... ./internal/httpapi/...
 
 # 2. 前端脚本语法检查与 I18N 覆盖率门禁（需 Node.js）
 node --check web/player.js

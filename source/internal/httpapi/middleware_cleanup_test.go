@@ -194,10 +194,8 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 	server.adminTOTPEnrollments["new-sess"] = adminTOTPEnrollment{Secret: "NEW", ExpiresAt: now.Add(time.Minute)}
 	server.adminTOTPEnrollMu.Unlock()
 
-	server.statusMu.Lock()
-	server.statusCache["old-srv"] = statusCacheEntry{Data: map[string]any{"online": true}, ExpiresAt: now.Add(-time.Minute)}
-	server.statusCache["new-srv"] = statusCacheEntry{Data: map[string]any{"online": true}, ExpiresAt: now.Add(time.Minute)}
-	server.statusMu.Unlock()
+	server.status.SetCachedTargetWithExpiry("old-srv", map[string]any{"online": true}, now.Add(-time.Minute))
+	server.status.SetCachedTargetWithExpiry("new-srv", map[string]any{"online": true}, now.Add(time.Minute))
 
 	server.rateLimiter.Allow("auth", "198.51.100.50")
 	server.rateLimiter.mu.Lock()
@@ -212,9 +210,9 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 	if server.sessions.Len() != 1 || server.adminSessions.Len() != 1 {
 		t.Fatalf("expected 1 active web and 1 active admin session, got web=%d admin=%d", server.sessions.Len(), server.adminSessions.Len())
 	}
-	if len(server.verifications) != 1 || len(server.adminFailures) != 2 || len(server.adminTOTPEnrollments) != 1 || len(server.statusCache) != 1 || server.rateLimiter.Len() != 1 {
+	if len(server.verifications) != 1 || len(server.adminFailures) != 2 || len(server.adminTOTPEnrollments) != 1 || server.status.CachedTargetCount() != 1 || server.rateLimiter.Len() != 1 {
 		t.Fatalf("unexpected remaining state sizes: verifications=%d failures=%d totp=%d status=%d buckets=%d",
-			len(server.verifications), len(server.adminFailures), len(server.adminTOTPEnrollments), len(server.statusCache), server.rateLimiter.Len())
+			len(server.verifications), len(server.adminFailures), len(server.adminTOTPEnrollments), server.status.CachedTargetCount(), server.rateLimiter.Len())
 	}
 
 	// 验证后台定时清理循环可自动清除过期会话并随 context 退出。

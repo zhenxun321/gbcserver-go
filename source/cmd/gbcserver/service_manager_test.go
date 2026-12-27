@@ -178,11 +178,11 @@ func TestManagedAdminControlReloadRefreshesServerStatus(t *testing.T) {
 	}
 	cfg := store.ConfigStore{DB: db}
 	for k, v := range map[string]string{
-		"adminUsername": "admin",
+		"adminUsername":     "admin",
 		"adminPasswordHash": string(passwordHash),
-		"statusAPIs": "none",
-		"statusTimeout": "1s",
-		"statusServers": `[{"name":"旧线路","recordType":"a","host":"127.0.0.1","port":1}]`,
+		"statusAPIs":        "none",
+		"statusTimeout":     "1s",
+		"statusServers":     `[{"name":"旧线路","recordType":"a","host":"127.0.0.1","port":1}]`,
 	} {
 		if err := cfg.Set(context.Background(), k, v); err != nil {
 			db.Close()
@@ -390,5 +390,3 @@ func TestManagedReloadRollsBackDatabaseConfigAndPreservesAuthOnFailure(t *testin
 		t.Fatal("热重载失败后未成功回滚数据库配置并恢复原监听服务")
 	}
 }
-
-

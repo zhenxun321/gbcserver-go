@@ -170,8 +170,8 @@ func TestAuditFix_AdminUpdateEmailValidationAndChangePasswordLength(t *testing.T
 func TestAuditFix_AdminGenerateCouponTrimsFieldsAndNextShopItemIDIsMonotonic(t *testing.T) {
 	server, db := testServer(t)
 
-	id1 := server.nextShopItemID()
-	id2 := server.nextShopItemID()
+	id1 := server.shop.NextItemID()
+	id2 := server.shop.NextItemID()
 	if id1 == id2 {
 		t.Fatalf("连续生成的商品 ID 不应碰撞: %q == %q", id1, id2)
 	}

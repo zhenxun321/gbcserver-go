@@ -8,26 +8,22 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"gbcserver/source/internal/imageutil"
-	"gbcserver/source/internal/version"
+	statusmod "gbcserver/source/internal/modules/status"
 )
 
 func playerAvatarPrefix(username string) string {
@@ -452,33 +448,24 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invalidateServerStatusResponse() {
-	s.statusRespMu.Lock()
-	s.statusRespJSON = nil
-	s.statusRespExpiresAt = time.Time{}
-	s.statusRespMu.Unlock()
+	if s == nil || s.status == nil {
+		return
+	}
+	s.status.InvalidateResponseCache()
 }
 
 func (s *Server) cachedServerStatusResponse() ([]byte, bool) {
-	s.statusRespMu.RLock()
-	defer s.statusRespMu.RUnlock()
-	if len(s.statusRespJSON) > 0 && time.Now().Before(s.statusRespExpiresAt) {
-		return s.statusRespJSON, true
+	if s == nil || s.status == nil {
+		return nil, false
 	}
-	return nil, false
+	return s.status.CachedResponse()
 }
 
 func (s *Server) storeServerStatusResponse(payload []byte, samplingInterval time.Duration) {
-	ttl := s.Config.StatusCacheTTL
-	if ttl <= 0 || ttl > 15*time.Second {
-		ttl = 15 * time.Second
+	if s == nil || s.status == nil {
+		return
 	}
-	if samplingInterval > 0 && ttl > samplingInterval {
-		ttl = samplingInterval
-	}
-	s.statusRespMu.Lock()
-	s.statusRespJSON = payload
-	s.statusRespExpiresAt = time.Now().Add(ttl)
-	s.statusRespMu.Unlock()
+	s.status.StoreResponse(payload, samplingInterval)
 }
 
 func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
@@ -586,18 +573,16 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(encoded)
 }
 func (s *Server) cachedStatus(key string) map[string]any {
-	s.statusMu.Lock()
-	defer s.statusMu.Unlock()
-	entry, ok := s.statusCache[key]
-	if ok && time.Now().Before(entry.ExpiresAt) {
-		return entry.Data
+	if s == nil || s.status == nil {
+		return nil
 	}
-	return nil
+	return s.status.CachedTarget(key)
 }
 func (s *Server) cacheStatus(key string, data map[string]any) {
-	s.statusMu.Lock()
-	defer s.statusMu.Unlock()
-	s.statusCache[key] = statusCacheEntry{Data: cloneStatusMap(data), ExpiresAt: time.Now().Add(s.Config.StatusCacheTTL)}
+	if s == nil || s.status == nil {
+		return
+	}
+	s.status.SetCachedTarget(key, data)
 }
 
 func cloneStatusMap(src map[string]any) map[string]any {
@@ -613,632 +598,43 @@ func cloneStatusMap(src map[string]any) map[string]any {
 
 // probeStatusTargetSingleflight 合并对同一目标的并发冷启动探测，避免缓存未命中时产生放大。
 func (s *Server) probeStatusTargetSingleflight(ctx context.Context, target statusTarget) map[string]any {
-	key := target.Key
-	if key == "" {
-		return s.probeStatusTarget(ctx, target)
-	}
-	s.statusFlightMu.Lock()
-	if s.statusFlights == nil {
-		s.statusFlights = make(map[string]*statusFlightCall)
-	}
-	if existing, ok := s.statusFlights[key]; ok {
-		s.statusFlightMu.Unlock()
-		select {
-		case <-existing.done:
-			return cloneStatusMap(existing.data)
-		case <-ctx.Done():
-			return map[string]any{"online": false, "error": "状态探测取消"}
-		}
-	}
-	call := &statusFlightCall{done: make(chan struct{})}
-	s.statusFlights[key] = call
-	s.statusFlightMu.Unlock()
-
-	timeout := s.statusProbeTimeout(target)
-	probeCtx, cancel := context.WithTimeout(context.Background(), timeout)
-	data := s.probeStatusTarget(probeCtx, target)
-	cancel()
-
-	call.data = data
-	s.statusFlightMu.Lock()
-	delete(s.statusFlights, key)
-	close(call.done)
-	s.statusFlightMu.Unlock()
-
-	return cloneStatusMap(data)
+	return s.status.ProbeTargetSingleflight(ctx, target, s.statusProbeOptions())
 }
 
 // probeStatus 先尝试 Minecraft TCP，再按配置顺序尝试第三方状态 API。
-// 直连成功时保持旧的低延迟路径；直连失败时第三方结果可恢复状态页可用性。
 func (s *Server) probeStatus(ctx context.Context, host string, port int) map[string]any {
 	return s.probeStatusTarget(ctx, statusTarget{Host: host, Port: port, RecordType: StatusRecordTypeA})
 }
 
 func (s *Server) probeStatusTarget(ctx context.Context, target statusTarget) map[string]any {
-	started := time.Now()
-	dialHost, dialPort, resolvedViaSRV, srvErr := s.resolveStatusTarget(ctx, target)
-	var data map[string]any
-	if target.RecordType == StatusRecordTypeSRV {
-		// SRV 线路仅走 DNS SRV 解析 + Minecraft TCP 直连探测，不调用第三方状态 API（部分 API 无法解析 SRV）。
-		handshakeHost := strings.TrimSuffix(strings.TrimSpace(target.Host), ".")
-		if strings.HasPrefix(strings.ToLower(handshakeHost), "_minecraft._tcp.") {
-			handshakeHost = handshakeHost[len("_minecraft._tcp."):]
-		}
-		data = s.probeDirectStatus(ctx, dialHost, dialPort, handshakeHost)
-	} else {
-		data = s.probeStatusResult(ctx, dialHost, dialPort, target.Host, false)
-	}
-	if data != nil {
-		if _, exists := data["latencyMs"]; !exists {
-			data["latencyMs"] = time.Since(started).Milliseconds()
-		}
-		data["recordType"] = target.RecordType
-		if target.RecordType == StatusRecordTypeSRV {
-			data["resolvedHost"] = dialHost
-			data["resolvedPort"] = dialPort
-			data["resolvedViaSRV"] = resolvedViaSRV
-			if srvErr != nil {
-				if online, _ := data["online"].(bool); !online {
-					if existingErr, _ := data["error"].(string); existingErr != "" {
-						data["error"] = fmt.Sprintf("SRV 解析失败(%v); 回退检测失败(%s)", srvErr, existingErr)
-					} else {
-						data["error"] = fmt.Sprintf("SRV 解析失败: %v", srvErr)
-					}
-				}
-			}
-		}
-	}
-	return data
+	return s.status.ProbeTarget(ctx, target, s.statusProbeOptions())
 }
 
 func (s *Server) probeStatusResult(ctx context.Context, dialHost string, dialPort int, handshakeHost string, omitPortForSRV bool) map[string]any {
-	// 直连优先：Minecraft TCP 直连成功时直接返回，不再无意义并发请求全部第三方状态 API；
-	// 仅在直连失败或超时时才触发第三方 API 降级探测。
-	direct := s.probeDirectStatus(ctx, dialHost, dialPort, handshakeHost)
-	if direct != nil {
-		if online, ok := direct["online"].(bool); ok && online {
-			return direct
-		}
-	}
-	if ctx.Err() == nil {
-		if fallback := s.probeStatusFallback(ctx, dialHost, dialPort, omitPortForSRV); fallback != nil {
-			return fallback
-		}
-	}
-	if direct != nil {
-		direct["source"] = "none"
-		return direct
-	}
-	return statusProbeFailure(errors.New("状态检测失败"))
+	return s.status.ProbeResult(ctx, dialHost, dialPort, handshakeHost, omitPortForSRV, s.statusProbeOptions())
 }
 
 func (s *Server) probeDirectStatus(ctx context.Context, dialHost string, dialPort int, handshakeHost string) map[string]any {
-	if strings.TrimSpace(handshakeHost) == "" {
-		handshakeHost = dialHost
-	}
-	address := net.JoinHostPort(dialHost, strconv.Itoa(dialPort))
-	dialer := net.Dialer{Timeout: s.Config.StatusTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
-	if err != nil {
-		log.Printf("[STATUS] direct dial %s failed: %v", address, err)
-		return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": "服务器连接失败"}
-	}
-	defer conn.Close()
-	deadline := time.Now().Add(s.Config.StatusTimeout)
-	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-		deadline = contextDeadline
-	}
-	_ = conn.SetDeadline(deadline)
-	if err := writeStatusPacket(conn, buildStatusHandshake(handshakeHost, dialPort)); err != nil {
-		return statusProbeFailure(err)
-	}
-	if err := writeStatusPacket(conn, []byte{0}); err != nil {
-		return statusProbeFailure(err)
-	}
-	frame, err := readStatusPacket(conn)
-	if err != nil {
-		return statusProbeFailure(err)
-	}
-	reader := bytes.NewReader(frame)
-	packetID, err := readVarInt(reader)
-	if err != nil || packetID != 0 {
-		return statusProbeFailure(errors.New("Minecraft status 响应类型无效"))
-	}
-	jsonLength, err := readVarInt(reader)
-	if err != nil || jsonLength < 0 || jsonLength > 4*1024*1024 || int64(reader.Len()) < int64(jsonLength) {
-		return statusProbeFailure(errors.New("Minecraft status JSON 长度无效"))
-	}
-	jsonData := make([]byte, jsonLength)
-	if _, err := io.ReadFull(reader, jsonData); err != nil {
-		return statusProbeFailure(err)
-	}
-	var payload struct {
-		Version struct {
-			Name string `json:"name"`
-		} `json:"version"`
-		Players struct {
-			Online int `json:"online"`
-			Max    int `json:"max"`
-		} `json:"players"`
-		Description json.RawMessage `json:"description"`
-	}
-	if err := json.Unmarshal(jsonData, &payload); err != nil {
-		return statusProbeFailure(err)
-	}
-	return map[string]any{
-		"online":  true,
-		"players": map[string]int{"online": payload.Players.Online, "max": payload.Players.Max},
-		"version": payload.Version.Name,
-		"motd":    cleanStatusText(minecraftDescription(payload.Description)),
-		"source":  "direct",
-	}
+	return s.status.ProbeDirect(ctx, dialHost, dialPort, handshakeHost, s.Config.StatusTimeout)
 }
 
 func (s *Server) probeStatusFallback(ctx context.Context, host string, port int, omitPortForSRV bool) map[string]any {
-	apis := s.Config.StatusAPIs
-	if len(apis) == 0 {
-		return nil
-	}
-	timeout := s.Config.StatusTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	fallbackCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	results := make(chan map[string]any, len(apis))
-	for _, api := range apis {
-		api := api
-		go func() {
-			data, err := s.fetchStatusAPI(fallbackCtx, api, host, port, omitPortForSRV)
-			if err != nil {
-				log.Printf("[STATUS] fallback API %s (%s:%d) failed: %v", strings.TrimSpace(api.Name), host, port, err)
-				data = nil
-			}
-			select {
-			case results <- data:
-			case <-fallbackCtx.Done():
-			}
-		}()
-	}
-	var offlineFallback map[string]any
-	for range apis {
-		select {
-		case result := <-results:
-			if result != nil {
-				if online, _ := result["online"].(bool); online {
-					return result
-				}
-				if offlineFallback == nil {
-					offlineFallback = result
-				}
-			}
-		case <-fallbackCtx.Done():
-			return offlineFallback
-		}
-	}
-	return offlineFallback
+	return s.status.ProbeFallback(ctx, host, port, omitPortForSRV, s.statusProbeOptions())
 }
 
-func (s *Server) fetchStatusAPI(ctx context.Context, api StatusAPIConfig, host string, port int, omitPortForSRV bool) (map[string]any, error) {
-	name := strings.TrimSpace(api.Name)
-	if name == "" {
-		name = "status-api"
-	}
-	target, err := expandStatusURLWithOptions(api.URLTemplate, host, port, omitPortForSRV)
-	if err != nil {
-		return nil, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("User-Agent", "gbcserver-go/"+version.Current)
-	request.Header.Set("Accept", "application/json")
-	started := time.Now()
-	client := s.statusHTTPClient
-	if client == nil {
-		safeTransport := newSafeOutboundTransport(false, "已拦截私网或本机状态 API 目标")
-		defer safeTransport.CloseIdleConnections()
-		client = &http.Client{Transport: safeTransport}
-	}
-	clientCopy := *client
-	clientCopy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	response, err := clientCopy.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("%s 返回 HTTP %d", name, response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 2*1024*1024+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > 2*1024*1024 {
-		return nil, errors.New("状态 API 响应过大")
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
-	data, err := parseStatusAPIResponse(name, payload)
-	if err != nil {
-		return nil, err
-	}
-	data["source"] = name
-	data["latencyMs"] = time.Since(started).Milliseconds()
-	return data, nil
-}
+const maxMinecraftMOTDDepth = statusmod.MaxMinecraftMOTDDepth
 
-func expandStatusURLWithOptions(template, host string, port int, omitPortForSRV bool) (string, error) {
-	template = strings.TrimSpace(template)
-	if template == "" {
-		return "", errors.New("状态 API URL 为空")
-	}
-	if !strings.HasPrefix(strings.ToLower(template), "https://") && !strings.HasPrefix(strings.ToLower(template), "http://") {
-		return "", errors.New("状态 API URL 必须使用 HTTP 或 HTTPS")
-	}
-	hostValue := strings.TrimSpace(host)
-	if hostValue == "" || port < 1 || port > 65535 {
-		return "", errors.New("状态目标地址无效")
-	}
-	hostPath := url.PathEscape(hostValue)
-	hostQuery := url.QueryEscape(hostValue)
-	hostPort := hostPath + ":" + strconv.Itoa(port)
-	if omitPortForSRV {
-		hostPort = hostPath
-	} else if strings.Contains(hostValue, ":") {
-		hostPort = url.PathEscape(net.JoinHostPort(hostValue, strconv.Itoa(port)))
-	}
-	return strings.NewReplacer(
-		"{hostport}", hostPort,
-		"{host}", hostQuery,
-		"{port}", strconv.Itoa(port),
-	).Replace(template), nil
-}
-
-func parseStatusAPIResponse(name string, payload map[string]any) (map[string]any, error) {
-	if payload == nil {
-		return nil, errors.New("状态 API 返回空对象")
-	}
-	if statusAPITruthy(payload["error"]) && strings.Contains(strings.ToLower(name), "minetools") {
-		errorText := statusAPIErrorText(payload)
-		if errorText == "" {
-			errorText = "状态 API 返回错误"
-		}
-		return nil, errors.New(errorText)
-	}
-	online, hasOnline := payload["online"].(bool)
-	if !hasOnline {
-		// api.minetools.eu 没有 online 字段；旧 Node 版本以没有 error 视为在线。
-		online = strings.Contains(strings.ToLower(name), "minetools") && payload["error"] == nil
-	}
-	players := map[string]int{"online": 0, "max": 0}
-	if value, ok := payload["players"].(map[string]any); ok {
-		players["online"] = statusNumber(value["online"])
-		if players["online"] == 0 {
-			players["online"] = statusNumber(value["now"])
-		}
-		players["max"] = statusNumber(value["max"])
-	} else {
-		players["online"] = statusNumber(payload["players"])
-	}
-	version := statusVersionText(payload["version"])
-	if value, ok := payload["server"].(map[string]any); ok && version == "" {
-		version = statusText(value["name"])
-	}
-	motd := statusText(payload["motd"])
-	if motd == "" {
-		motd = statusText(payload["description"])
-	}
-	data := map[string]any{
-		"online":  online,
-		"players": players,
-		"version": cleanStatusText(version),
-		"motd":    cleanStatusText(motd),
-	}
-	if !online {
-		errorText := statusAPIErrorText(payload)
-		if errorText != "" {
-			data["error"] = errorText
-		}
-	}
-	if data["version"] == "" {
-		data["version"] = "未知"
-	}
-	return data, nil
-}
-
-func statusAPITruthy(value any) bool {
-	switch typed := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return typed
-	case string:
-		return typed != ""
-	case float64:
-		return typed != 0
-	case int:
-		return typed != 0
-	case int64:
-		return typed != 0
-	default:
-		return true
-	}
-}
-
-func statusVersionText(value any) string {
-	if object, ok := value.(map[string]any); ok {
-		if text := statusText(object); text != "" {
-			return text
-		}
-		encoded, err := json.Marshal(object)
-		if err == nil {
-			return string(encoded)
-		}
-	}
-	return statusText(value)
-}
-
-func statusAPIErrorText(payload map[string]any) string {
-	if payload == nil {
-		return ""
-	}
-	if text := cleanStatusText(statusText(payload["error"])); text != "" {
-		return text
-	}
-	if statusAPITruthy(payload["error"]) {
-		encoded, err := json.Marshal(payload["error"])
-		if err == nil {
-			return cleanStatusText(string(encoded))
-		}
-	}
-	debug, ok := payload["debug"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	if text := cleanStatusText(statusText(debug["error"])); text != "" {
-		return text
-	}
-	if values, ok := debug["error"].(map[string]any); ok {
-		keys := make([]string, 0, len(values))
-		for key := range values {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		parts := make([]string, 0, len(keys))
-		for _, key := range keys {
-			if text := cleanStatusText(statusText(values[key])); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "; ")
-	}
-	return ""
-}
-
-func statusNumber(value any) int {
-	switch typed := value.(type) {
-	case json.Number:
-		parsed, _ := strconv.Atoi(typed.String())
-		return maxStatusNumber(parsed)
-	case float64:
-		return maxStatusNumber(int(typed))
-	case int:
-		return maxStatusNumber(typed)
-	case int64:
-		return maxStatusNumber(int(typed))
-	default:
-		parsed, _ := strconv.Atoi(strings.TrimSpace(statusText(value)))
-		return maxStatusNumber(parsed)
-	}
-}
-
-func maxStatusNumber(value int) int {
-	if value < 0 {
-		return 0
-	}
-	return value
-}
-
-func statusText(value any) string {
-	switch typed := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return typed
-	case json.Number:
-		return typed.String()
-	case []any:
-		parts := make([]string, 0, len(typed))
-		for _, item := range typed {
-			if text := statusText(item); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	case map[string]any:
-		if text := statusText(typed["clean"]); text != "" {
-			return text
-		}
-		if text := statusText(typed["name"]); text != "" {
-			return text
-		}
-		if text := statusText(typed["text"]); text != "" {
-			return text
-		}
-		if text := statusText(typed["extra"]); text != "" {
-			return text
-		}
-		return ""
-	default:
-		return fmt.Sprint(typed)
-	}
-}
-
-func cleanStatusText(value string) string {
-	runes := []rune(value)
-	cleaned := make([]rune, 0, len(runes))
-	for index := 0; index < len(runes); index++ {
-		if runes[index] == '§' && index+1 < len(runes) {
-			index++
-			continue
-		}
-		if runes[index] < 32 && runes[index] != '\n' && runes[index] != '\t' {
-			continue
-		}
-		cleaned = append(cleaned, runes[index])
-	}
-	lines := strings.Split(string(cleaned), "\n")
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.Join(strings.Fields(line), " ")
-		if line != "" {
-			kept = append(kept, line)
-		}
-	}
-	result := strings.Join(kept, "\n")
-	if len([]rune(result)) > 300 {
-		result = string([]rune(result)[:300])
-	}
-	return result
-}
-
-func statusProbeFailure(err error) map[string]any {
-	if err != nil {
-		log.Printf("[STATUS] direct status probe failed: %v", err)
-	}
-	return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": "状态检测失败"}
-}
-
-func buildStatusHandshake(host string, port int) []byte {
-	payload := make([]byte, 0, 64)
-	payload = append(payload, encodeVarInt(0)...)
-	payload = append(payload, encodeVarInt(760)...)
-	payload = append(payload, encodeString(host)...)
-	var portBytes [2]byte
-	binary.BigEndian.PutUint16(portBytes[:], uint16(port))
-	payload = append(payload, portBytes[:]...)
-	payload = append(payload, encodeVarInt(1)...)
-	return payload
-}
-
-func writeStatusPacket(writer io.Writer, payload []byte) error {
-	frame := append(encodeVarInt(len(payload)), payload...)
-	_, err := writer.Write(frame)
-	return err
-}
-
-func readStatusPacket(reader io.Reader) ([]byte, error) {
-	length, err := readVarInt(reader)
-	if err != nil {
-		return nil, err
-	}
-	if length < 0 || length > 4*1024*1024 {
-		return nil, errors.New("Minecraft status 数据包过大")
-	}
-	frame := make([]byte, length)
-	_, err = io.ReadFull(reader, frame)
-	return frame, err
-}
-
-func encodeVarInt(value int) []byte {
-	if value < 0 {
-		value = int(uint32(value))
-	}
-	encoded := make([]byte, 0, 5)
-	for {
-		current := byte(value & 0x7f)
-		value >>= 7
-		if value != 0 {
-			current |= 0x80
-		}
-		encoded = append(encoded, current)
-		if value == 0 {
-			return encoded
-		}
-	}
-}
-
-func readVarInt(reader io.Reader) (int, error) {
-	value := 0
-	for shift := 0; shift < 35; shift += 7 {
-		var single [1]byte
-		if _, err := io.ReadFull(reader, single[:]); err != nil {
-			return 0, err
-		}
-		current := single[0]
-		value |= int(current&0x7f) << shift
-		if current&0x80 == 0 {
-			return value, nil
-		}
-	}
-	return 0, errors.New("Minecraft VarInt 过长")
-}
-
-func encodeString(value string) []byte {
-	data := []byte(value)
-	return append(encodeVarInt(len(data)), data...)
-}
-
-const (
-	maxMinecraftMOTDDepth = 32
-	maxMinecraftMOTDNodes = 256
-	maxMinecraftMOTDRunes = 4096
+var (
+	expandStatusURLWithOptions = statusmod.ExpandStatusURLWithOptions
+	parseStatusAPIResponse     = statusmod.ParseStatusAPIResponse
+	cleanStatusText            = statusmod.CleanStatusText
+	minecraftDescription       = statusmod.MinecraftDescription
+	readStatusPacket           = statusmod.ReadStatusPacket
+	writeStatusPacket          = statusmod.WriteStatusPacket
+	readVarInt                 = statusmod.ReadVarInt
+	encodeVarInt               = statusmod.EncodeVarInt
+	encodeString               = statusmod.EncodeString
 )
-
-func minecraftDescription(raw json.RawMessage) string {
-	var b strings.Builder
-	nodes := 0
-	runes := 0
-	appendMinecraftDescription(&b, raw, 0, &nodes, &runes)
-	return b.String()
-}
-
-func appendMinecraftDescription(b *strings.Builder, raw json.RawMessage, depth int, nodes, runes *int) {
-	if depth > maxMinecraftMOTDDepth || *nodes >= maxMinecraftMOTDNodes || *runes >= maxMinecraftMOTDRunes {
-		return
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return
-	}
-	*nodes++
-	writeBounded := func(text string) {
-		if text == "" || *runes >= maxMinecraftMOTDRunes {
-			return
-		}
-		for _, r := range text {
-			if *runes >= maxMinecraftMOTDRunes {
-				break
-			}
-			b.WriteRune(r)
-			*runes++
-		}
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		writeBounded(text)
-		return
-	}
-	var component struct {
-		Text  string            `json:"text"`
-		Extra []json.RawMessage `json:"extra"`
-	}
-	if json.Unmarshal(raw, &component) != nil {
-		return
-	}
-	writeBounded(component.Text)
-	for _, extra := range component.Extra {
-		if *nodes >= maxMinecraftMOTDNodes || *runes >= maxMinecraftMOTDRunes {
-			break
-		}
-		appendMinecraftDescription(b, extra, depth+1, nodes, runes)
-	}
-}
 
 func decodeDataURL(value, requiredMime string, max int64) ([]byte, error) {
 	parts := strings.SplitN(value, ",", 2)
