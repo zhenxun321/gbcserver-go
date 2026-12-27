@@ -303,7 +303,7 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 		LoadedAt:  time.Now(),
 		AdminPath: strings.TrimSpace(values["adminPath"]),
 		Shop: ShopConfigSnapshot{
-			Enabled: parseBoolDefault(values["shopEnabled"], false),
+			Enabled: parseBoolDefault(values["shopEnabled"], true),
 		},
 		Mail: MailConfigSnapshot{
 			Enabled: parseBoolDefault(values["mailEnabled"], false),
@@ -311,11 +311,11 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 			Port:    parseIntDefault(values["mailPort"], 465),
 		},
 		Status: StatusConfigSnapshot{
-			MonitorEnabled:     parseBoolDefault(values["statusMonitorEnabled"], false),
+			MonitorEnabled:     parseBoolDefault(values["statusMonitorEnabled"], true),
 			PortWebhookEnabled: parseBoolDefault(values["portWebhookEnabled"], false),
 		},
 		Backup: BackupConfigSnapshot{
-			Enabled:   parseBoolDefault(values["dbBackupEnabled"], false),
+			Enabled:   parseBoolDefault(values["dbBackupEnabled"], true),
 			KeepCount: parseIntDefault(values["dbBackupKeepCount"], 7),
 		},
 		Update: UpdateConfigSnapshot{
@@ -326,15 +326,17 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 			WebLoginThrottleEnabled:  parseBoolDefault(values["webLoginThrottleEnabled"], true),
 			HideLoginUserEnumeration: parseBoolDefault(values["hideLoginUserEnumeration"], true),
 			AllowLegacyQuerySession:  parseBoolDefault(values["allowLegacyQuerySession"], false),
-			AllowLegacyGetAPI:        parseBoolDefault(values["allowLegacyGetAPI"], false),
+			AllowLegacyGetAPI:        parseBoolDefault(values["allowLegacyGetApi"], false),
 			PortWebhookAuthEnabled:   parseBoolDefault(values["portWebhookAuthEnabled"], true),
 		},
 	}
 
 	s.snapshotMu.Lock()
-	s.snapshotVer = ver
-	s.snapshotInit = true
-	s.snapshotCache = snap
+	if !s.snapshotInit || ver >= s.snapshotVer {
+		s.snapshotVer = ver
+		s.snapshotInit = true
+		s.snapshotCache = snap
+	}
 	s.snapshotMu.Unlock()
 	return snap, nil
 }

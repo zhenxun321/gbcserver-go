@@ -19,6 +19,7 @@ type Worker struct {
 
 // Coordinator 统一编排多个后台 Worker 的顺序启动、幂等防重与逆序（LIFO）优雅退出。
 type Coordinator struct {
+	opMu    sync.Mutex
 	mu      sync.Mutex
 	workers []Worker
 	started []Worker
@@ -47,6 +48,9 @@ func (c *Coordinator) Start(ctx context.Context) error {
 	if c == nil {
 		return nil
 	}
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	c.mu.Lock()
 	if c.running {
 		c.mu.Unlock()
@@ -83,6 +87,9 @@ func (c *Coordinator) Stop(ctx context.Context) error {
 	if c == nil {
 		return nil
 	}
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	c.mu.Lock()
 	if !c.running {
 		c.mu.Unlock()

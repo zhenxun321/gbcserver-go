@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/plugin"
@@ -92,5 +95,40 @@ func TestRuntimeBridgeConcurrencySafeCallbacks(t *testing.T) {
 	bridge.SetUnlockAdminHandler(func() int { return 3 })
 	if unlocked := bridge.UnlockAdmin(); unlocked != 3 {
 		t.Fatalf("UnlockAdmin 返回值异常: got=%d want=3", unlocked)
+	}
+}
+
+func TestCoordinatorConcurrentStartIsIdempotent(t *testing.T) {
+	var starts atomic.Int32
+	coord := app.NewCoordinator(app.Worker{
+		Name: "slow-worker",
+		Start: func(context.Context) error {
+			starts.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			return nil
+		},
+	})
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- coord.Start(context.Background())
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("并发 Start 不应返回错误: %v", err)
+		}
+	}
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("并发 Start 仅应启动 worker 一次，实际=%d", got)
+	}
+	if err := coord.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop 失败: %v", err)
 	}
 }

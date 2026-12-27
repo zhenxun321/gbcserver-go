@@ -217,9 +217,11 @@ func (s *Server) securityPolicy(ctx context.Context) securityPolicy {
 	}
 
 	s.securityPolicyMu.Lock()
-	s.securityPolicyVer = ver
-	s.securityPolicyCache = pol
-	s.securityPolicyInit = true
+	if !s.securityPolicyInit || ver >= s.securityPolicyVer {
+		s.securityPolicyVer = ver
+		s.securityPolicyCache = pol
+		s.securityPolicyInit = true
+	}
 	s.securityPolicyMu.Unlock()
 	return pol
 }

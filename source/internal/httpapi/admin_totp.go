@@ -67,7 +67,8 @@ func (s *Server) requireAdminTOTPWrite(w http.ResponseWriter, r *http.Request) (
 }
 
 func (s *Server) rejectAdminTOTPCode(w http.ResponseWriter, r *http.Request, key, message string) {
-	blocked := s.recordAdminFailure(key, time.Now())
+	pol := s.securityPolicy(r.Context())
+	blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
 	time.Sleep(150 * time.Millisecond)
 	if blocked > 0 {
 		seconds := int(math.Ceil(blocked.Seconds()))
@@ -83,8 +84,10 @@ func (s *Server) handleAdminTOTPBegin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.syncAdminLockoutReset(r.Context())
+	pol := s.securityPolicy(r.Context())
 	key := s.adminRequestFailureKey(r)
-	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
+	if retryAfter := s.adminRetryAfterWithPolicy(key, time.Now(), pol); retryAfter > 0 {
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
@@ -120,11 +123,8 @@ func (s *Server) handleAdminTOTPBegin(w http.ResponseWriter, r *http.Request) {
 			setupErrMsg = "读取双重验证状态失败"
 			return
 		}
-		if currentSecret != "" && !verifyTOTP(input.CurrentCode, currentSecret, time.Now()) {
-			setupRejectMsg = "当前验证码错误"
-			return
-		}
-		if currentSecret != "" && !s.consumeTOTPCode(r.Context(), currentSecret, input.CurrentCode, time.Now()) {
+		now = time.Now()
+		if currentSecret != "" && !s.consumeTOTPCode(r.Context(), currentSecret, input.CurrentCode, now) {
 			setupRejectMsg = "当前验证码错误"
 			return
 		}
@@ -139,7 +139,6 @@ func (s *Server) handleAdminTOTPBegin(w http.ResponseWriter, r *http.Request) {
 			secret = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randomSecret[:])
 		}
 
-		now = time.Now()
 		totpTx.Put(sessionID, adminmod.TOTPEnrollment{
 			Secret:        secret,
 			CurrentSecret: currentSecret,
@@ -187,8 +186,10 @@ func (s *Server) handleAdminTOTPConfirm(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	s.syncAdminLockoutReset(r.Context())
+	pol := s.securityPolicy(r.Context())
 	key := s.adminRequestFailureKey(r)
-	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
+	if retryAfter := s.adminRetryAfterWithPolicy(key, time.Now(), pol); retryAfter > 0 {
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
@@ -257,7 +258,7 @@ func (s *Server) handleAdminTOTPConfirm(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, confirmErrStatus, map[string]any{"success": false, "message": confirmErrMsg})
 		return
 	}
-	s.clearAdminFailures(key)
+	s.clearAdminFailuresAll(key)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "enabled": true, "message": "双重验证已启用"})
 }
 
@@ -266,8 +267,10 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	s.syncAdminLockoutReset(r.Context())
+	pol := s.securityPolicy(r.Context())
 	key := s.adminRequestFailureKey(r)
-	if retryAfter := s.adminRetryAfter(key, time.Now()); retryAfter > 0 {
+	if retryAfter := s.adminRetryAfterWithPolicy(key, time.Now(), pol); retryAfter > 0 {
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
@@ -298,7 +301,8 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 	if strings.TrimSpace(passwordHash) == "" {
 		_, _, passwordHash, _ = s.fallbackAdminConfig()
 	}
-	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(input.Password)) != nil || !verifyTOTP(input.Code, secret, time.Now()) {
+	checkNow := time.Now()
+	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(input.Password)) != nil || !verifyTOTP(input.Code, secret, checkNow) {
 		s.rejectAdminTOTPCode(w, r, key, "管理员密码或当前验证码错误")
 		return
 	}
@@ -324,7 +328,7 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 			disableErrMsg = "管理员会话无效或已过期"
 			return
 		}
-		if !s.consumeTOTPCode(r.Context(), currentSecret, input.Code, time.Now()) {
+		if !s.consumeTOTPCode(r.Context(), currentSecret, input.Code, checkNow) {
 			disableRejectMsg = "管理员密码或当前验证码错误"
 			return
 		}
@@ -348,6 +352,6 @@ func (s *Server) handleAdminTOTPDisable(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, disableErrStatus, map[string]any{"success": false, "message": disableErrMsg})
 		return
 	}
-	s.clearAdminFailures(key)
+	s.clearAdminFailuresAll(key)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "enabled": false, "message": "双重验证已关闭"})
 }

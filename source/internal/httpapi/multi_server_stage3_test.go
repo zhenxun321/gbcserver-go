@@ -340,3 +340,123 @@ func TestPlayerMultiServerLoginLogoutAndUserInfo(t *testing.T) {
 		t.Fatalf("expected survival offline and default authorized, got %+v", infoResp2)
 	}
 }
+
+func TestAdminServerUpdateSetDefaultAndPreservesCIDRs(t *testing.T) {
+	srv, adminSession, _ := setupStage3TestServer(t)
+
+	doAdminPost := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Admin-Session", adminSession)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 创建带 CIDR 白名单与描述的节点。
+	createRec := doAdminPost("/api/admin/servers", map[string]any{
+		"action":       "create",
+		"serverId":     "survival",
+		"name":         "生存服",
+		"description":  "主生存节点",
+		"allowedCidrs": "10.0.0.0/8",
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create server failed: status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+
+	// 2. 通过 /api/admin/servers action=update 仅更新名称（不传 allowedCidrs/description），不应清空原值。
+	updRec := doAdminPost("/api/admin/servers", map[string]any{
+		"action":   "update",
+		"serverId": "survival",
+		"name":     "生存服二期",
+	})
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("partial update failed: status=%d body=%s", updRec.Code, updRec.Body.String())
+	}
+	rec, exists, err := srv.serverStore().Get(context.Background(), "survival")
+	if err != nil || !exists {
+		t.Fatalf("read updated server failed: exists=%v err=%v", exists, err)
+	}
+	if rec.Name != "生存服二期" || rec.Description != "主生存节点" || rec.AllowedCIDRs != "10.0.0.0/8" {
+		t.Fatalf("partial update unexpectedly mutated omitted fields: %+v", rec)
+	}
+
+	// 3. 通过前端/OpenAPI 使用的 setDefault=true 设为默认节点，应真正生效并保留 CIDR。
+	defRec := doAdminPost("/api/admin/servers/survival", map[string]any{
+		"action":     "update",
+		"setDefault": true,
+	})
+	if defRec.Code != http.StatusOK {
+		t.Fatalf("setDefault update failed: status=%d body=%s", defRec.Code, defRec.Body.String())
+	}
+	listRec := doAdminPost("/api/admin/servers", map[string]any{"action": "list"})
+	var listResp struct {
+		Success         bool   `json:"success"`
+		DefaultServerID string `json:"defaultServerId"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil || !listResp.Success || listResp.DefaultServerID != "survival" {
+		t.Fatalf("expected defaultServerId=survival after setDefault=true, got %+v raw=%s", listResp, listRec.Body.String())
+	}
+
+	// 4. 显式传入空字符串时允许清空 description 与 allowedCidrs。
+	clearRec := doAdminPost("/api/admin/servers/survival", map[string]any{
+		"action":       "update",
+		"description":  "",
+		"allowedCidrs": "",
+	})
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("explicit clear failed: status=%d body=%s", clearRec.Code, clearRec.Body.String())
+	}
+	cleared, _, err := srv.serverStore().Get(context.Background(), "survival")
+	if err != nil || cleared.Description != "" || cleared.AllowedCIDRs != "" {
+		t.Fatalf("expected explicit empty strings to clear fields, got %+v err=%v", cleared, err)
+	}
+}
+
+func TestAdminCredentialChangeHonorsCustomLockoutPolicyAndUnlockReset(t *testing.T) {
+	srv, adminSession, _ := setupStage3TestServer(t)
+	ctx := context.Background()
+
+	// 配置自定义管理员锁定阈值：2 次失败即锁定。
+	if err := srv.configStore.SetMany(ctx, map[string]string{
+		"adminLoginMaxFailures": "2",
+		"adminLoginLockSec":     "600",
+	}); err != nil {
+		t.Fatalf("SetMany failed: %v", err)
+	}
+
+	sendWrongCred := func() *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{
+			"action":          "update",
+			"currentPassword": "WrongPassword!",
+			"values": map[string]string{
+				"adminUsername": "admin2",
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/config", bytes.NewReader(body))
+		req.RemoteAddr = "198.51.100.25:54321"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Admin-Session", adminSession)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 第 1 次失败返回 401，第 2 次触发自定义阈值直接返回 429。
+	if r1 := sendWrongCred(); r1.Code != http.StatusUnauthorized {
+		t.Fatalf("1st failure expected 401, got %d body=%s", r1.Code, r1.Body.String())
+	}
+	if r2 := sendWrongCred(); r2.Code != http.StatusTooManyRequests {
+		t.Fatalf("2nd failure expected 429 under custom policy, got %d body=%s", r2.Code, r2.Body.String())
+	}
+
+	// 模拟 CLI unlock-admin 写入重置时间戳后，应立即同步解锁。
+	if err := srv.configStore.Set(ctx, "adminLockoutResetAt", "9999999999999"); err != nil {
+		t.Fatalf("set adminLockoutResetAt failed: %v", err)
+	}
+	if r3 := sendWrongCred(); r3.Code != http.StatusUnauthorized {
+		t.Fatalf("after unlock-admin reset expected 401 (not 429), got %d body=%s", r3.Code, r3.Body.String())
+	}
+}

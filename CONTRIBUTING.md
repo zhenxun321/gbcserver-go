@@ -27,7 +27,7 @@
    - 首次管理员初始化仅允许本机 TCP 回环连接；反向代理场景下不得信任外部伪造的 `X-Forwarded-For`。
    - 管理员会话（`X-Admin-Session`）与玩家会话（`X-Web-Session`）严格隔离；管理端静态资源始终优先提供程序内嵌版本并禁用缓存。
    - 管理员 TOTP 时间步通过 SQLite 唯一键原子消费以防重放，不得退化为仅进程内状态；TOTP 二维码必须在本地生成，不得向第三方外发密钥。
-   - 除 `GET /healthz`、`GET /api/admin/minecraft-items` 与静态资源外，Web/Admin API 默认采用 POST-only（`allowLegacyGetAPI=false`）与请求头 Session（`allowLegacyQuerySession=false`）。
+   - 除 `GET /healthz`、`GET /api/admin/minecraft-items` 与静态资源外，Web/Admin API 默认采用 POST-only（`allowLegacyGetApi=false`）与请求头 Session（`allowLegacyQuerySession=false`）。
    - 内网插件端口（默认 `127.0.0.1:18094`，旧版独立 `18095` 默认停用）仅允许 loopback/私网/link-local 地址直连，不信任 `X-Forwarded-For`，认证采用每服独立 Bearer Token（推荐 `scope=all`）并绑定 `serverID`。
    - 白名单预登录坚持 fail-closed；兑换码重试必须复用同一个 `requestId` 实现幂等。
 3. **前端、I18N 与媒体约束**：
@@ -38,7 +38,7 @@
      - `i18n-admin.js` 中精确词条与具名确认模板（如 `'确认封禁用户'`）必须放在通用兜底模板（`'确认${action}'`）之前，避免截断成中英混杂文案。
    - **头像与图片上传约束**：
      - 单玩家仅允许同时存在 1 个头像文件，统一按 `u_<sha256(username)[:12]>_<ts>_<rand>.<ext>` 命名并在写盘前加锁清理该玩家全部历史头像（含旧命名残留），严禁孤儿头像堆积。
-     - 头像上传默认强制压缩与重编码：前端先经 Canvas 缩放到 `<= 256px` 并转 WebP/JPEG，服务端再经 `imageutil.Compress`（`ForceReencode: true`）执行二次压缩校验，禁止直接透传未压缩原图。
+     - 头像上传默认强制压缩与重编码：前端支持选择 PNG/JPG/JPEG/WebP 原图，先经 Canvas 缩放到 `<= 256px`（优先输出 PNG，超限时自动降级为压缩 JPEG），服务端再经 `imageutil.Compress`（`ForceReencode: true`）执行二次压缩校验，禁止直接透传未压缩原图。
    - 涉及账户创建、签到、商城购买、兑换码核销的状态变更必须在单个 SQLite 事务内完成；新增表结构或字段必须通过 `source/internal/store/schema.go` 顺序迁移。
    - 敏感配置（密码哈希、TOTP secret、SMTP 密码、告警 Webhook 地址/密钥/请求头）在读取接口中仅返回 `*Configured` 布尔标志，留空提交保持原值。
 4. **分支与多端同步规范**：
