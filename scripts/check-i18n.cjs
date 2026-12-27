@@ -281,6 +281,8 @@ for (const target of targets) {
 
   const missing = extracted.filter((s) => {
     if (ignoredExact.has(s)) return false;
+    // Pure ${expr} interpolation without static CJK text: inner string literals are checked individually
+    if (!hasCJK.test(s.replace(/\$\{[^}]*\}/g, ''))) return false;
     // Ignore console log debug messages ending with ':'
     if (/(失败|回退内置列表):$/.test(s)) return false;
     return !isCovered(s, dict, matchers);
@@ -296,4 +298,56 @@ for (const target of targets) {
 }
 
 console.log(`\nTotal missing i18n strings: ${totalMissing}`);
-process.exit(totalMissing > 0 ? 1 : 0);
+if (totalMissing > 0) process.exit(1);
+
+// Runtime smoke check for i18n.js engine & template interpolation
+const runtimeSandbox = {
+  window: {
+    confirm: (m) => m,
+    alert: (m) => m,
+    prompt: (m) => m,
+    addEventListener: () => {},
+  },
+  document: {
+    title: '玩家登录 | 嘎嘣脆综合管理系统',
+    readyState: 'loading',
+    documentElement: { lang: 'zh-CN' },
+    addEventListener: () => {},
+    dispatchEvent: () => {},
+    querySelectorAll: () => [],
+  },
+  navigator: { language: 'en-US' },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  CustomEvent: function (name, opts) {
+    this.name = name;
+    this.detail = opts && opts.detail;
+  },
+};
+runtimeSandbox.window.window = runtimeSandbox.window;
+for (const f of ['i18n-player.js', 'i18n-admin.js', 'i18n.js']) {
+  vm.runInNewContext(fs.readFileSync(path.join(webDir, f), 'utf8'), runtimeSandbox);
+}
+const translate = runtimeSandbox.window.GBCI18N.t;
+const smokeCases = [
+  '玩家登录 | 嘎嘣脆综合管理系统',
+  '公告生效时间：2026-12-27 12:00 至 2026-12-28 12:00',
+  '公告生效时间：2026-12-27 12:00 起',
+  '公告截止时间：2026-12-28 12:00',
+  '在线 12:30',
+  '离线 12:30',
+  '实时状态监控',
+  '当前版本：v1.1.9（已是最新）',
+  '第三方管理员 API 密钥',
+  '节点 survival-1 已启用。',
+  '节点 survival-1 已停用。',
+  '备份包包含数据库、玩家头像与商城图片；导入恢复兼容完整包、旧版纯数据库 ZIP 与 .db 文件，恢复前将自动备份当前数据并重载服务。',
+];
+for (const sample of smokeCases) {
+  const translated = translate(sample);
+  if (hasCJK.test(translated)) {
+    console.error(`Runtime translation smoke check failed: ${sample} => ${translated}`);
+    process.exit(1);
+  }
+}
+console.log(`Runtime i18n smoke check passed (${smokeCases.length} cases).`);
+process.exit(0);
