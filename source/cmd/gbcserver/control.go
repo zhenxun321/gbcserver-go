@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -48,7 +49,13 @@ type controlServer struct {
 
 func controlEndpoint(dataDir string) (string, string) {
 	if runtime.GOOS == "linux" {
-		return "unix", filepath.Join(dataDir, ".gbcserver-control.sock")
+		sockPath := filepath.Join(dataDir, ".gbcserver-control.sock")
+		// Linux sockaddr_un.sun_path 上限为 108 字节（含结尾 NUL）；路径过长时自动回退到基于目录哈希的短路径。
+		if len(sockPath) > 100 {
+			sum := sha256.Sum256([]byte(dataDir))
+			sockPath = filepath.Join(os.TempDir(), fmt.Sprintf("gbcserver-ctl-%x.sock", sum[:8]))
+		}
+		return "unix", sockPath
 	}
 	return "tcp", "127.0.0.1:0"
 }
