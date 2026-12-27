@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.1.9
+# Gbcserver-Go v1.2.0
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,13 +6,19 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [修复] **服务器状态检测与第三方 API 降级链路修复**：修复 `newSafeOutboundDialContext` 解析双栈域名后仅拨号首个 IP（在无 IPv6 路由环境易在 AAAA 记录处超时卡死、导致直连 + 第三方 API 双重 5s 超时并显示 `检测来源: none` / `10005 ms`）的问题，改为在全量 SSRF 私网拦截后按 IPv4 优先顺序多 IP 自动回退；为第三方状态 API 请求补充标准 `User-Agent` 与 `Accept: application/json` 请求头及错误日志；修复 `probeStatusFallback` 提前返回首个 `online=false` 结果导致忽略其他在线响应的问题；状态页前端本地化显示 `TCP 直连` / `全部探测均失败` 并补齐中英文 I18N。
-- [新增] **命令行修改管理员安全入口/账号/密码自动解除爆破锁定**：执行 `admin-path`、`admin-username`、`admin-password` 时，自动写入单调递增的数据库解锁时间戳并通过本机管理通道发送 `unlock-admin` 通知运行中的服务，在不中断在线会话与监听端口的前提下立即清除按 IP 与全局管理员登录爆破锁定（兼容 `start` 与独立 `web-serve` 模式）。
+- [架构] **模块化单体演进（第一阶段）**：保留单二进制、纯 Go 零 CGO 与 SQLite 单体部署形态，新增独立业务模块 `internal/modules/shop` 与 `internal/modules/status`；HTTP 接口路径、插件协议与 SQLite Schema 完全向后兼容，无破坏性变更。
+  - **Shop / Coupon 模块统一**：将商品目录缓存、库存原子扣减、购买事务、兑换码生成/管理与核销幂等逻辑抽离至 `internal/modules/shop.Service`，网页管理端与 Minecraft 插件服务共享同一套核销、跨服隔离与 `requestId` 幂等核心，消除重复实现并移除 `httpapi.Server` 中的商城全局状态字段。
+  - **Status 监控模块独立**：将服务器状态探测目标缓存、全量响应 JSON 缓存、并发请求合并（singleflight）、历史采样压缩查询与后台轮询告警 Worker 生命周期完整抽离至 `internal/modules/status.Service`，移除 `httpapi.Server` 中全部 11 个状态监控字段，支持独立启停与配置热更新测试。
+- [工程] **自动化 CI 质量门禁与业务不变量测试安全网**：新增 `.github/workflows/ci.yml`（覆盖 `gofmt`、`go vet`、全量 `go test`、核心模块 `-race` 竞态测试、零 CGO 编译、前端 JS 语法与 I18N 全覆盖门禁，以及按路径触发的插件/模组构建）；补齐商城并发库存原子性、兑换码 `requestId` 幂等/跨服隔离、签到积分与排行榜一致性、管理员/玩家会话隔离、历史 Schema 顺序迁移与备份 ZIP 导出/恢复完整性等自动化回归测试。
+- [规范] **长期维护架构边界入库**：更新 `CONTRIBUTING.md`，明确禁止向全局 `httpapi.Server` 堆叠跨业务状态、数据表所有权、缓存归属与 Worker 生命周期规范。
 
 ## Changelog
 
-- [Fix] **Server Status Probing & Fallback API Resilience**: Fixed `newSafeOutboundDialContext` dialing only the first resolved IP (causing 5s stalls on IPv6-first dual-stack hosts without IPv6 routing, leading to `source: none` and `10005 ms` timeouts) by validating all resolved IPs against SSRF rules and falling back across IPv4-first candidates; added `User-Agent` / `Accept: application/json` headers and error logging for fallback status APIs; updated `probeStatusFallback` to prefer `online: true` responses over early `online: false` results; localized `Direct TCP` and `All probes failed` labels on the status page with full bilingual I18N coverage.
-- [Feature] **Instant Admin Brute-Force Lockout Reset on CLI Admin Changes**: Running `admin-path`, `admin-username`, or `admin-password` now records a monotonic database reset marker and dispatches a lightweight `unlock-admin` control action to the running instance, immediately clearing per-IP and global admin login lockouts without dropping active sessions or restarting listeners (works in both `start` and standalone `web-serve` modes).
+- [Architecture] **Modular Monolith Evolution (Phase 0 & Phase 1)**: Preserves single-binary, pure-Go (`CGO_ENABLED=0`), and SQLite deployment with zero breaking changes to HTTP APIs, plugin protocols, or database schemas while introducing dedicated `internal/modules/shop` and `internal/modules/status` domain modules:
+  - **Unified Shop & Coupon Module**: Extracted item catalog caching, atomic stock/point purchase transactions, coupon management, and `requestId`-idempotent redemption into `internal/modules/shop.Service`. Both web handlers and the Minecraft plugin service now share a single redemption core with server isolation, removing duplicated logic and shop state fields from `httpapi.Server`.
+  - **Independent Status Module & Worker Lifecycle**: Extracted target/response caching, singleflight probe deduplication, sample compaction/history queries, and the background monitor/alert worker lifecycle into `internal/modules/status.Service`, removing all 11 status fields from `httpapi.Server` and enabling isolated worker lifecycle testing.
+- [Engineering] **GitHub Actions CI Gate & Business-Invariant Test Safety Net**: Added `.github/workflows/ci.yml` enforcing `gofmt`, `go vet`, full `go test`, `-race` checks on core modules, zero-CGO build verification, frontend JS syntax + I18N checks, and path-filtered plugin/mod builds. Added automated invariant tests covering concurrent stock purchases, coupon `requestId` idempotency and cross-server isolation, check-in/leaderboard consistency, admin/player session isolation, legacy schema upgrades, and backup ZIP export/restore integrity.
+- [Docs] **Long-Term Maintenance Rules**: Updated `CONTRIBUTING.md` with modular-monolith boundaries for module isolation, data ownership, cache ownership, and worker lifecycles.
 
 ## 安装与启动
 

@@ -148,4 +148,3 @@ func TestPluginVersionHeadersNonBlocking(t *testing.T) {
 		t.Fatalf("高版本协议应返回 true，实际 %q", got)
 	}
 }
-

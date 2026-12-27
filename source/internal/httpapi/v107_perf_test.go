@@ -352,4 +352,3 @@ func TestAdminConfigSnapshotUsesConfigCache(t *testing.T) {
 		t.Fatalf("adminConfigSnapshot 未返回最新配置: %+v", snap["shopEnabled"])
 	}
 }
-

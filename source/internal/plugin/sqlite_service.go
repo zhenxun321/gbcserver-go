@@ -3,18 +3,16 @@ package plugin
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/modules/shop"
 	"gbcserver/source/internal/store"
 )
 
@@ -22,6 +20,7 @@ import (
 type SQLiteService struct {
 	DB                       *sql.DB
 	ReadDB                   *sql.DB
+	Shop                     *shop.Service
 	Now                      func() time.Time
 	LoginTimezoneOffsetHours int
 }
@@ -519,162 +518,29 @@ func accountReason(status string) string {
 	return "account_inactive"
 }
 
-// UseCoupon 以事务消费兑换码，并把成功或业务拒绝的响应绑定到幂等键。
+// UseCoupon 委托 shop.Service 以单事务幂等消费兑换码，统一网页端与插件端的核销规则。
 func (s *SQLiteService) UseCoupon(ctx context.Context, serverID, username, code, requestID string) (CouponResult, error) {
 	if s == nil || s.DB == nil {
 		return CouponResult{}, errors.New("plugin SQLite service 未初始化")
 	}
-	serverID = strings.TrimSpace(serverID)
-	username = strings.TrimSpace(username)
-	code = strings.ToUpper(strings.TrimSpace(code))
-	requestID = strings.TrimSpace(requestID)
-	if serverID == "" || username == "" || code == "" || requestID == "" {
-		return CouponResult{}, errors.New("兑换参数不完整")
+	svc := s.Shop
+	if svc == nil {
+		svc = shop.NewService(s.DB, s.ReadDB)
 	}
-	payloadHash := couponPayloadHash(username, code)
-	tx, err := s.DB.BeginTx(ctx, nil)
+	res, err := svc.RedeemCouponAt(ctx, serverID, username, code, requestID, s.now())
 	if err != nil {
 		return CouponResult{}, err
 	}
-	defer tx.Rollback()
-
-	var storedHash, storedResponse string
-	var storedStatus int
-	err = tx.QueryRowContext(ctx, `
-		SELECT payload_hash, status_code, response_json
-		FROM plugin_coupon_requests WHERE server_id = ? AND request_id = ?`,
-		serverID, requestID).Scan(&storedHash, &storedStatus, &storedResponse)
-	if err == nil {
-		if storedHash != payloadHash {
-			return CouponResult{Accepted: false, Message: "request_id_conflict", HTTPStatus: 409}, nil
-		}
-		var snapshot couponResultSnapshot
-		if err := json.Unmarshal([]byte(storedResponse), &snapshot); err != nil {
-			return CouponResult{}, fmt.Errorf("读取兑换幂等响应失败: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return CouponResult{}, err
-		}
-		return CouponResult{Accepted: snapshot.Accepted, Message: snapshot.Message, Items: snapshot.Items, HTTPStatus: storedStatus}, nil
+	items := make([]CouponReward, 0, len(res.Items))
+	for _, item := range res.Items {
+		items = append(items, CouponReward{ItemID: item.ItemID, Amount: item.Amount})
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return CouponResult{}, err
-	}
-
-	result, err := s.consumeCoupon(ctx, tx, serverID, username, code)
-	if err != nil {
-		return CouponResult{}, err
-	}
-	result.HTTPStatus = 200
-	snapshot := couponResultSnapshot{Accepted: result.Accepted, Message: result.Message, Items: result.Items}
-	responseJSON, err := json.Marshal(snapshot)
-	if err != nil {
-		return CouponResult{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO plugin_coupon_requests(server_id,request_id,payload_hash,status_code,response_json,created_at)
-		VALUES(?,?,?,?,?,?)`, serverID, requestID, payloadHash, result.HTTPStatus, string(responseJSON), s.now().UnixMilli()); err != nil {
-		return CouponResult{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return CouponResult{}, err
-	}
-	return result, nil
-}
-
-func (s *SQLiteService) consumeCoupon(ctx context.Context, tx *sql.Tx, serverID, username, code string) (CouponResult, error) {
-	var designatedPlayer sql.NullString
-	var expiresAt, couponServerID string
-	var oneTimeUse, used bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT designated_player, expires_at, one_time_use, used, COALESCE(server_id, '')
-		FROM coupons WHERE code = ? LIMIT 1`, code).
-		Scan(&designatedPlayer, &expiresAt, &oneTimeUse, &used, &couponServerID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return couponDenied("兑换码无效"), nil
-	}
-	if err != nil {
-		return CouponResult{}, err
-	}
-	couponServerID = strings.TrimSpace(couponServerID)
-	if couponServerID != "" && couponServerID != "*" && !strings.EqualFold(couponServerID, serverID) {
-		return couponDenied("该兑换码仅限服务器 " + couponServerID + " 使用"), nil
-	}
-	parsedExpiry, err := time.Parse(time.RFC3339Nano, expiresAt)
-	if err != nil {
-		return CouponResult{}, fmt.Errorf("兑换码过期时间损坏: %w", err)
-	}
-	if !parsedExpiry.After(s.now()) {
-		return couponDenied("兑换码已过期"), nil
-	}
-	if designatedPlayer.Valid && !strings.EqualFold(strings.TrimSpace(designatedPlayer.String), username) {
-		return couponDenied("该兑换码不属于您"), nil
-	}
-	if oneTimeUse && used {
-		return couponDenied("兑换码已被使用"), nil
-	}
-	usernameKey := strings.ToLower(username)
-	var existingUsage int
-	err = tx.QueryRowContext(ctx,
-		"SELECT 1 FROM coupon_usages WHERE coupon_code = ? AND username_key = ? LIMIT 1",
-		code, usernameKey).Scan(&existingUsage)
-	if err == nil {
-		return couponDenied("您已使用过该兑换码"), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return CouponResult{}, err
-	}
-	rows, err := tx.QueryContext(ctx,
-		"SELECT item_id, amount FROM coupon_items WHERE coupon_code = ? ORDER BY position", code)
-	if err != nil {
-		return CouponResult{}, err
-	}
-	items := make([]CouponReward, 0)
-	for rows.Next() {
-		var item CouponReward
-		if err := rows.Scan(&item.ItemID, &item.Amount); err != nil {
-			rows.Close()
-			return CouponResult{}, err
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return CouponResult{}, err
-	}
-	if err := rows.Close(); err != nil {
-		return CouponResult{}, err
-	}
-	if len(items) == 0 {
-		return couponDenied("兑换码没有可发放物品"), nil
-	}
-	if oneTimeUse {
-		result, err := tx.ExecContext(ctx, "UPDATE coupons SET used = 1 WHERE code = ? AND used = 0", code)
-		if err != nil {
-			return CouponResult{}, err
-		}
-		if affected, err := result.RowsAffected(); err != nil {
-			return CouponResult{}, err
-		} else if affected == 0 {
-			return couponDenied("兑换码已被使用"), nil
-		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO coupon_usages(coupon_code,username_key,username,used_at) VALUES(?,?,?,?)",
-		code, usernameKey, username, s.now().UnixMilli()); err != nil {
-		return CouponResult{}, err
-	}
-	return CouponResult{Accepted: true, Message: "兑换成功", Items: items}, nil
-}
-
-func couponDenied(message string) CouponResult {
-	return CouponResult{Accepted: false, Message: message, Items: []CouponReward{}}
-}
-
-func couponPayloadHash(username, code string) string {
-	canonical := strings.ToLower(strings.TrimSpace(username)) + "\x00" + strings.ToUpper(strings.TrimSpace(code))
-	hash := sha256.Sum256([]byte(canonical))
-	return hex.EncodeToString(hash[:])
+	return CouponResult{
+		Accepted:   res.Accepted,
+		Message:    res.Message,
+		Items:      items,
+		HTTPStatus: res.HTTPStatus,
+	}, nil
 }
 
 func (s *SQLiteService) now() time.Time {
@@ -682,12 +548,6 @@ func (s *SQLiteService) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
-}
-
-type couponResultSnapshot struct {
-	Accepted bool           `json:"accepted"`
-	Message  string         `json:"message"`
-	Items    []CouponReward `json:"items"`
 }
 
 var pluginItemIDPattern = regexp.MustCompile(`^[a-z0-9_.-]+(?::[a-z0-9_.-]+)?$`)

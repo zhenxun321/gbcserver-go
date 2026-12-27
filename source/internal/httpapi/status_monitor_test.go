@@ -57,7 +57,7 @@ func TestServerStatusReturnsPersistedSamples(t *testing.T) {
 	server, db := testServer(t)
 	server.Config.StatusServers = []StatusServerConfig{{Name: "主线路", Host: "example.test", DefaultPort: 25565}}
 	server.Config.StatusAPIs = []StatusAPIConfig{}
-	server.statusMonitorStarted = true
+	server.status.SetMonitorStateForTest(true, 0)
 	checkedAt := time.Now().Add(-time.Minute).UnixMilli()
 	if _, err := db.Exec(`
 		INSERT INTO status_samples(server_key,server_name,host,port,online,status_json,checked_at)
@@ -311,8 +311,8 @@ func TestServerStatusIgnoresPreRestartPersistedSample(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server.statusMonitorStarted = true
-	server.statusMonitorStartedAt = time.Now().UnixMilli()
+	startedAt := time.Now().UnixMilli()
+	server.status.SetMonitorStateForTest(true, startedAt)
 
 	request := httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil)
 	response := httptest.NewRecorder()
@@ -336,7 +336,7 @@ func TestServerStatusIgnoresPreRestartPersistedSample(t *testing.T) {
 		t.Fatalf("返回结果异常: %+v", result)
 	}
 	line := result.Servers[0]
-	if !line.Online || line.Source != "direct" || line.Version != "Reloaded 1.21" || line.CheckedAt < server.statusMonitorStartedAt {
+	if !line.Online || line.Source != "direct" || line.Version != "Reloaded 1.21" || line.CheckedAt < startedAt {
 		t.Fatalf("重载后测速页应忽略旧样本并实时刷新，实际=%+v", line)
 	}
 }
@@ -402,7 +402,7 @@ func TestStatusMonitorEnabledToggleAndCacheInvalidation(t *testing.T) {
 	server.adminSessions.Put("admin-sess", "admin", time.Now().Add(time.Hour))
 	server.Config.StatusServers = []StatusServerConfig{{Name: "主线路", Host: "example.test", DefaultPort: 25565}}
 	server.Config.StatusAPIs = []StatusAPIConfig{}
-	server.statusMonitorStarted = true
+	server.status.SetMonitorStateForTest(true, 0)
 	checkedAt := time.Now().UnixMilli()
 	if _, err := db.Exec(`
 		INSERT INTO status_samples(server_key,server_name,host,port,online,status_json,checked_at)
@@ -498,8 +498,7 @@ func TestStatusMonitorIntervalDynamicAndCacheTTLCap(t *testing.T) {
 	server.Config.StatusCacheTTL = 15 * time.Second
 	server.Config.StatusServers = []StatusServerConfig{{Name: "主线路", Host: "example.test", DefaultPort: 25565}}
 	server.Config.StatusAPIs = []StatusAPIConfig{}
-	server.statusMonitorStarted = true
-	server.statusMonitorResetCh = make(chan struct{}, 1)
+	resetCh := server.status.SetMonitorStateForTest(true, 0)
 
 	if got := server.statusMonitorInterval(ctx); got != 45*time.Second {
 		t.Fatalf("未设置配置项时应回退到 Config.StatusMonitorInterval(45s)，实际=%v", got)
@@ -523,7 +522,7 @@ func TestStatusMonitorIntervalDynamicAndCacheTTLCap(t *testing.T) {
 		t.Fatalf("更新 statusMonitorInterval 失败: %d %s", updateResp.Code, updateResp.Body.String())
 	}
 	select {
-	case <-server.statusMonitorResetCh:
+	case <-resetCh:
 	default:
 		t.Fatalf("更新 statusMonitorInterval 后应通知后台监控循环重置调度")
 	}
@@ -549,12 +548,8 @@ func TestStatusMonitorIntervalDynamicAndCacheTTLCap(t *testing.T) {
 		t.Fatalf("nextSampleAt 应为 checkedAt+6000 (%d)，实际=%d", checkedAt+6000, payload.NextSampleAt)
 	}
 
-	server.statusRespMu.RLock()
-	ttlRemaining := server.statusRespExpiresAt.Sub(before)
-	server.statusRespMu.RUnlock()
+	ttlRemaining := server.status.ResponseCacheExpiresAt().Sub(before)
 	if ttlRemaining > 6*time.Second+500*time.Millisecond {
 		t.Fatalf("响应缓存 TTL 应受限于当前采样间隔 6s，实际=%v", ttlRemaining)
 	}
 }
-
-

@@ -47,7 +47,7 @@ func bootstrapDeployment(dataDir, _ string) (string, string, error) {
 		"bodyLimitBytes": "25000000", "serverID": "default", "shopEnabled": "true", "portWebhookEnabled": "false", "webhookPath": "/webhook/update-port",
 		"portWebhookAuthEnabled": "true", "portWebhookSecret": "",
 		"allowLegacyQuerySession": "false", "webLoginThrottleEnabled": "true", "hideLoginUserEnumeration": "true",
-		"trustedProxies": "",
+		"trustedProxies":  "",
 		"dbBackupEnabled": "true", "dbBackupIntervalHours": "24", "dbBackupKeepCount": "7", "dbBackupDir": "",
 		"signTimezoneOffset": "8", "maxOnlineTime": "3214080000000ms", "onlineMode": "false",
 		"mailEnabled": "false", "mailHost": "", "mailPort": "465", "mailUsername": "", "mailPassword": "", "mailFromName": "", "mailFromAddress": "", "mailSecure": "true", "mailTemplates": "",

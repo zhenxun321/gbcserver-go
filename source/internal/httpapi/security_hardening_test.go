@@ -407,7 +407,7 @@ func TestPublicStatusColdStartSingleflightDeduplication(t *testing.T) {
 	defer mockAPI.Close()
 
 	s, _ := testServer(t)
-	s.statusHTTPClient = mockAPI.Client()
+	s.status.SetHTTPClient(mockAPI.Client())
 	s.Config.StatusServers = []StatusServerConfig{
 		{Name: "测试服", Host: "127.0.0.1", DefaultPort: 1, RecordType: StatusRecordTypeA},
 	}
