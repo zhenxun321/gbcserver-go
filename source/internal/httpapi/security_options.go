@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -489,21 +487,10 @@ func (s *Server) clientIP(r *http.Request) string {
 }
 
 func (s *Server) ensureActiveWebUser(ctx context.Context, username string) (int64, bool, error) {
-	var userID int64
-	var status string
-	err := s.readDB().QueryRowContext(ctx, "SELECT id, status FROM users WHERE name_key = ? LIMIT 1", strings.ToLower(strings.TrimSpace(username))).Scan(&userID, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		s.sessions.DeleteUser(username)
+	if s == nil || s.account == nil {
 		return 0, false, nil
 	}
-	if err != nil {
-		return 0, false, err
-	}
-	if status != "active" {
-		s.sessions.DeleteUser(username)
-		return userID, false, nil
-	}
-	return userID, true, nil
+	return s.account.EnsureActiveUser(ctx, username)
 }
 
 func pruneFailureMapLocked(entries map[string]adminFailure, now time.Time, window time.Duration, maxEntries int) {

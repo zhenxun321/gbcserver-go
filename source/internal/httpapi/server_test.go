@@ -20,6 +20,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	adminmod "gbcserver/source/internal/modules/admin"
 	"gbcserver/source/internal/store"
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
@@ -911,7 +912,7 @@ func TestAdminTOTPConfirmRejectsStaleEnrollmentFromAnotherSession(t *testing.T) 
 	if response := confirm("admin-session-b", secretB); response.Code != http.StatusUnauthorized {
 		t.Fatalf("启用双重验证后旧管理员 session 应失效: %d %s", response.Code, response.Body.String())
 	}
-	if _, exists := server.adminTOTPEnrollments["admin-session-b"]; exists {
+	if _, exists := server.admin.GetTOTPEnrollment("admin-session-b", time.Now()); exists {
 		t.Fatal("启用双重验证后其他 session 的 pending secret 应清除")
 	}
 	var persisted string
@@ -922,7 +923,7 @@ func TestAdminTOTPConfirmRejectsStaleEnrollmentFromAnotherSession(t *testing.T) 
 
 func TestAdminTOTPEnrollmentRequiresSessionAndExpires(t *testing.T) {
 	server, _ := testServer(t)
-	server.adminTOTPEnrollments["expired-session"] = adminTOTPEnrollment{Secret: "JBSWY3DPEHPK3PXP", ExpiresAt: time.Now().Add(-time.Second)}
+	server.admin.PutTOTPEnrollment("expired-session", adminmod.TOTPEnrollment{Secret: "JBSWY3DPEHPK3PXP", ExpiresAt: time.Now().Add(-time.Second)})
 	request := httptest.NewRequest(http.MethodPost, "/api/admin/totp/begin", strings.NewReader(`{}`))
 	request.Header.Set("Content-Type", "application/json")
 	unauthorized := httptest.NewRecorder()
@@ -1328,9 +1329,7 @@ func TestLeaderboardCachePreservedBySignHistoryAndInvalidatedBySign(t *testing.T
 	if lb1Res.Code != http.StatusOK || !strings.Contains(lb1Res.Body.String(), `"points":0`) {
 		t.Fatalf("首次查询排行榜失败: %d %s", lb1Res.Code, lb1Res.Body.String())
 	}
-	server.leaderboardMu.Lock()
-	warmCount := len(server.leaderboardCache)
-	server.leaderboardMu.Unlock()
+	warmCount := server.checkin.LeaderboardCacheLen()
 	if warmCount == 0 {
 		t.Fatal("排行榜查询后应写入缓存")
 	}
@@ -1343,9 +1342,7 @@ func TestLeaderboardCachePreservedBySignHistoryAndInvalidatedBySign(t *testing.T
 	if histRes.Code != http.StatusOK {
 		t.Fatalf("查询签到历史失败: %d %s", histRes.Code, histRes.Body.String())
 	}
-	server.leaderboardMu.Lock()
-	afterHistoryCount := len(server.leaderboardCache)
-	server.leaderboardMu.Unlock()
+	afterHistoryCount := server.checkin.LeaderboardCacheLen()
 	if afterHistoryCount == 0 {
 		t.Fatal("只读的 /api/signHistory 不应清空排行榜缓存")
 	}
@@ -1359,9 +1356,7 @@ func TestLeaderboardCachePreservedBySignHistoryAndInvalidatedBySign(t *testing.T
 	if signRes.Code != http.StatusOK || !strings.Contains(signRes.Body.String(), `"pointsAwarded":15`) {
 		t.Fatalf("签到失败: %d %s", signRes.Code, signRes.Body.String())
 	}
-	server.leaderboardMu.Lock()
-	afterSignCount := len(server.leaderboardCache)
-	server.leaderboardMu.Unlock()
+	afterSignCount := server.checkin.LeaderboardCacheLen()
 	if afterSignCount != 0 {
 		t.Fatalf("签到提交后应清空排行榜缓存，剩余条目数=%d", afterSignCount)
 	}

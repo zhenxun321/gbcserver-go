@@ -21,7 +21,11 @@ func (s *Server) StartBackgroundCleanup(ctx context.Context) {
 		s.cleanupMu.Unlock()
 		return
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.cleanupStarted = true
+	s.cleanupCancel = cancel
+	s.cleanupDone = done
 	s.cleanupMu.Unlock()
 
 	interval := s.Config.CleanupInterval
@@ -29,22 +33,53 @@ func (s *Server) StartBackgroundCleanup(ctx context.Context) {
 		interval = defaultCleanupInterval
 	}
 	go func() {
+		defer func() {
+			close(done)
+			s.cleanupMu.Lock()
+			if s.cleanupDone == done {
+				s.cleanupStarted = false
+				s.cleanupCancel = nil
+				s.cleanupDone = nil
+			}
+			s.cleanupMu.Unlock()
+		}()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		lastMaintenance := time.Now()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				return
 			case now := <-ticker.C:
 				s.PruneExpiredState(now)
 				if now.Sub(lastMaintenance) >= defaultDBMaintenanceInterval {
-					_ = s.RunDBMaintenance(ctx)
+					_ = s.RunDBMaintenance(workerCtx)
 					lastMaintenance = now
 				}
 			}
 		}
 	}()
+}
+
+// StopBackgroundCleanup 优雅停止后台状态清理 Worker 并等待其退出。
+func (s *Server) StopBackgroundCleanup(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.cleanupMu.Lock()
+	cancel := s.cleanupCancel
+	done := s.cleanupDone
+	s.cleanupMu.Unlock()
+	if cancel == nil || done == nil {
+		return nil
+	}
+	cancel()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // RunDBMaintenance 对主库执行非阻塞 PASSIVE WAL checkpoint 与 PRAGMA optimize，
@@ -103,27 +138,17 @@ func (s *Server) PruneExpiredState(now time.Time) int {
 	}
 	s.webFailureMu.Unlock()
 
-	s.adminTOTPEnrollMu.Lock()
-	for key, enrollment := range s.adminTOTPEnrollments {
-		if !enrollment.ExpiresAt.After(now) {
-			delete(s.adminTOTPEnrollments, key)
-			removed++
-		}
+	if s.admin != nil {
+		removed += s.admin.PruneExpiredEnrollments(now)
 	}
-	s.adminTOTPEnrollMu.Unlock()
 
 	if s.status != nil {
 		removed += s.status.PruneExpiredCache(now)
 	}
 
-	s.leaderboardMu.Lock()
-	for key, entry := range s.leaderboardCache {
-		if !entry.ExpiresAt.After(now) {
-			delete(s.leaderboardCache, key)
-			removed++
-		}
+	if s.checkin != nil {
+		removed += s.checkin.PruneExpiredCache(now)
 	}
-	s.leaderboardMu.Unlock()
 
 	if s.shop != nil {
 		removed += s.shop.PruneExpiredCache(now)

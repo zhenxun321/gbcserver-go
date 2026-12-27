@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "1.2.0",
+  "description": "Shared cross-edition protocol & business invariant vectors for GBC Server (Go main, Cloudflare Workers, Java GBCPlugin).",
+  "checkin": {
+    "basePoints": 10,
+    "perStreakDayBonus": 5,
+    "maxBonusStreakDays": 7,
+    "repeatSameDayAllowed": false,
+    "streakRewardVectors": [
+      { "streak": 0, "expectedPoints": 15 },
+      { "streak": 1, "expectedPoints": 15 },
+      { "streak": 2, "expectedPoints": 20 },
+      { "streak": 3, "expectedPoints": 25 },
+      { "streak": 4, "expectedPoints": 30 },
+      { "streak": 5, "expectedPoints": 35 },
+      { "streak": 6, "expectedPoints": 40 },
+      { "streak": 7, "expectedPoints": 45 },
+      { "streak": 8, "expectedPoints": 45 },
+      { "streak": 14, "expectedPoints": 45 }
+    ]
+  },
+  "couponRedemption": {
+    "idempotency": {
+      "sameRequestIdSamePayload": {
+        "expectedStatus": 200,
+        "expectReplayed": true,
+        "expectConflict": false
+      },
+      "sameRequestIdDifferentPayload": {
+        "expectedStatus": 409,
+        "expectedErrorCode": "request_id_conflict",
+        "expectConflict": true
+      },
+      "oneTimeUseNewRequestId": {
+        "expectSuccess": false
+      },
+      "crossServerId": {
+        "expectSuccess": false
+      }
+    }
+  },
+  "pluginProtocol": {
+    "versionHeader": "X-GBC-Plugin-Version",
+    "requestIdHeader": "X-Request-ID",
+    "loginAttemptIdHeader": "X-Login-Attempt-ID",
+    "endpoints": [
+      "/handshake",
+      "/heartbeat",
+      "/join/",
+      "/check/",
+      "/logout/",
+      "/api",
+      "/items/sync"
+    ]
+  },
+  "sessionIsolation": {
+    "playerSessionHeader": "X-Web-Session",
+    "adminSessionHeader": "X-Admin-Session",
+    "crossSessionAccepted": false
+  }
+}

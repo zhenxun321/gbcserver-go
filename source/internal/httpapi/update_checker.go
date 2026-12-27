@@ -300,15 +300,29 @@ func (s *Server) StartUpdateChecker(ctx context.Context) {
 		s.updateMu.Unlock()
 		return
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.updateCheckerStarted = true
+	s.updateCancel = cancel
+	s.updateDone = done
 	s.updateMu.Unlock()
 
 	go func() {
+		defer func() {
+			close(done)
+			s.updateMu.Lock()
+			if s.updateDone == done {
+				s.updateCheckerStarted = false
+				s.updateCancel = nil
+				s.updateDone = nil
+			}
+			s.updateMu.Unlock()
+		}()
 		runCheck := func() {
-			if !s.updateCheckEnabled(ctx) {
+			if !s.updateCheckEnabled(workerCtx) {
 				return
 			}
-			status := s.CheckForUpdate(ctx)
+			status := s.CheckForUpdate(workerCtx)
 			if status.HasUpdate {
 				log.Printf("[UPDATE] 发现新版本 %s（当前 v%s），请前往 %s 查看（仅检测，不自动升级）", status.LatestTag, status.CurrentVersion, status.ReleaseURL)
 			} else if status.Error != "" {
@@ -318,20 +332,20 @@ func (s *Server) StartUpdateChecker(ctx context.Context) {
 
 		// 启动后异步检测一次，避免阻塞主进程启动。
 		select {
-		case <-ctx.Done():
+		case <-workerCtx.Done():
 			return
 		case <-time.After(2 * time.Second):
 			runCheck()
 		}
 
 		for {
-			interval := s.updateCheckInterval(ctx)
+			interval := s.updateCheckInterval(workerCtx)
 			if interval < time.Hour {
 				interval = time.Hour
 			}
 			timer := time.NewTimer(interval)
 			select {
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
@@ -339,6 +353,27 @@ func (s *Server) StartUpdateChecker(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// StopUpdateChecker 优雅停止后台更新检测 Worker 并等待其退出。
+func (s *Server) StopUpdateChecker(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.updateMu.Lock()
+	cancel := s.updateCancel
+	done := s.updateDone
+	s.updateMu.Unlock()
+	if cancel == nil || done == nil {
+		return nil
+	}
+	cancel()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Server) handleAdminUpdate(w http.ResponseWriter, r *http.Request) {

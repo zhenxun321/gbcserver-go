@@ -892,8 +892,8 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	var onLogConfigChange func(logging.Config)
 	if pluginBridge != nil {
 		pluginStatusProvider = pluginBridge.Statuses
-		pluginNodeTracker = pluginBridge.nodeTracker
-		onLogConfigChange = pluginBridge.onLogConfigChange
+		pluginNodeTracker = pluginBridge.NodeTracker()
+		onLogConfigChange = pluginBridge.OnLogConfigChange()
 	}
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
 		StaticFS:       embeddedStaticFS(),
@@ -930,10 +930,12 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		pluginBridge.SetAlertHandler(handler.DispatchPluginAlert)
 		pluginBridge.SetUnlockAdminHandler(handler.ClearAllAdminFailures)
 	}
-	handler.StartStatusMonitor(ctx)
-	handler.StartBackgroundCleanup(ctx)
-	handler.StartUpdateChecker(ctx)
-	handler.StartDatabaseBackupScheduler(ctx)
+	_ = handler.StartBackgroundWorkers(ctx)
+	defer func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer stopCancel()
+		_ = handler.StopBackgroundWorkers(stopCtx)
+	}()
 	var certificate *tls.Certificate
 	loadedCertificate, err := tls.LoadX509KeyPair(*tlsCertFile, *tlsKeyFile)
 	if err != nil {
