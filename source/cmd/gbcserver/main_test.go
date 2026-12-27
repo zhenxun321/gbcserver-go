@@ -655,6 +655,40 @@ func TestEmbeddedWebsiteRoutesMatchProfile(t *testing.T) {
 	}
 }
 
+func TestCLIComposesAndStopsWebWorkers(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := store.Migrate(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := httpapi.New(db, "", "", httpapi.Config{StaticFS: embeddedStaticFS()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workers := newWebWorkerCoordinator(handler)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := workers.Start(ctx); err != nil {
+		t.Fatalf("CLI-composed worker start failed: %v", err)
+	}
+	if !workers.Running() {
+		t.Fatal("worker coordinator should report running after startup")
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := workers.Stop(stopCtx); err != nil {
+		t.Fatalf("CLI-composed worker stop failed: %v", err)
+	}
+	if workers.Running() {
+		t.Fatal("worker coordinator should report stopped after shutdown")
+	}
+}
+
 func TestEmbeddedAdminStatusSettingsUseEditableLists(t *testing.T) {
 	static := embeddedStaticFS()
 	page, err := fs.ReadFile(static, "admin.html")

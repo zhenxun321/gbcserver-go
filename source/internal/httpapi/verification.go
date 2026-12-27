@@ -4,7 +4,6 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/modules/account"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -119,7 +119,7 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			return
 		}
 		now := time.Now()
-		_, err := s.DB.ExecContext(request.Context(), `INSERT INTO users(name,name_key,uuid,password_hash,email,email_key,status,join_date,online_time_ms,created_at,updated_at) VALUES(?,?,?,?,?,?, 'inactive', ?,0,?,?)`, record.Name, strings.ToLower(record.Name), record.UUID, record.PasswordHash, email, strings.ToLower(email), localSignDate(now, s.Config.SignTimezoneOffset), now.UnixMilli(), now.UnixMilli())
+		err := s.account.RegisterVerified(request.Context(), record.Name, record.UUID, record.PasswordHash, email, localSignDate(now, s.Config.SignTimezoneOffset))
 		if err != nil {
 			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "该用户名或邮箱已被注册！"})
 			return
@@ -136,9 +136,8 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, fmt.Sprintf("验证码发送过于频繁，请在 %d 秒后再试。", int(rem.Seconds()+0.999)))
 			return
 		}
-		var userID int64
-		var canonicalName, email string
-		if err := s.DB.QueryRowContext(request.Context(), "SELECT id, name, email FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&userID, &canonicalName, &email); errors.Is(err, sql.ErrNoRows) {
+		target, err := s.account.FindRecoveryTarget(request.Context(), name)
+		if errors.Is(err, account.ErrUserNotFound) {
 			if pol.HideVerificationEnumeration {
 				s.recordMailCooldown("reset-user:"+strings.ToLower(strings.TrimSpace(name)), time.Now(), pol.MailSendCooldown)
 				writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
@@ -150,7 +149,7 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		if given := strings.TrimSpace(paramString(params["email"])); given != "" && !strings.EqualFold(given, email) {
+		if given := strings.TrimSpace(paramString(params["email"])); given != "" && !strings.EqualFold(given, target.Email) {
 			if pol.HideVerificationEnumeration {
 				s.recordMailCooldown("reset-user:"+strings.ToLower(strings.TrimSpace(name)), time.Now(), pol.MailSendCooldown)
 				writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
@@ -159,7 +158,7 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			}
 			return
 		}
-		if rem := s.mailCooldownRemaining("reset-email:"+strings.ToLower(email), time.Now()); rem > 0 {
+		if rem := s.mailCooldownRemaining("reset-email:"+strings.ToLower(target.Email), time.Now()); rem > 0 {
 			writePlain(writer, http.StatusOK, fmt.Sprintf("验证码发送过于频繁，请在 %d 秒后再试。", int(rem.Seconds()+0.999)))
 			return
 		}
@@ -182,20 +181,20 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			ttlMinutes = 1
 		}
 		mailMessage := s.renderMailForScene(request.Context(), mailSceneReset, map[string]string{
-			"username":       canonicalName,
-			"email":          email,
+			"username":       target.Username,
+			"email":          target.Email,
 			"code":           code,
 			"expiresMinutes": fmt.Sprintf("%d", ttlMinutes),
 		})
-		mailMessage.To = email
+		mailMessage.To = target.Email
 		if err := s.sendMail(request.Context(), mailMessage); err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
 		now := time.Now()
 		s.recordMailCooldown("reset-user:"+strings.ToLower(strings.TrimSpace(name)), now, pol.MailSendCooldown)
-		s.recordMailCooldown("reset-email:"+strings.ToLower(email), now, pol.MailSendCooldown)
-		s.storeVerification(email, verificationRecord{Code: code, Name: canonicalName, UserID: userID, PasswordHash: string(hash), ExpiresAt: now.Add(pol.VerifyCodeTTL), Kind: "reset"})
+		s.recordMailCooldown("reset-email:"+strings.ToLower(target.Email), now, pol.MailSendCooldown)
+		s.storeVerification(target.Email, verificationRecord{Code: code, Name: target.Username, UserID: target.UserID, PasswordHash: string(hash), ExpiresAt: now.Add(pol.VerifyCodeTTL), Kind: "reset"})
 		writePlain(writer, http.StatusOK, "验证码已发送至您的注册邮箱，请使用验证码完成密码修改。")
 	case "verifyCode":
 		email, code := strings.TrimSpace(paramString(params["email"])), strings.TrimSpace(paramString(params["code"]))
@@ -204,18 +203,12 @@ func (s *Server) handleVerificationMethod(writer http.ResponseWriter, request *h
 			writePlain(writer, http.StatusOK, "验证码无效或已过期")
 			return
 		}
-		var result sql.Result
-		var err error
-		if record.UserID > 0 {
-			result, err = s.DB.ExecContext(request.Context(), "UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND email_key=?", record.PasswordHash, time.Now().UnixMilli(), record.UserID, strings.ToLower(email))
-		} else {
-			result, err = s.DB.ExecContext(request.Context(), "UPDATE users SET password_hash=?,updated_at=? WHERE name_key=? AND email_key=?", record.PasswordHash, time.Now().UnixMilli(), strings.ToLower(record.Name), strings.ToLower(email))
-		}
+		updated, err := s.account.ResetPassword(request.Context(), record.UserID, record.Name, email, record.PasswordHash)
 		if err != nil {
 			writePlain(writer, http.StatusOK, "服务器内部错误")
 			return
 		}
-		if affected, _ := result.RowsAffected(); affected == 0 {
+		if !updated {
 			s.deleteVerification(email, "reset")
 			writePlain(writer, http.StatusOK, "验证码无效或已过期")
 			return

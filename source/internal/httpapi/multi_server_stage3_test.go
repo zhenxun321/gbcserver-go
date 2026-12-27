@@ -460,3 +460,66 @@ func TestAdminCredentialChangeHonorsCustomLockoutPolicyAndUnlockReset(t *testing
 		t.Fatalf("after unlock-admin reset expected 401 (not 429), got %d body=%s", r3.Code, r3.Body.String())
 	}
 }
+
+func TestAdminServerSetDefaultFailureRollsBackNodeUpdate(t *testing.T) {
+	srv, adminSession, _ := setupStage3TestServer(t)
+	ctx := context.Background()
+
+	createBody, _ := json.Marshal(map[string]any{
+		"action":   "create",
+		"serverId": "survival",
+		"name":     "生存服",
+	})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/admin/servers", bytes.NewReader(createBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("X-Admin-Session", adminSession)
+	createRec := httptest.NewRecorder()
+	srv.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create server failed: status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+
+	if _, err := srv.DB.Exec(`CREATE TRIGGER reject_server_id_insert BEFORE INSERT ON app_config WHEN NEW.key = 'serverID' BEGIN SELECT RAISE(ABORT, 'forced config write failure'); END`); err != nil {
+		t.Fatalf("create insert trigger failed: %v", err)
+	}
+	if _, err := srv.DB.Exec(`CREATE TRIGGER reject_server_id_update BEFORE UPDATE ON app_config WHEN NEW.key = 'serverID' BEGIN SELECT RAISE(ABORT, 'forced config write failure'); END`); err != nil {
+		t.Fatalf("create update trigger failed: %v", err)
+	}
+
+	updateBody, _ := json.Marshal(map[string]any{
+		"action":     "update",
+		"name":       "改名失败应回滚",
+		"setDefault": true,
+	})
+	updateReq := httptest.NewRequest(http.MethodPost, "/api/admin/servers/survival", bytes.NewReader(updateBody))
+	updateReq.Header.Set("Content-Type", "application/json")
+	updateReq.Header.Set("X-Admin-Session", adminSession)
+	updateRec := httptest.NewRecorder()
+	srv.ServeHTTP(updateRec, updateReq)
+	if updateRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failed default update should return 500, got %d body=%s", updateRec.Code, updateRec.Body.String())
+	}
+
+	rec, exists, err := srv.serverStore().Get(ctx, "survival")
+	if err != nil || !exists || rec.Name != "生存服" {
+		t.Fatalf("node update should roll back with default config failure, got rec=%+v exists=%v err=%v", rec, exists, err)
+	}
+
+	createDefaultBody, _ := json.Marshal(map[string]any{
+		"action":    "create",
+		"serverId":  "creative",
+		"name":      "创造服",
+		"isDefault": true,
+	})
+	createDefaultReq := httptest.NewRequest(http.MethodPost, "/api/admin/servers", bytes.NewReader(createDefaultBody))
+	createDefaultReq.Header.Set("Content-Type", "application/json")
+	createDefaultReq.Header.Set("X-Admin-Session", adminSession)
+	createDefaultRec := httptest.NewRecorder()
+	srv.ServeHTTP(createDefaultRec, createDefaultReq)
+	if createDefaultRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failed create-default should return 500, got %d body=%s", createDefaultRec.Code, createDefaultRec.Body.String())
+	}
+	if _, exists, err := srv.serverStore().Get(ctx, "creative"); err != nil || exists {
+		t.Fatalf("node creation should roll back with default config failure, exists=%v err=%v", exists, err)
+	}
+}

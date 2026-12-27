@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/modules/account"
 	adminmod "gbcserver/source/internal/modules/admin"
 	"gbcserver/source/internal/modules/shop"
 	"gbcserver/source/internal/store"
@@ -348,33 +348,17 @@ func (s *Server) adminCreateUser(writer http.ResponseWriter, request *http.Reque
 	}
 
 	now := time.Now()
-	tx, err := s.DB.BeginTx(request.Context(), nil)
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户失败"})
-		return
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(request.Context(), `INSERT INTO users
-		(name,name_key,uuid,password_hash,email,email_key,status,join_date,online_time_ms,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,'active',?,0,?,?)`,
-		name, strings.ToLower(name), userUUID, string(passwordHash), email, strings.ToLower(email),
-		localSignDate(now, s.Config.SignTimezoneOffset), now.UnixMilli(), now.UnixMilli())
-	if err != nil {
+	err = s.account.CreateActiveUser(request.Context(), name, userUUID, string(passwordHash), email, localSignDate(now, s.Config.SignTimezoneOffset))
+	if errors.Is(err, account.ErrAccountAlreadyExists) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户名、邮箱或 UUID 已被使用"})
 		return
 	}
-	userID, err := result.LastInsertId()
 	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户失败"})
-		return
-	}
-	if _, err := tx.ExecContext(request.Context(), `INSERT INTO sign_accounts
-		(user_id,total_days,consecutive_days,last_sign,points,updated_at) VALUES(?,0,0,NULL,0,?)`, userID, now.UnixMilli()); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户积分账户失败"})
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户失败"})
+		if errors.Is(err, account.ErrPointsAccountCreate) {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户积分账户失败"})
+		} else {
+			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "创建用户失败"})
+		}
 		return
 	}
 	s.invalidateLeaderboardCache()
@@ -465,13 +449,12 @@ func (s *Server) adminGetUsers(writer http.ResponseWriter, ctx context.Context, 
 
 func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Context, method, name string) {
 	status := map[string]string{"activateUser": "active", "banUser": "banned", "unbanUser": "active"}[method]
-	result, err := s.DB.ExecContext(ctx, "UPDATE users SET status=?,updated_at=? WHERE name_key=?", status, time.Now().UnixMilli(), strings.ToLower(name))
+	updated, err := s.account.SetUserStatus(ctx, name, status)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户状态更新失败"})
 		return
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
+	if !updated {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
@@ -486,10 +469,8 @@ func (s *Server) adminSetUserStatus(writer http.ResponseWriter, ctx context.Cont
 func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context, name string) {
 	s.avatarUploadMu.Lock()
 	defer s.avatarUploadMu.Unlock()
-	var canonical string
-	var avatar sql.NullString
-	err := s.DB.QueryRowContext(ctx, "SELECT name, avatar_filename FROM users WHERE name_key=?", strings.ToLower(name)).Scan(&canonical, &avatar)
-	if errors.Is(err, sql.ErrNoRows) {
+	deleted, found, err := s.account.DeleteUser(ctx, name)
+	if errors.Is(err, account.ErrUserNotFound) || err == nil && !found {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
@@ -497,13 +478,8 @@ func (s *Server) adminDeleteUser(writer http.ResponseWriter, ctx context.Context
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除用户失败"})
 		return
 	}
-	if _, err := s.DB.ExecContext(ctx, "DELETE FROM users WHERE name_key=?", strings.ToLower(name)); err != nil {
-		log.Printf("[ADMIN] delete user %q failed: %v", canonical, err)
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "删除用户失败"})
-		return
-	}
-	cleanupPlayerAvatars(s.avatarDir, canonical, "", avatar.String)
-	s.sessions.DeleteUser(canonical)
+	cleanupPlayerAvatars(s.avatarDir, deleted.Username, "", deleted.AvatarFilename)
+	s.sessions.DeleteUser(deleted.Username)
 	s.invalidateLeaderboardCache()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "用户已删除"})
 }
@@ -514,24 +490,17 @@ func (s *Server) adminUpdateEmail(writer http.ResponseWriter, ctx context.Contex
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "邮箱格式不正确"})
 		return
 	}
-	emailKey := strings.ToLower(trimmedEmail)
-	var exists int
-	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email_key=? AND name_key<>?", emailKey, strings.ToLower(name)).Scan(&exists); err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新邮箱失败"})
-		return
-	}
-	if exists > 0 {
+	err := s.account.UpdateEmail(ctx, name, trimmedEmail)
+	if errors.Is(err, account.ErrEmailAlreadyInUse) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "该邮箱已被其他用户使用"})
 		return
 	}
-	result, err := s.DB.ExecContext(ctx, "UPDATE users SET email=?,email_key=?,updated_at=? WHERE name_key=?", trimmedEmail, emailKey, time.Now().UnixMilli(), strings.ToLower(name))
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新邮箱失败"})
+	if errors.Is(err, account.ErrUserNotFound) {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
+	if err != nil {
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "更新邮箱失败"})
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "邮箱更新成功"})
@@ -547,33 +516,21 @@ func (s *Server) changePassword(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": fmt.Sprintf("新密码长度必须为 %d-72 字节", pol.MinPasswordLength)})
 		return
 	}
-	var userID int64
-	var name, hash, status string
-	err := s.DB.QueryRowContext(request.Context(), "SELECT id,name,password_hash,status FROM users WHERE name_key=?", strings.ToLower(sessionUser)).Scan(&userID, &name, &hash, &status)
-	if errors.Is(err, sql.ErrNoRows) {
+	name, err := s.account.ChangePassword(request.Context(), sessionUser, oldPassword, newPassword)
+	if errors.Is(err, account.ErrUserNotFound) {
 		s.sessions.DeleteUser(sessionUser)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
 	}
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	if status != "active" {
+	if errors.Is(err, account.ErrUserInactive) {
 		s.sessions.DeleteUser(name)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	if bcryptCompare(oldPassword, hash) != nil {
+	if errors.Is(err, account.ErrInvalidPassword) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "原密码错误"})
 		return
 	}
-	newHash, err := bcryptHash(newPassword)
-	if err != nil {
-		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	_, err = s.DB.ExecContext(request.Context(), "UPDATE users SET password_hash=?,updated_at=? WHERE id=?", newHash, time.Now().UnixMilli(), userID)
 	if err != nil {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "服务器内部错误"})
 		return

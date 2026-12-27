@@ -250,14 +250,20 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		if effectiveDefault != nil {
 			isDefault = *effectiveDefault
 		}
-		created, err := st.Create(r.Context(), store.ServerRecord{
+		newServer := store.ServerRecord{
 			ServerID:     serverID,
 			Name:         strings.TrimSpace(input.Name),
 			Description:  description,
 			Enabled:      enabled,
 			SortOrder:    sortOrder,
 			AllowedCIDRs: normalizedCIDRs,
-		})
+		}
+		var created store.ServerRecord
+		if isDefault {
+			created, err = st.CreateAndSetDefault(r.Context(), newServer)
+		} else {
+			created, err = st.Create(r.Context(), newServer)
+		}
 		if err != nil {
 			status := http.StatusBadRequest
 			if !errors.Is(err, store.ErrServerAlreadyExists) && !errors.Is(err, store.ErrInvalidServerID) && !errors.Is(err, store.ErrInvalidServerName) {
@@ -265,9 +271,6 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, status, map[string]any{"success": false, "message": err.Error()})
 			return
-		}
-		if isDefault {
-			_ = s.configStore.Set(r.Context(), "serverID", created.ServerID)
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"success": true, "message": "服务器节点创建成功", "server": created})
 		return
@@ -427,13 +430,19 @@ func (s *Server) handleAdminServerUpdate(w http.ResponseWriter, r *http.Request,
 			existing.AllowedCIDRs = formatCIDRList(prefixes)
 		}
 	}
-	updated, err := st.Update(r.Context(), existing)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
-		return
-	}
+	var updated store.ServerRecord
 	if isDefault != nil && *isDefault {
-		_ = s.configStore.Set(r.Context(), "serverID", updated.ServerID)
+		updated, err = st.UpdateAndSetDefault(r.Context(), existing)
+	} else {
+		updated, err = st.Update(r.Context(), existing)
+	}
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrInvalidServerID) || errors.Is(err, store.ErrInvalidServerName) || errors.Is(err, store.ErrServerNotFound) {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]any{"success": false, "message": err.Error()})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "服务器节点已更新", "server": updated})
 }

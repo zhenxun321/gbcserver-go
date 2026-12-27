@@ -27,6 +27,12 @@ var (
 	ErrUserBanned = errors.New("账号已被封禁")
 	// ErrUserInactive 表示账号未激活。
 	ErrUserInactive = errors.New("账号未激活")
+	// ErrEmailAlreadyInUse 表示邮箱已被其他账户使用。
+	ErrEmailAlreadyInUse = errors.New("邮箱已被其他用户使用")
+	// ErrAccountAlreadyExists 表示账户名、邮箱或 UUID 已被使用。
+	ErrAccountAlreadyExists = errors.New("用户名、邮箱或 UUID 已被使用")
+	// ErrPointsAccountCreate 表示账户已写入但积分账户创建失败。
+	ErrPointsAccountCreate = errors.New("创建用户积分账户失败")
 )
 
 var (
@@ -60,6 +66,21 @@ type LoginOptions struct {
 type LoginResult struct {
 	SessionID string
 	Username  string
+}
+
+// RecoveryTarget 描述找回密码流程确认的账户与注册邮箱。
+// RecoveryTarget identifies the account and registered email for password recovery.
+type RecoveryTarget struct {
+	UserID   int64
+	Username string
+	Email    string
+}
+
+// DeletedUser 保存删除账户后清理会话和头像所需的信息。
+// DeletedUser holds the information required to clean up sessions and avatars after deletion.
+type DeletedUser struct {
+	Username       string
+	AvatarFilename string
 }
 
 // ProfileResult 描述玩家资料与跨服在线状态聚合结果。
@@ -205,6 +226,278 @@ func (s *Service) Logout(sessionID string) {
 		return
 	}
 	s.sessions.Delete(strings.TrimSpace(sessionID))
+}
+
+// RegisterVerified 创建已完成邮箱验证的待激活账户。
+// RegisterVerified creates a pending account after email verification.
+func (s *Service) RegisterVerified(ctx context.Context, username, uuid, passwordHash, email, joinDate string) error {
+	if s == nil || s.db == nil {
+		return ErrServiceNotInitialized
+	}
+	now := s.now().UnixMilli()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO users(name,name_key,uuid,password_hash,email,email_key,status,join_date,online_time_ms,created_at,updated_at)
+		VALUES(?,?,?,?,?,?, 'inactive', ?,0,?,?)`,
+		strings.TrimSpace(username), strings.ToLower(strings.TrimSpace(username)), strings.TrimSpace(uuid), passwordHash,
+		strings.TrimSpace(email), strings.ToLower(strings.TrimSpace(email)), joinDate, now, now)
+	return err
+}
+
+// CreateActiveUser 原子创建已激活账户及其积分账户。
+// CreateActiveUser atomically creates an active account and its points account.
+func (s *Service) CreateActiveUser(ctx context.Context, username, uuid, passwordHash, email, joinDate string) error {
+	if s == nil || s.db == nil {
+		return ErrServiceNotInitialized
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := s.now().UnixMilli()
+	result, err := tx.ExecContext(ctx, `INSERT INTO users
+		(name,name_key,uuid,password_hash,email,email_key,status,join_date,online_time_ms,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,'active',?,0,?,?)`,
+		strings.TrimSpace(username), strings.ToLower(strings.TrimSpace(username)), strings.TrimSpace(uuid), passwordHash,
+		strings.TrimSpace(email), strings.ToLower(strings.TrimSpace(email)), joinDate, now, now)
+	if err != nil {
+		return ErrAccountAlreadyExists
+	}
+	userID, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO sign_accounts(user_id,total_days,consecutive_days,last_sign,points,updated_at) VALUES(?,0,0,NULL,0,?)",
+		userID, now); err != nil {
+		return ErrPointsAccountCreate
+	}
+	return tx.Commit()
+}
+
+// ChangePassword 校验当前密码与账户状态后保存新密码，并返回规范账户名。
+// ChangePassword checks the current password and account state before storing the new password.
+func (s *Service) ChangePassword(ctx context.Context, username, currentPassword, newPassword string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", ErrServiceNotInitialized
+	}
+	var userID int64
+	var canonicalName, passwordHash, status string
+	err := s.reader().QueryRowContext(ctx,
+		"SELECT id,name,password_hash,status FROM users WHERE name_key=?",
+		strings.ToLower(strings.TrimSpace(username))).Scan(&userID, &canonicalName, &passwordHash, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrUserNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if status != "active" {
+		return canonicalName, ErrUserInactive
+	}
+	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(currentPassword)) != nil {
+		return canonicalName, ErrInvalidPassword
+	}
+	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return canonicalName, err
+	}
+	result, err := s.db.ExecContext(ctx,
+		"UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND password_hash=? AND status='active'",
+		string(newHash), s.now().UnixMilli(), userID, passwordHash)
+	if err != nil {
+		return canonicalName, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return canonicalName, err
+	}
+	if affected == 0 {
+		return canonicalName, ErrInvalidPassword
+	}
+	return canonicalName, nil
+}
+
+// RecordLogin 更新账户最近登录时间。
+// RecordLogin records the account's most recent login time.
+func (s *Service) RecordLogin(ctx context.Context, userID int64, at time.Time) error {
+	if s == nil || s.db == nil {
+		return ErrServiceNotInitialized
+	}
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE users SET last_login=?,updated_at=? WHERE id=?",
+		checkin.LocalTimestamp(at, s.timezoneOffsetHours), at.UnixMilli(), userID)
+	return err
+}
+
+// AvatarFilename 返回账户当前头像文件名。
+// AvatarFilename returns the account's current avatar filename.
+func (s *Service) AvatarFilename(ctx context.Context, username string) (string, bool, error) {
+	if s == nil || s.reader() == nil {
+		return "", false, ErrServiceNotInitialized
+	}
+	var filename sql.NullString
+	err := s.reader().QueryRowContext(ctx,
+		"SELECT avatar_filename FROM users WHERE name_key=?", strings.ToLower(strings.TrimSpace(username))).Scan(&filename)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !filename.Valid {
+		return "", true, nil
+	}
+	return filename.String, true, nil
+}
+
+// UpdateAvatar 更新账户头像文件名。
+// UpdateAvatar updates the account avatar filename.
+func (s *Service) UpdateAvatar(ctx context.Context, username, filename string) error {
+	if s == nil || s.db == nil {
+		return ErrServiceNotInitialized
+	}
+	result, err := s.db.ExecContext(ctx,
+		"UPDATE users SET avatar_filename=?,updated_at=? WHERE name_key=?",
+		filename, s.now().UnixMilli(), strings.ToLower(strings.TrimSpace(username)))
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// FindRecoveryTarget 按玩家名读取找回密码所需的账户信息。
+// FindRecoveryTarget loads the account details required for password recovery.
+func (s *Service) FindRecoveryTarget(ctx context.Context, username string) (RecoveryTarget, error) {
+	if s == nil || s.db == nil {
+		return RecoveryTarget{}, ErrServiceNotInitialized
+	}
+	var target RecoveryTarget
+	err := s.reader().QueryRowContext(ctx,
+		"SELECT id,name,email FROM users WHERE name_key=?", strings.ToLower(strings.TrimSpace(username))).
+		Scan(&target.UserID, &target.Username, &target.Email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RecoveryTarget{}, ErrUserNotFound
+	}
+	return target, err
+}
+
+// ResetPassword 更新与找回请求绑定的账户密码，并返回是否命中原账户。
+// ResetPassword updates the account password bound to a recovery request.
+func (s *Service) ResetPassword(ctx context.Context, userID int64, username, email, passwordHash string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, ErrServiceNotInitialized
+	}
+	var result sql.Result
+	var err error
+	if userID > 0 {
+		result, err = s.db.ExecContext(ctx,
+			"UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND email_key=?",
+			passwordHash, s.now().UnixMilli(), userID, strings.ToLower(strings.TrimSpace(email)))
+	} else {
+		result, err = s.db.ExecContext(ctx,
+			"UPDATE users SET password_hash=?,updated_at=? WHERE name_key=? AND email_key=?",
+			passwordHash, s.now().UnixMilli(), strings.ToLower(strings.TrimSpace(username)), strings.ToLower(strings.TrimSpace(email)))
+	}
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+// SetUserStatus 更新账户状态，并返回是否找到该账户。
+// SetUserStatus updates an account status and reports whether the account exists.
+func (s *Service) SetUserStatus(ctx context.Context, username, status string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, ErrServiceNotInitialized
+	}
+	result, err := s.db.ExecContext(ctx,
+		"UPDATE users SET status=?,updated_at=? WHERE name_key=?",
+		status, s.now().UnixMilli(), strings.ToLower(strings.TrimSpace(username)))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+// DeleteUser 删除账户并返回清理头像与会话所需的信息。
+// DeleteUser removes an account and returns the data needed for avatar and session cleanup.
+func (s *Service) DeleteUser(ctx context.Context, username string) (DeletedUser, bool, error) {
+	if s == nil || s.db == nil {
+		return DeletedUser{}, false, ErrServiceNotInitialized
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return DeletedUser{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	nameKey := strings.ToLower(strings.TrimSpace(username))
+	var deleted DeletedUser
+	err = tx.QueryRowContext(ctx,
+		"SELECT name,avatar_filename FROM users WHERE name_key=?", nameKey).
+		Scan(&deleted.Username, &deleted.AvatarFilename)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeletedUser{}, false, nil
+	}
+	if err != nil {
+		return DeletedUser{}, false, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM users WHERE name_key=?", nameKey); err != nil {
+		return DeletedUser{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return DeletedUser{}, false, err
+	}
+	return deleted, true, nil
+}
+
+// UpdateEmail 更新账户邮箱，并检查邮箱是否已被其他账户使用。
+// UpdateEmail changes an account email after checking that it is not used by another account.
+func (s *Service) UpdateEmail(ctx context.Context, username, email string) error {
+	if s == nil || s.db == nil {
+		return ErrServiceNotInitialized
+	}
+	nameKey := strings.ToLower(strings.TrimSpace(username))
+	cleanEmail := strings.TrimSpace(email)
+	emailKey := strings.ToLower(cleanEmail)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email_key=? AND name_key<>?", emailKey, nameKey).Scan(&exists); err != nil {
+		return err
+	}
+	if exists > 0 {
+		return ErrEmailAlreadyInUse
+	}
+	result, err := tx.ExecContext(ctx,
+		"UPDATE users SET email=?,email_key=?,updated_at=? WHERE name_key=?",
+		cleanEmail, emailKey, s.now().UnixMilli(), nameKey)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrUserNotFound
+	}
+	return tx.Commit()
 }
 
 // EnsureActiveUser 校验玩家处于 active 状态；若不存在或非活跃则清理其全部会话。

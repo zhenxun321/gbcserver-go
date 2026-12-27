@@ -251,6 +251,15 @@ func (s ServerStore) Ensure(ctx context.Context, serverID, name string) (ServerR
 
 // Create 新增一个服务器节点；若 server_id 已存在返回 ErrServerAlreadyExists。
 func (s ServerStore) Create(ctx context.Context, input ServerRecord) (ServerRecord, error) {
+	return s.create(ctx, input, false)
+}
+
+// CreateAndSetDefault 在同一事务中创建节点并切换默认服务器。
+func (s ServerStore) CreateAndSetDefault(ctx context.Context, input ServerRecord) (ServerRecord, error) {
+	return s.create(ctx, input, true)
+}
+
+func (s ServerStore) create(ctx context.Context, input ServerRecord, setDefault bool) (ServerRecord, error) {
 	if s.DB == nil {
 		return ServerRecord{}, errors.New("server store 未初始化")
 	}
@@ -269,7 +278,13 @@ func (s ServerStore) Create(ctx context.Context, input ServerRecord) (ServerReco
 		enabledInt = 1
 	}
 	now := s.nowMillis()
-	res, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return ServerRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO servers(server_id, name, description, enabled, sort_order, allowed_cidrs, created_at, updated_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
 		validID, validName, desc, enabledInt, input.SortOrder, cidrs, now, now)
@@ -282,6 +297,19 @@ func (s ServerStore) Create(ctx context.Context, input ServerRecord) (ServerReco
 	}
 	if affected == 0 {
 		return ServerRecord{}, ErrServerAlreadyExists
+	}
+	if setDefault {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO app_config(key, value, updated_at) VALUES('serverID', ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, validID, now); err != nil {
+			return ServerRecord{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ServerRecord{}, err
+	}
+	if setDefault {
+		NewConfigStore(s.DB, s.ReadDB).applyCacheUpdates(map[string]string{"serverID": validID})
 	}
 	return ServerRecord{
 		ServerID:     validID,
@@ -297,6 +325,15 @@ func (s ServerStore) Create(ctx context.Context, input ServerRecord) (ServerReco
 
 // Update 更新已有服务器节点的名称、描述、启用状态、排序及可选 IP 白名单。
 func (s ServerStore) Update(ctx context.Context, input ServerRecord) (ServerRecord, error) {
+	return s.update(ctx, input, "")
+}
+
+// UpdateAndSetDefault 在同一事务中更新节点并切换默认服务器。
+func (s ServerStore) UpdateAndSetDefault(ctx context.Context, input ServerRecord) (ServerRecord, error) {
+	return s.update(ctx, input, input.ServerID)
+}
+
+func (s ServerStore) update(ctx context.Context, input ServerRecord, defaultServerID string) (ServerRecord, error) {
 	if s.DB == nil {
 		return ServerRecord{}, errors.New("server store 未初始化")
 	}
@@ -315,7 +352,13 @@ func (s ServerStore) Update(ctx context.Context, input ServerRecord) (ServerReco
 		enabledInt = 1
 	}
 	now := s.nowMillis()
-	res, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return ServerRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 		UPDATE servers
 		SET name = ?, description = ?, enabled = ?, sort_order = ?, allowed_cidrs = ?, updated_at = ?
 		WHERE server_id = ?`,
@@ -330,12 +373,27 @@ func (s ServerStore) Update(ctx context.Context, input ServerRecord) (ServerReco
 	if affected == 0 {
 		return ServerRecord{}, ErrServerNotFound
 	}
-	rec, ok, err := s.Get(ctx, validID)
-	if err != nil {
+	if defaultServerID != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO app_config(key, value, updated_at) VALUES('serverID', ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, validID, now); err != nil {
+			return ServerRecord{}, err
+		}
+	}
+	var rec ServerRecord
+	var enabledValue int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT server_id, name, description, enabled, sort_order, allowed_cidrs, created_at, updated_at
+		FROM servers WHERE server_id = ?`, validID).
+		Scan(&rec.ServerID, &rec.Name, &rec.Description, &enabledValue, &rec.SortOrder, &rec.AllowedCIDRs, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
 		return ServerRecord{}, err
 	}
-	if !ok {
-		return ServerRecord{}, ErrServerNotFound
+	rec.Enabled = enabledValue != 0
+	if err := tx.Commit(); err != nil {
+		return ServerRecord{}, err
+	}
+	if defaultServerID != "" {
+		NewConfigStore(s.DB, s.ReadDB).applyCacheUpdates(map[string]string{"serverID": validID})
 	}
 	return rec, nil
 }
