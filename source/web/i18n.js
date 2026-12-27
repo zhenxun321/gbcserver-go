@@ -16,23 +16,42 @@
   let language = localStorage.getItem(storageKey) || detectedLanguage;
   if (language !== 'en' && language !== 'zh-CN') language = detectedLanguage;
 
+  const templateEntries = Object.entries(translations)
+    .filter(([template]) => template.includes('${') || /%[ds]/.test(template))
+    .map(([template, translated]) => {
+      const parts = template.split(/(\$\{[^}]+\}|%[ds])/g);
+      const staticText = parts
+        .filter(part => !part.startsWith('${') && !/^%[ds]$/.test(part))
+        .join('')
+        .replace(/\s+/g, '');
+      if (!staticText) return null;
+      const placeholders = parts.filter(part => part.startsWith('${') || /^%[ds]$/.test(part));
+      const matcher = new RegExp('^' + parts
+        .map(part => part.startsWith('${') || /^%[ds]$/.test(part)
+          ? '([\\s\\S]*?)'
+          : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('') + '$');
+      return { matcher, placeholders, translated, staticLen: staticText.length };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.staticLen - a.staticLen);
+
   function translate(value) {
     if (language !== 'en' || typeof value !== 'string') return value;
     const trimmed = value.trim();
+    if (!trimmed) return value;
     if (Object.prototype.hasOwnProperty.call(translations, trimmed)) {
       return value.replace(trimmed, translations[trimmed]);
     }
-    for (const [template, translated] of Object.entries(translations)) {
-      if (!template.includes('${') && !/%[ds]/.test(template)) continue;
-      const parts = template.split(/(\$\{[^}]+\}|%[ds])/g);
-      const placeholders = parts.filter(part => part.startsWith('${') || /^%[ds]$/.test(part));
-      const matcher = new RegExp('^' + parts
-        .map(part => part.startsWith('${') || /^%[ds]$/.test(part) ? '([\\s\\S]*?)' : part.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&'))
-        .join('') + '$');
-      const match = trimmed.match(matcher);
+    const normalized = trimmed.replace(/\s+/g, ' ');
+    if (normalized !== trimmed && Object.prototype.hasOwnProperty.call(translations, normalized)) {
+      return value.replace(trimmed, translations[normalized]);
+    }
+    for (const entry of templateEntries) {
+      const match = trimmed.match(entry.matcher) || (normalized !== trimmed ? normalized.match(entry.matcher) : null);
       if (!match) continue;
-      let output = translated;
-      for (let index = 0; index < placeholders.length; index++) {
+      let output = entry.translated;
+      for (let index = 0; index < entry.placeholders.length; index++) {
         output = output.replace(/\$\{[^}]+\}|%[ds]/, match[index + 1]);
       }
       return value.replace(trimmed, output);
