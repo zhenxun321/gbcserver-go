@@ -11,12 +11,8 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $modsRoot '..\..'))
 $distDir = Join-Path $repoRoot '目标文件\plugins\gbc-plugin\dist'
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-# 仅在命令行局部解析或自动拉取 Gradle，绝不修改任何用户/系统环境变量。
+# 仅在命令行局部解析或自动拉取固定版本的 Gradle，避免误用系统不兼容版本（如 Gradle 9.x），绝不修改任何用户/系统环境变量。
 function Resolve-GradleExecutable {
-    $existing = Get-Command gradle -ErrorAction SilentlyContinue
-    if ($existing) {
-        return $existing.Source
-    }
     $gradleHome = Join-Path $ToolchainRoot "gradle-$GradleVersion"
     $gradleBat = Join-Path $gradleHome 'bin\gradle.bat'
     if (Test-Path -LiteralPath $gradleBat -PathType Leaf) {
@@ -25,7 +21,7 @@ function Resolve-GradleExecutable {
     New-Item -ItemType Directory -Path $ToolchainRoot -Force | Out-Null
     $zipPath = Join-Path $ToolchainRoot "gradle-$GradleVersion-bin.zip"
     $downloadUrl = "https://services.gradle.org/distributions/gradle-$GradleVersion-bin.zip"
-    Write-Host "未检测到全局 Gradle，正在局部拉取 Gradle $GradleVersion（不注册系统环境变量）..."
+    Write-Host "正在局部拉取固定版本 Gradle $GradleVersion（不注册系统环境变量）..."
     Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing
     Expand-Archive -LiteralPath $zipPath -DestinationPath $ToolchainRoot -Force
     Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue

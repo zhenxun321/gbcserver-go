@@ -8,28 +8,24 @@ REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
 DIST_DIR="$REPO_ROOT/目标文件/plugins/gbc-plugin/dist"
 mkdir -p "$DIST_DIR"
 
-# 仅在命令行局部解析或自动拉取 Gradle，绝不修改任何用户/系统环境变量。
-if command -v gradle >/dev/null 2>&1; then
-  GRADLE_BIN="$(command -v gradle)"
-else
-  GRADLE_HOME="$TOOLCHAIN_ROOT/gradle-$GRADLE_VERSION"
-  GRADLE_BIN="$GRADLE_HOME/bin/gradle"
-  if [ ! -x "$GRADLE_BIN" ]; then
-    mkdir -p "$TOOLCHAIN_ROOT"
-    ZIP_PATH="$TOOLCHAIN_ROOT/gradle-$GRADLE_VERSION-bin.zip"
-    DOWNLOAD_URL="https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
-    echo "未检测到全局 Gradle，正在局部拉取 Gradle $GRADLE_VERSION（不注册系统环境变量）..."
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsSL "$DOWNLOAD_URL" -o "$ZIP_PATH"
-    elif command -v wget >/dev/null 2>&1; then
-      wget -qO "$ZIP_PATH" "$DOWNLOAD_URL"
-    else
-      echo "错误：需要 curl 或 wget 以自动拉取 Gradle。" >&2
-      exit 1
-    fi
-    unzip -q -o "$ZIP_PATH" -d "$TOOLCHAIN_ROOT"
-    rm -f "$ZIP_PATH"
+# 仅在命令行局部解析或自动拉取固定版本的 Gradle，避免误用系统不兼容版本（如 Gradle 9.x），绝不修改任何用户/系统环境变量。
+GRADLE_HOME="$TOOLCHAIN_ROOT/gradle-$GRADLE_VERSION"
+GRADLE_BIN="$GRADLE_HOME/bin/gradle"
+if [ ! -x "$GRADLE_BIN" ]; then
+  mkdir -p "$TOOLCHAIN_ROOT"
+  ZIP_PATH="$TOOLCHAIN_ROOT/gradle-$GRADLE_VERSION-bin.zip"
+  DOWNLOAD_URL="https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
+  echo "正在局部拉取固定版本 Gradle $GRADLE_VERSION（不注册系统环境变量）..."
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$DOWNLOAD_URL" -o "$ZIP_PATH"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$ZIP_PATH" "$DOWNLOAD_URL"
+  else
+    echo "错误：需要 curl 或 wget 以自动拉取 Gradle。" >&2
+    exit 1
   fi
+  unzip -q -o "$ZIP_PATH" -d "$TOOLCHAIN_ROOT"
+  rm -f "$ZIP_PATH"
 fi
 
 echo "使用 Gradle: $GRADLE_BIN"
