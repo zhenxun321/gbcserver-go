@@ -188,21 +188,27 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input struct {
-		Action       string `json:"action"`
-		ServerID     string `json:"serverId"`
-		Name         string `json:"name"`
-		Description  string `json:"description"`
-		Enabled      *bool  `json:"enabled"`
-		SortOrder    *int   `json:"sortOrder"`
-		IsDefault    *bool  `json:"isDefault"`
-		AllowedCIDRs string `json:"allowedCidrs"`
-		Transport    string `json:"transport"`
-		APIHost      string `json:"apiHost"`
-		Token        string `json:"token"`
+		Action       string  `json:"action"`
+		ServerID     string  `json:"serverId"`
+		Name         string  `json:"name"`
+		Description  *string `json:"description"`
+		Enabled      *bool   `json:"enabled"`
+		SortOrder    *int    `json:"sortOrder"`
+		IsDefault    *bool   `json:"isDefault"`
+		SetDefault   *bool   `json:"setDefault"`
+		AllowedCIDRs *string `json:"allowedCidrs"`
+		Transport    string  `json:"transport"`
+		APIHost      string  `json:"apiHost"`
+		Token        string  `json:"token"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求格式无效"})
 		return
+	}
+
+	effectiveDefault := input.IsDefault
+	if effectiveDefault == nil {
+		effectiveDefault = input.SetDefault
 	}
 
 	action := strings.ToLower(strings.TrimSpace(input.Action))
@@ -220,13 +226,17 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		normalizedCIDRs := ""
-		if strings.TrimSpace(input.AllowedCIDRs) != "" {
-			prefixes, cidrErr := ParseCIDRList(input.AllowedCIDRs)
+		if input.AllowedCIDRs != nil && strings.TrimSpace(*input.AllowedCIDRs) != "" {
+			prefixes, cidrErr := ParseCIDRList(*input.AllowedCIDRs)
 			if cidrErr != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "allowedCidrs 无效: " + cidrErr.Error()})
 				return
 			}
 			normalizedCIDRs = formatCIDRList(prefixes)
+		}
+		description := ""
+		if input.Description != nil {
+			description = strings.TrimSpace(*input.Description)
 		}
 		enabled := true
 		if input.Enabled != nil {
@@ -237,13 +247,13 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			sortOrder = *input.SortOrder
 		}
 		isDefault := false
-		if input.IsDefault != nil {
-			isDefault = *input.IsDefault
+		if effectiveDefault != nil {
+			isDefault = *effectiveDefault
 		}
 		created, err := st.Create(r.Context(), store.ServerRecord{
 			ServerID:     serverID,
 			Name:         strings.TrimSpace(input.Name),
-			Description:  strings.TrimSpace(input.Description),
+			Description:  description,
 			Enabled:      enabled,
 			SortOrder:    sortOrder,
 			AllowedCIDRs: normalizedCIDRs,
@@ -263,7 +273,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "update":
-		s.handleAdminServerUpdate(w, r, input.ServerID, input.Name, input.Description, input.Enabled, input.SortOrder, input.IsDefault, &input.AllowedCIDRs)
+		s.handleAdminServerUpdate(w, r, input.ServerID, input.Name, input.Description, input.Enabled, input.SortOrder, effectiveDefault, input.AllowedCIDRs)
 		return
 
 	case "delete":
@@ -353,10 +363,11 @@ func (s *Server) handleAdminServerItem(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Action       string  `json:"action"`
 		Name         string  `json:"name"`
-		Description  string  `json:"description"`
+		Description  *string `json:"description"`
 		Enabled      *bool   `json:"enabled"`
 		SortOrder    *int    `json:"sortOrder"`
 		IsDefault    *bool   `json:"isDefault"`
+		SetDefault   *bool   `json:"setDefault"`
 		AllowedCIDRs *string `json:"allowedCidrs"`
 	}
 	if strings.TrimSpace(string(rawBody)) != "" {
@@ -369,10 +380,14 @@ func (s *Server) handleAdminServerItem(w http.ResponseWriter, r *http.Request) {
 		s.handleAdminServerDelete(w, r, serverID)
 		return
 	}
-	s.handleAdminServerUpdate(w, r, serverID, input.Name, input.Description, input.Enabled, input.SortOrder, input.IsDefault, input.AllowedCIDRs)
+	effectiveDefault := input.IsDefault
+	if effectiveDefault == nil {
+		effectiveDefault = input.SetDefault
+	}
+	s.handleAdminServerUpdate(w, r, serverID, input.Name, input.Description, input.Enabled, input.SortOrder, effectiveDefault, input.AllowedCIDRs)
 }
 
-func (s *Server) handleAdminServerUpdate(w http.ResponseWriter, r *http.Request, rawServerID, name, description string, enabled *bool, sortOrder *int, isDefault *bool, allowedCIDRs *string) {
+func (s *Server) handleAdminServerUpdate(w http.ResponseWriter, r *http.Request, rawServerID, name string, description *string, enabled *bool, sortOrder *int, isDefault *bool, allowedCIDRs *string) {
 	serverID, err := store.ValidateServerID(rawServerID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
@@ -391,11 +406,8 @@ func (s *Server) handleAdminServerUpdate(w http.ResponseWriter, r *http.Request,
 	if strings.TrimSpace(name) != "" {
 		existing.Name = strings.TrimSpace(name)
 	}
-	if description != "" || strings.TrimSpace(description) == "" {
-		// 仅在显式提供非空值或完整更新时覆盖描述；保持现有值若未修改
-		if strings.TrimSpace(description) != "" {
-			existing.Description = strings.TrimSpace(description)
-		}
+	if description != nil {
+		existing.Description = strings.TrimSpace(*description)
 	}
 	if enabled != nil {
 		existing.Enabled = *enabled

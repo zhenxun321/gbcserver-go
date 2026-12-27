@@ -478,11 +478,6 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("announcementTitle 不能超过 120 个字符")
 		}
 		return trimmed, nil
-	case "announcementContent":
-		if len([]rune(trimmed)) > 4000 {
-			return "", errors.New("announcementContent 不能超过 4000 个字符")
-		}
-		return strings.TrimSpace(value), nil
 	case "announcementLevel":
 		level := strings.ToLower(trimmed)
 		if level == "" {
@@ -1033,8 +1028,10 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		credentialChange := changingPassword || changingUsername
 		if credentialChange {
+			s.syncAdminLockoutReset(r.Context())
+			pol := s.securityPolicy(r.Context())
 			failKey := s.adminRequestFailureKey(r)
-			if retryAfter := s.adminRetryAfter(failKey, time.Now()); retryAfter > 0 {
+			if retryAfter := s.adminRetryAfterWithPolicy(failKey, time.Now(), pol); retryAfter > 0 {
 				seconds := int(math.Ceil(retryAfter.Seconds()))
 				w.Header().Set("Retry-After", strconv.Itoa(seconds))
 				writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
@@ -1053,7 +1050,12 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 				_, _, passwordHash, _ = s.fallbackAdminConfig()
 			}
 			if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(currentPassword)) != nil {
-				s.recordAdminFailure(failKey, time.Now())
+				if blocked := s.recordAdminFailureWithPolicy(failKey, time.Now(), pol); blocked > 0 {
+					seconds := int(math.Ceil(blocked.Seconds()))
+					w.Header().Set("Retry-After", strconv.Itoa(seconds))
+					writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
+					return
+				}
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "当前管理员密码错误"})
 				return
 			}
@@ -1064,12 +1066,17 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			if strings.TrimSpace(totpSecret) != "" {
 				if strings.TrimSpace(currentTOTPCode) == "" || !s.consumeTOTPCode(r.Context(), totpSecret, currentTOTPCode, time.Now()) {
-					s.recordAdminFailure(failKey, time.Now())
+					if blocked := s.recordAdminFailureWithPolicy(failKey, time.Now(), pol); blocked > 0 {
+						seconds := int(math.Ceil(blocked.Seconds()))
+						w.Header().Set("Retry-After", strconv.Itoa(seconds))
+						writeJSON(w, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", seconds)})
+						return
+					}
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "已启用双重验证，当前 TOTP 验证码缺失或错误"})
 					return
 				}
 			}
-			s.clearAdminFailures(failKey)
+			s.clearAdminFailuresAll(failKey)
 		}
 
 		updates := make(map[string]string, len(input))
@@ -1119,12 +1126,12 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
 			return
 		}
+		if err := s.configStore.SetMany(r.Context(), updates); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存配置失败"})
+			return
+		}
 		statusConfigChanged := false
-		for key, value := range updates {
-			if err := s.configStore.Set(r.Context(), key, value); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "保存配置失败"})
-				return
-			}
+		for key := range updates {
 			if strings.HasPrefix(key, "status") {
 				s.invalidateServerStatusResponse()
 				if key == "statusMonitorInterval" || key == "statusMonitorEnabled" {

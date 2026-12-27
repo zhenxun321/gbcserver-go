@@ -154,6 +154,37 @@ func (s ConfigStore) Set(ctx context.Context, key, value string) error {
 	if err != nil {
 		return err
 	}
+	s.applyCacheUpdates(map[string]string{key: value})
+	return nil
+}
+
+// SetMany 在单一数据库事务中原子写入多个配置项，并同步刷新内存快照缓存。
+func (s ConfigStore) SetMany(ctx context.Context, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UnixMilli()
+	for key, value := range values {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_config(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, value, now); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.applyCacheUpdates(values)
+	return nil
+}
+
+func (s ConfigStore) applyCacheUpdates(updates map[string]string) {
+	if len(updates) == 0 {
+		return
+	}
 	cache := s.cache
 	if cache == nil && s.DB != nil {
 		if existing, ok := configCacheRegistry.Load(s.DB); ok {
@@ -163,17 +194,18 @@ func (s ConfigStore) Set(ctx context.Context, key, value string) error {
 	if cache != nil {
 		cache.loadMu.Lock()
 		if prev := cache.snap.Load(); prev != nil {
-			next := make(map[string]string, len(prev.values)+1)
+			next := make(map[string]string, len(prev.values)+len(updates))
 			for k, v := range prev.values {
 				next[k] = v
 			}
-			next[key] = value
+			for k, v := range updates {
+				next[k] = v
+			}
 			cache.snap.Store(&configSnapshot{values: next})
 		}
 		cache.version.Add(1)
 		cache.loadMu.Unlock()
 	}
-	return nil
 }
 
 func (s ConfigStore) SetDefaults(ctx context.Context, values map[string]string) error {

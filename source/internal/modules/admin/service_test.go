@@ -80,14 +80,20 @@ func TestAdminTypedConfigSnapshotUpdatesWithConfigVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap1.Shop.Enabled || snap1.Status.MonitorEnabled {
-		t.Fatalf("默认快照开关应为 false: %+v", snap1)
+	if !snap1.Shop.Enabled || !snap1.Status.MonitorEnabled || !snap1.Backup.Enabled {
+		t.Fatalf("默认快照开关应与运行时默认一致（true）: %+v", snap1)
+	}
+	if snap1.Security.AllowLegacyGetAPI {
+		t.Fatalf("默认 allowLegacyGetApi 应为 false: %+v", snap1)
 	}
 
-	if err := cfgStore.Set(ctx, "shopEnabled", "true"); err != nil {
+	if err := cfgStore.Set(ctx, "shopEnabled", "false"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfgStore.Set(ctx, "statusMonitorEnabled", "true"); err != nil {
+	if err := cfgStore.Set(ctx, "statusMonitorEnabled", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfgStore.Set(ctx, "allowLegacyGetApi", "true"); err != nil {
 		t.Fatal(err)
 	}
 	if err := cfgStore.Set(ctx, "dbBackupKeepCount", "14"); err != nil {
@@ -98,7 +104,7 @@ func TestAdminTypedConfigSnapshotUpdatesWithConfigVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !snap2.Shop.Enabled || !snap2.Status.MonitorEnabled || snap2.Backup.KeepCount != 14 {
+	if snap2.Shop.Enabled || snap2.Status.MonitorEnabled || !snap2.Security.AllowLegacyGetAPI || snap2.Backup.KeepCount != 14 {
 		t.Fatalf("配置更新后快照未刷新: %+v", snap2)
 	}
 }

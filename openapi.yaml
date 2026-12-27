@@ -4,7 +4,7 @@ info:
   version: 1.2.0
   description: >-
     GBC Server v1.2.0 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
-    默认采用 POST-only 模式（allowLegacyGetAPI=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
+    默认采用 POST-only 模式（allowLegacyGetApi=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
     Web（支持 HTTP/2）与内网统一插件端口（默认 127.0.0.1:18094，默认关闭旧版独立 18095 couponListen）使用独立 listener；
     统一插件 GBCPlugin 可通过内网 HTTP 接入，也可在显式开启 pluginPublicAccessEnabled=true 后经由 Web 端口的受控公网入口
     （默认 /plugin-api/*，默认强制 HTTPS 且禁止 URL query 传 token/session）接入，并采用握手就绪机制（/handshake 与 /heartbeat 动态心跳超时）。
@@ -39,7 +39,7 @@ paths:
     post:
       tags: [Web]
       summary: 读取公开开关与上传限制 / Read public feature switches and upload limits
-      description: 默认 POST-only；开启 allowLegacyGetAPI=true 时兼容 GET。
+      description: 默认 POST-only；开启 allowLegacyGetApi=true 时兼容 GET。
       responses:
         '200':
           description: '不含密钥的公开配置与上传限制。English: Public configuration and upload limits without secrets.'
@@ -120,7 +120,7 @@ paths:
   /api/admin/status:
     post:
       tags: [Admin]
-      summary: 查询管理员初始化状态（开启 allowLegacyGetAPI=true 时兼容 GET）
+      summary: 查询管理员初始化状态（开启 allowLegacyGetApi=true 时兼容 GET）
       description: 不返回管理员安全入口路径。
       responses:
         '200':
@@ -191,7 +191,7 @@ paths:
   /api/admin/security/lockouts:
     post:
       tags: [Admin]
-      summary: 查询或解除当前登录失败锁定列表（开启 allowLegacyGetAPI=true 时兼容 GET 查询）
+      summary: 查询或解除当前登录失败锁定列表（开启 allowLegacyGetApi=true 时兼容 GET 查询）
       security: [{ AdminSession: [] }]
       requestBody:
         required: false
@@ -615,7 +615,7 @@ paths:
     post:
       tags: [Admin]
       summary: 撤销指定第三方管理员 API 密钥
-      description: 仅限网页管理员会话（X-Admin-Session）调用，默认 POST-only（开启 allowLegacyGetAPI=true 时兼容 DELETE）。
+      description: 仅限网页管理员会话（X-Admin-Session）调用，默认 POST-only（开启 allowLegacyGetApi=true 时兼容 DELETE）。
       security: [{ AdminSession: [] }]
       parameters:
         - name: keyID
@@ -914,7 +914,7 @@ paths:
     post:
       tags: [Web]
       summary: 读取 Minecraft 服务器状态
-      description: 默认 POST-only；开启 allowLegacyGetAPI=true 时兼容 GET。当 statusMonitorEnabled=false 时返回 enabled=false、disabled=true 与空 servers 列表。
+      description: 默认 POST-only；开启 allowLegacyGetApi=true 时兼容 GET。当 statusMonitorEnabled=false 时返回 enabled=false、disabled=true 与空 servers 列表。
       responses:
         '200': { description: 状态探测结果或未启用提示 }
   /ports:
@@ -925,14 +925,14 @@ paths:
         '200': { description: 端口映射对象 }
     get:
       tags: [Web, Legacy]
-      summary: 读取端口映射（旧版兼容，需开启 allowLegacyGetAPI=true）
+      summary: 读取端口映射（旧版兼容，需开启 allowLegacyGetApi=true）
       responses:
         '200': { description: 端口映射对象 }
         '405': { description: 默认 POST-only 模式下拒绝 GET }
   /api:
     get:
       tags: [Legacy]
-      summary: 旧版 method 查询接口（需开启 allowLegacyGetAPI=true）
+      summary: 旧版 method 查询接口（需开启 allowLegacyGetApi=true）
       description: >-
         使用 query 参数 method 选择旧兼容操作。管理操作要求 X-Admin-Session
         或 session 参数；玩家操作使用 X-Web-Session。复杂请求优先使用 JSON POST。
@@ -1016,8 +1016,8 @@ paths:
         '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }
     get:
       tags: [Web]
-      summary: 检查 Webhook 可用性（旧版兼容，需开启 allowLegacyGetAPI=true）
-      description: '默认 POST-only 模式下拒绝 GET，仅在 allowLegacyGetAPI=true 且 portWebhookEnabled=true 时可用。'
+      summary: 检查 Webhook 可用性（旧版兼容，需开启 allowLegacyGetApi=true）
+      description: '默认 POST-only 模式下拒绝 GET，仅在 allowLegacyGetApi=true 且 portWebhookEnabled=true 时可用。'
       responses:
         '200': { description: '服务可用。English: Service is available.' }
         '404': { description: '线路端口更新 Webhook 未启用。English: The port update webhook is disabled.' }

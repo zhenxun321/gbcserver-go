@@ -61,7 +61,7 @@ public final class GBCEngine {
     private volatile int heartbeatIntervalSeconds = 30;
     private volatile boolean serverHandshaked = false;
 
-    private GBCDeliveryLedger ledger;
+    private volatile GBCDeliveryLedger ledger;
     private volatile Runnable cancelHeartbeatTask;
 
     private static final class PendingLogin {

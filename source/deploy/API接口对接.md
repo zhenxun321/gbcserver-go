@@ -12,9 +12,9 @@
 
 实际端口和插件 listener 地址保存在 `gbcserver/gbcserver.db` 的 `app_config` 表中，由顶层设置命令和管理员页面修改。Web listener 默认绑定 `0.0.0.0`（可在管理端改为 `webListenHost`，如反代后改为 `127.0.0.1`），支持 `httpPort=0` 关闭明文 HTTP、`redirectHTTPS` 308 跳转与 HTTPS HTTP/2 多路复用；内网插件 listener 只允许 loopback、RFC1918/IPv6 ULA 或 link-local IP 字面地址，且会检查 TCP 对端是否来自内网（可选配置 `pluginAllowedCIDRs` 进一步限定来源网段），不信任 `X-Forwarded-For`。插件端口绑定后进入「监听中 · 等待 MC 握手」状态，需与 `GBCPlugin` 完成 `/handshake` 或 `/heartbeat` 握手保活后才标记为就绪；支持动态心跳超时 `max(90s, 3×heartbeatIntervalSeconds)`，不经公网反向代理。
 
-> **请求方法说明（默认全面 POST）**：除 `GET /healthz`、`GET /api/admin/minecraft-items`、静态资源与页面外，其余所有 Web/API 与管理端接口默认仅接受 `POST`（`allowLegacyGetAPI=false`），同时支持旧版 `GET`/`PUT`/`DELETE` 仅在管理端显式开启 `allowLegacyGetAPI=true` 时生效。Session 默认仅通过 `X-Web-Session` / `X-Admin-Session` 请求头传递（`allowLegacyQuerySession=false`）。
+> **请求方法说明（默认全面 POST）**：除 `GET /healthz`、`GET /api/admin/minecraft-items`、静态资源与页面外，其余所有 Web/API 与管理端接口默认仅接受 `POST`（`allowLegacyGetApi=false`），同时支持旧版 `GET`/`PUT`/`DELETE` 仅在管理端显式开启 `allowLegacyGetApi=true` 时生效。Session 默认仅通过 `X-Web-Session` / `X-Admin-Session` 请求头传递（`allowLegacyQuerySession=false`）。
 >
-> **English:** Except for `GET /healthz`, `GET /api/admin/minecraft-items`, and static pages/assets, all Web and Admin API endpoints default to `POST`-only (`allowLegacyGetAPI=false`); legacy `GET`/`PUT`/`DELETE` methods require explicitly enabling `allowLegacyGetAPI=true`. Sessions are sent via `X-Web-Session` / `X-Admin-Session` headers by default (`allowLegacyQuerySession=false`).
+> **English:** Except for `GET /healthz`, `GET /api/admin/minecraft-items`, and static pages/assets, all Web and Admin API endpoints default to `POST`-only (`allowLegacyGetApi=false`); legacy `GET`/`PUT`/`DELETE` methods require explicitly enabling `allowLegacyGetApi=true`. Sessions are sent via `X-Web-Session` / `X-Admin-Session` headers by default (`allowLegacyQuerySession=false`).
 
 默认 TLS 证书链位于 `<data-dir>/server.pem`，私钥位于 `<data-dir>/server.key`。证书和私钥均有效时，HTTP 与 HTTPS 同时启动；缺少或无法识别证书时只启动 HTTP。替换证书后，可在管理员页面重新加载服务，或在 Windows PowerShell 运行 `.\gbcserver.exe reload`、在 Linux 运行 `./gbcserver reload`；自定义 `--data-dir` 时需传入同一目录。Linux 直接绑定 80/443 需要 root 或 `CAP_NET_BIND_SERVICE`；无该权限时可使用 `httpsport` 设置高位端口。
 
@@ -31,7 +31,7 @@ English: `{base}` refers to the Web/API base address.
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
 | `GET /healthz` | 无 | SQLite 可用时返回 `200 {"status":"ok"}`；数据库不可用时返回 `503`。 |
-| `POST /api/publicConfig` | 无 | 返回 `shopEnabled`、`statusMonitorEnabled`、`announcement`（玩家端弹出式公告：`active/version/level/title/content/startAt/endAt`）及网页上传大小、商品数量和请求体限制，不包含密钥。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
+| `POST /api/publicConfig` | 无 | 返回 `shopEnabled`、`statusMonitorEnabled`、`announcement`（玩家端弹出式公告：`active/version/level/title/content/startAt/endAt`）及网页上传大小、商品数量和请求体限制，不包含密钥。（兼容 `GET` 需开启 `allowLegacyGetApi`） |
 | `POST /api/webLogin` | 无 | 玩家网页登录。JSON `{ "username":"玩家名", "password":"口令" }`；成功返回 `success/session/username/message`。 |
 | `POST /api/webLogout` | Web session | 注销当前玩家 Web 会话。 |
 | `POST /api/userInfo` | Web session | 读取当前用户资料、积分、在线状态。Session 放在 `X-Web-Session`；可附 `username`，但必须和 session 用户相同。 |
@@ -44,8 +44,8 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/totp/begin` | 管理员 session | JSON 可选 `secret` 自定义 Base32 密钥，空值时随机生成；换绑已有密钥时还需 `currentCode`。密钥暂存于当前 session，确认验证码前不会写入配置。 |
 | `POST /api/admin/totp/confirm` | 管理员 session | 使用新验证码确认启用或换绑；换绑时当前验证码已在 begin 阶段验证。 |
 | `POST /api/admin/totp/disable` | 管理员 session | 使用管理员密码和当前验证码关闭双重验证。 |
-| `POST /api/admin/config` | 管理员 session | 读取或写入可编辑运行配置（JSON `{"action":"get"}` 或 `{"action":"save","values":{...}}`；兼容 `GET`/`PUT` 需开启 `allowLegacyGetAPI`）。读取时同步返回 `pluginListeners` 实时监听/握手/超时/告警状态；密码哈希、TOTP secret、SMTP 密码、Webhook 密钥/地址/请求头仅返回 `*Configured` 布尔状态。写入支持全量开关、安全边界、自动备份、运行日志轮转（`logMaxSizeMB` 1–500、`logMaxBackups` 0–100、`logMaxAgeDays` 1–365，保存即热生效）与告警参数；修改端口、入口、Webhook 路径或 listener 后需重新加载服务。 |
-| `POST /api/admin/security/lockouts` | 管理员 session | 查询或解除当前登录失败锁定列表（JSON `{"action":"list"}` 或 `{"action":"unlock","scope":"web|admin|all","key":"..."}`；兼容 `GET` 需开启 `allowLegacyGetAPI`）。 |
+| `POST /api/admin/config` | 管理员 session | 读取或写入可编辑运行配置（JSON `{"action":"get"}` 或 `{"action":"save","values":{...}}`；兼容 `GET`/`PUT` 需开启 `allowLegacyGetApi`）。读取时同步返回 `pluginListeners` 实时监听/握手/超时/告警状态；密码哈希、TOTP secret、SMTP 密码、Webhook 密钥/地址/请求头仅返回 `*Configured` 布尔状态。写入支持全量开关、安全边界、自动备份、运行日志轮转（`logMaxSizeMB` 1–500、`logMaxBackups` 0–100、`logMaxAgeDays` 1–365，保存即热生效）与告警参数；修改端口、入口、Webhook 路径或 listener 后需重新加载服务。 |
+| `POST /api/admin/security/lockouts` | 管理员 session | 查询或解除当前登录失败锁定列表（JSON `{"action":"list"}` 或 `{"action":"unlock","scope":"web|admin|all","key":"..."}`；兼容 `GET` 需开启 `allowLegacyGetApi`）。 |
 | `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。 |
 | `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP。 |
 | `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存配置，发送测试告警并返回目标 HTTP 状态码。 |
@@ -59,12 +59,12 @@ English: `{base}` refers to the Web/API base address.
 | `GET /api/admin/minecraft-items` | 管理员 session | 获取合并后的 Minecraft 物品库（优先插件同步/在线同步/内置物品库，并合并自定义物品与商城提示）。 |
 | `POST /api/admin/minecraft-items/sync` | 管理员 session | 传入 `{ "items":[...], "sourceDetail":"..." }` 手动导入，或传空对象在线拉取最新 Minecraft 物品库。 |
 | `POST /api/admin/minecraft-items/custom` | 管理员 session | JSON `{ "action":"add|remove", "itemId":"minecraft:diamond" }`；添加或移除自定义物品 ID（最多 2000 项）。 |
-| `POST /api/admin/servers` | 管理员 session | 多服节点管理：空 body 或 `{"action":"list"}` 列出节点、实时插件连接状态与公网/内网接入配置；支持 `action` 为 `create`、`update`、`delete`、`config-snippet`（生成对应节点 `GBCPlugin` 配置片段）。（兼容 `GET` 需开启 `allowLegacyGetAPI`） |
-| `POST /api/admin/servers/{serverID}` | 管理员 session | 更新或删除（`{"action":"delete"}`）指定多服节点配置（兼容 `GET`/`PUT`/`DELETE` 需开启 `allowLegacyGetAPI`）。 |
+| `POST /api/admin/servers` | 管理员 session | 多服节点管理：空 body 或 `{"action":"list"}` 列出节点、实时插件连接状态与公网/内网接入配置；支持 `action` 为 `create`、`update`、`delete`、`config-snippet`（生成对应节点 `GBCPlugin` 配置片段）。（兼容 `GET` 需开启 `allowLegacyGetApi`） |
+| `POST /api/admin/servers/{serverID}` | 管理员 session | 更新或删除（`{"action":"delete"}`）指定多服节点配置（兼容 `GET`/`PUT`/`DELETE` 需开启 `allowLegacyGetApi`）。 |
 | `POST /api/admin/plugin-tokens` | 管理员 session | JSON `{"action":"list"}` 列出令牌元数据与当前 `serverID`；`{"action":"issue","scope":"...","apiHost":"...","expiresAt":"..."}` 签发令牌并返回 `apiURL` 与一次性 secret。 |
-| `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session / API Key (`servers`) | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetAPI`）。 |
+| `POST /api/admin/plugin-tokens/{tokenID}` | 管理员 session / API Key (`servers`) | 撤销指定令牌（兼容 `DELETE` 需开启 `allowLegacyGetApi`）。 |
 | `POST /api/admin/api-keys` | 仅网页管理员 session | 第三方管理员 API 密钥管理：`{"action":"list"}` 列出密钥元数据、全局开关与 HTTPS 策略；`{"action":"issue","name":"...","scopes":[...],"allowedCidrs":"...","expiresAt":"..."}` 签发密钥并返回一次性明文；`{"action":"revoke","keyId":"..."}` 撤销密钥。超高危接口，始终禁止使用 API 密钥调用（返回 403）。 |
-| `POST /api/admin/api-keys/{keyID}` | 仅网页管理员 session | 撤销指定第三方管理员 API 密钥（兼容 `DELETE` 需开启 `allowLegacyGetAPI`；禁止 API 密钥调用）。 |
+| `POST /api/admin/api-keys/{keyID}` | 仅网页管理员 session | 撤销指定第三方管理员 API 密钥（兼容 `DELETE` 需开启 `allowLegacyGetApi`；禁止 API 密钥调用）。 |
 | `POST /api/admin/control` | 仅网页管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理（禁止 API 密钥调用）。 |
 | `POST /api/uploadAvatar` | Web session | 支持 `multipart/form-data`（`file` 或 `avatar` 字段，可选 `username`）与 JSON `{ "username":"玩家名", "avatar":"data:image/png|jpeg;base64,..." }`；Session 默认通过 `X-Web-Session` 传入（旧版 body `session` 需开启 `allowLegacyQuerySession`）。接受有效 PNG/JPG/JPEG，服务端强制缩放到最长边 256 像素并重编码，且单玩家仅保留 1 份头像文件。 |
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
