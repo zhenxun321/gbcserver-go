@@ -46,7 +46,8 @@ type ConfigSnapshot struct {
 
 // ShopConfigSnapshot 描述商城模块运行时开关快照。
 type ShopConfigSnapshot struct {
-	Enabled bool
+	Enabled           bool
+	EnabledConfigured bool
 }
 
 // MailConfigSnapshot 描述邮件服务模块运行时开关快照。
@@ -58,20 +59,27 @@ type MailConfigSnapshot struct {
 
 // StatusConfigSnapshot 描述状态监控模块运行时开关快照。
 type StatusConfigSnapshot struct {
-	MonitorEnabled     bool
-	PortWebhookEnabled bool
+	MonitorEnabled           bool
+	MonitorEnabledConfigured bool
+	PortWebhookEnabled       bool
 }
 
 // BackupConfigSnapshot 描述自动备份模块运行时快照。
 type BackupConfigSnapshot struct {
-	Enabled   bool
-	KeepCount int
+	Enabled                 bool
+	EnabledConfigured       bool
+	IntervalHours           int
+	IntervalHoursConfigured bool
+	KeepCount               int
+	KeepCountConfigured     bool
 }
 
 // UpdateConfigSnapshot 描述自动更新检测模块运行时快照。
 type UpdateConfigSnapshot struct {
-	Enabled       bool
-	IntervalHours int
+	Enabled                 bool
+	EnabledConfigured       bool
+	IntervalHours           int
+	IntervalHoursConfigured bool
 }
 
 // SecurityConfigSnapshot 描述安全开关运行时快照。
@@ -298,12 +306,20 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 	if err != nil {
 		return ConfigSnapshot{}, err
 	}
+	shopEnabled, shopEnabledSet := parseBoolConfigured(values["shopEnabled"], true)
+	statusEnabled, statusEnabledSet := parseBoolConfigured(values["statusMonitorEnabled"], true)
+	backupEnabled, backupEnabledSet := parseBoolConfigured(values["dbBackupEnabled"], true)
+	backupInterval, backupIntervalSet := parseIntConfigured(values["dbBackupIntervalHours"], 24, 1, 720)
+	backupKeepCount, backupKeepCountSet := parseIntConfigured(values["dbBackupKeepCount"], 7, 1, 365)
+	updateEnabled, updateEnabledSet := parseBoolConfigured(values["updateCheckEnabled"], true)
+	updateInterval, updateIntervalSet := parseIntConfigured(values["updateCheckIntervalHours"], 12, 1, 168)
 	snap := ConfigSnapshot{
 		Version:   ver,
 		LoadedAt:  time.Now(),
 		AdminPath: strings.TrimSpace(values["adminPath"]),
 		Shop: ShopConfigSnapshot{
-			Enabled: parseBoolDefault(values["shopEnabled"], true),
+			Enabled:           shopEnabled,
+			EnabledConfigured: shopEnabledSet,
 		},
 		Mail: MailConfigSnapshot{
 			Enabled: parseBoolDefault(values["mailEnabled"], false),
@@ -311,16 +327,23 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 			Port:    parseIntDefault(values["mailPort"], 465),
 		},
 		Status: StatusConfigSnapshot{
-			MonitorEnabled:     parseBoolDefault(values["statusMonitorEnabled"], true),
-			PortWebhookEnabled: parseBoolDefault(values["portWebhookEnabled"], false),
+			MonitorEnabled:           statusEnabled,
+			MonitorEnabledConfigured: statusEnabledSet,
+			PortWebhookEnabled:       parseBoolDefault(values["portWebhookEnabled"], false),
 		},
 		Backup: BackupConfigSnapshot{
-			Enabled:   parseBoolDefault(values["dbBackupEnabled"], true),
-			KeepCount: parseIntDefault(values["dbBackupKeepCount"], 7),
+			Enabled:                 backupEnabled,
+			EnabledConfigured:       backupEnabledSet,
+			IntervalHours:           backupInterval,
+			IntervalHoursConfigured: backupIntervalSet,
+			KeepCount:               backupKeepCount,
+			KeepCountConfigured:     backupKeepCountSet,
 		},
 		Update: UpdateConfigSnapshot{
-			Enabled:       parseBoolDefault(values["updateCheckEnabled"], true),
-			IntervalHours: parseIntDefault(values["updateCheckIntervalHours"], 12),
+			Enabled:                 updateEnabled,
+			EnabledConfigured:       updateEnabledSet,
+			IntervalHours:           updateInterval,
+			IntervalHoursConfigured: updateIntervalSet,
 		},
 		Security: SecurityConfigSnapshot{
 			WebLoginThrottleEnabled:  parseBoolDefault(values["webLoginThrottleEnabled"], true),
@@ -342,13 +365,21 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 }
 
 func parseBoolDefault(raw string, fallback bool) bool {
+	value, configured := parseBoolConfigured(raw, fallback)
+	if configured {
+		return value
+	}
+	return fallback
+}
+
+func parseBoolConfigured(raw string, fallback bool) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
-		return true
+		return true, true
 	case "0", "false", "no", "off":
-		return false
+		return false, true
 	default:
-		return fallback
+		return fallback, false
 	}
 }
 
@@ -358,4 +389,12 @@ func parseIntDefault(raw string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func parseIntConfigured(raw string, fallback, min, max int) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < min || n > max {
+		return fallback, false
+	}
+	return n, true
 }

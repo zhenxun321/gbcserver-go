@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GBC Server API
-  version: 1.2.0
+  version: 1.2.1
   description: >-
-    GBC Server v1.2.0 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
+    GBC Server v1.2.1 HTTP 契约。除 GET /healthz、GET /api/admin/minecraft-items 与静态资源外，所有 Web/Admin API
     默认采用 POST-only 模式（allowLegacyGetApi=false）；旧版 GET/PUT/DELETE 仅在显式开启兼容开关时可用。
     Web（支持 HTTP/2）与内网统一插件端口（默认 127.0.0.1:18094，默认关闭旧版独立 18095 couponListen）使用独立 listener；
     统一插件 GBCPlugin 可通过内网 HTTP 接入，也可在显式开启 pluginPublicAccessEnabled=true 后经由 Web 端口的受控公网入口
@@ -461,7 +461,8 @@ paths:
                 name: { type: string }
                 description: { type: string }
                 enabled: { type: boolean }
-                setDefault: { type: boolean }
+                setDefault: { type: boolean, description: 'true 时在同一事务中将节点设为默认服务器。English: Set the node as default in the same transaction when true.' }
+                isDefault: { type: boolean, description: '兼容字段，与 setDefault 等价。English: Compatibility alias for setDefault.' }
                 allowedCidrs: { type: string }
                 transport: { type: string, enum: [lan, public] }
                 apiHost: { type: string }
@@ -470,6 +471,7 @@ paths:
         '201': { description: 节点创建成功 }
         '400': { description: 参数无效或不允许删除最后一个节点 }
         '401': { description: 管理员会话无效 }
+        '500': { description: '节点或默认配置写入失败，事务已回滚。English: Node or default configuration write failed and the transaction was rolled back.' }
   /api/admin/servers/{serverID}:
     post:
       tags: [Admin]
@@ -491,13 +493,15 @@ paths:
                 name: { type: string }
                 description: { type: string }
                 enabled: { type: boolean }
-                setDefault: { type: boolean }
+                setDefault: { type: boolean, description: 'true 时在同一事务中将节点设为默认服务器。English: Set the node as default in the same transaction when true.' }
+                isDefault: { type: boolean, description: '兼容字段，与 setDefault 等价。English: Compatibility alias for setDefault.' }
                 allowedCidrs: { type: string }
       responses:
         '200': { description: 节点已更新或删除 }
         '400': { description: 参数无效或不允许删除最后一个节点 }
         '401': { description: 管理员会话无效 }
         '404': { description: 服务器节点不存在 }
+        '500': { description: '节点或默认配置写入失败，事务已回滚。English: Node or default configuration write failed and the transaction was rolled back.' }
   /api/admin/plugin-tokens:
     get:
       tags: [Admin]

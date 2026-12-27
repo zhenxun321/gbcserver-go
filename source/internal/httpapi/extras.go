@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -207,8 +206,7 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 	s.avatarUploadMu.Lock()
 	defer s.avatarUploadMu.Unlock()
 
-	var oldAvatar sql.NullString
-	_ = s.DB.QueryRowContext(r.Context(), "SELECT avatar_filename FROM users WHERE name_key=?", strings.ToLower(username)).Scan(&oldAvatar)
+	oldAvatar, _, _ := s.account.AvatarFilename(r.Context(), username)
 	randPart, err := randomFilename(ext)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
@@ -220,12 +218,12 @@ func (s *Server) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
 	}
-	if _, err := s.DB.ExecContext(r.Context(), "UPDATE users SET avatar_filename=?,updated_at=? WHERE name_key=?", name, time.Now().UnixMilli(), strings.ToLower(username)); err != nil {
+	if err := s.account.UpdateAvatar(r.Context(), username, name); err != nil {
 		_ = os.Remove(path)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "上传失败"})
 		return
 	}
-	cleanupPlayerAvatars(s.avatarDir, username, name, oldAvatar.String)
+	cleanupPlayerAvatars(s.avatarDir, username, name, oldAvatar)
 	s.invalidateLeaderboardCache()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "avatarUrl": "/avatars/" + name})
 }

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/httpapi"
 	"gbcserver/source/internal/imageutil"
 	"gbcserver/source/internal/legacyimport"
@@ -930,11 +931,17 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		pluginBridge.SetAlertHandler(handler.DispatchPluginAlert)
 		pluginBridge.SetUnlockAdminHandler(handler.ClearAllAdminFailures)
 	}
-	_ = handler.StartBackgroundWorkers(ctx)
+	workers := newWebWorkerCoordinator(handler)
+	if err := workers.Start(ctx); err != nil {
+		cliFprintln(os.Stderr, "启动后台任务失败:", err)
+		return 1
+	}
 	defer func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer stopCancel()
-		_ = handler.StopBackgroundWorkers(stopCtx)
+		if err := workers.Stop(stopCtx); err != nil {
+			cliFprintln(os.Stderr, "停止后台任务失败:", err)
+		}
 	}()
 	var certificate *tls.Certificate
 	loadedCertificate, err := tls.LoadX509KeyPair(*tlsCertFile, *tlsKeyFile)
@@ -952,6 +959,15 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		return 1
 	}
 	return 0
+}
+
+func newWebWorkerCoordinator(handler *httpapi.Server) *app.Coordinator {
+	return app.NewCoordinator(
+		app.Worker{Name: "status-monitor", Start: handler.StartStatusMonitor, Stop: handler.StopStatusMonitor},
+		app.Worker{Name: "background-cleanup", Start: func(ctx context.Context) error { handler.StartBackgroundCleanup(ctx); return nil }, Stop: handler.StopBackgroundCleanup},
+		app.Worker{Name: "update-checker", Start: func(ctx context.Context) error { handler.StartUpdateChecker(ctx); return nil }, Stop: handler.StopUpdateChecker},
+		app.Worker{Name: "db-backup-scheduler", Start: func(ctx context.Context) error { handler.StartDatabaseBackupScheduler(ctx); return nil }, Stop: handler.StopDatabaseBackupScheduler},
+	)
 }
 
 func embeddedStaticFS() fs.FS {

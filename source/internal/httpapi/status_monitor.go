@@ -43,15 +43,24 @@ var (
 )
 
 // StartStatusMonitor 在服务启动时立即采样，之后按配置间隔轮询状态目标。
-func (s *Server) StartStatusMonitor(ctx context.Context) {
+func (s *Server) StartStatusMonitor(ctx context.Context) error {
 	if s == nil || s.status == nil {
-		return
+		return errors.New("status service 未初始化")
 	}
-	_ = s.status.StartMonitor(ctx, statusmod.MonitorHooks{
+	return s.status.StartMonitor(ctx, statusmod.MonitorHooks{
 		IsEnabled: s.isStatusMonitorEnabled,
 		Interval:  s.statusMonitorInterval,
 		Sample:    s.sampleStatusTargets,
 	})
+}
+
+// StopStatusMonitor 停止状态监控 Worker 并等待其退出。
+// StopStatusMonitor stops the status monitor worker and waits for completion.
+func (s *Server) StopStatusMonitor(ctx context.Context) error {
+	if s == nil || s.status == nil {
+		return nil
+	}
+	return s.status.StopMonitor(ctx)
 }
 
 func (s *Server) statusMonitorRunning() bool {

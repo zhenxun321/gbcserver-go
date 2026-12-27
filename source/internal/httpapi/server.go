@@ -22,7 +22,6 @@ import (
 	"sync"
 	"time"
 
-	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/modules/account"
 	adminmod "gbcserver/source/internal/modules/admin"
@@ -236,7 +235,6 @@ type Server struct {
 	account                  *account.Service
 	admin                    *adminmod.Service
 	shop                     *shop.Service
-	workers                  *app.Coordinator
 	cleanupMu                sync.Mutex
 	cleanupStarted           bool
 	cleanupCancel            context.CancelFunc
@@ -395,28 +393,6 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		status:           statusmod.NewService(db, config.ReadDB, config.StatusCacheTTL, &http.Client{Transport: statusTransport}),
 		configStore:      store.NewConfigStore(db, config.ReadDB),
 	}
-	server.workers = app.NewCoordinator(
-		app.Worker{
-			Name:  "status-monitor",
-			Start: func(ctx context.Context) error { server.StartStatusMonitor(ctx); return nil },
-			Stop:  func(ctx context.Context) error { return server.status.StopMonitor(ctx) },
-		},
-		app.Worker{
-			Name:  "background-cleanup",
-			Start: func(ctx context.Context) error { server.StartBackgroundCleanup(ctx); return nil },
-			Stop:  func(ctx context.Context) error { return server.StopBackgroundCleanup(ctx) },
-		},
-		app.Worker{
-			Name:  "update-checker",
-			Start: func(ctx context.Context) error { server.StartUpdateChecker(ctx); return nil },
-			Stop:  func(ctx context.Context) error { return server.StopUpdateChecker(ctx) },
-		},
-		app.Worker{
-			Name:  "db-backup-scheduler",
-			Start: func(ctx context.Context) error { server.StartDatabaseBackupScheduler(ctx); return nil },
-			Stop:  func(ctx context.Context) error { return server.StopDatabaseBackupScheduler(ctx) },
-		},
-	)
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
@@ -428,28 +404,20 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	return server, nil
 }
 
-// StartBackgroundWorkers 通过 app.Coordinator 统一启动全部后台 Worker。
-func (s *Server) StartBackgroundWorkers(ctx context.Context) error {
-	if s == nil || s.workers == nil {
-		return nil
-	}
-	return s.workers.Start(ctx)
-}
-
-// StopBackgroundWorkers 按逆序（LIFO）优雅停止已启动的后台 Worker。
-func (s *Server) StopBackgroundWorkers(ctx context.Context) error {
-	if s == nil || s.workers == nil {
-		return nil
-	}
-	return s.workers.Stop(ctx)
-}
-
 // AdminConfigSnapshot 返回当前版本化的模块级强类型配置快照。
 func (s *Server) AdminConfigSnapshot(ctx context.Context) (adminmod.ConfigSnapshot, error) {
 	if s == nil || s.admin == nil {
 		return adminmod.ConfigSnapshot{}, adminmod.ErrServiceNotInitialized
 	}
 	return s.admin.LoadConfigSnapshot(ctx)
+}
+
+func (s *Server) runtimeConfigSnapshot(ctx context.Context) (adminmod.ConfigSnapshot, bool) {
+	if s == nil || s.admin == nil {
+		return adminmod.ConfigSnapshot{}, false
+	}
+	snapshot, err := s.admin.LoadConfigSnapshot(ctx)
+	return snapshot, err == nil
 }
 
 // readDB 返回并发只读连接池；测试或内存库未单独配置时自动回退到主连接 s.DB。
@@ -679,6 +647,9 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 }
 
 func (s *Server) isShopEnabled(ctx context.Context) bool {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Shop.EnabledConfigured {
+		return snapshot.Shop.Enabled
+	}
 	if s.DB != nil {
 		if value, exists, err := s.configStore.Get(ctx, "shopEnabled"); err == nil && exists {
 			if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(value)); parseErr == nil {
@@ -721,6 +692,9 @@ func (s *Server) isPortWebhookEnabled(ctx context.Context) bool {
 }
 
 func (s *Server) isStatusMonitorEnabled(ctx context.Context) bool {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Status.MonitorEnabledConfigured {
+		return snapshot.Status.MonitorEnabled
+	}
 	if s.DB != nil {
 		if value, exists, err := s.configStore.Get(ctx, "statusMonitorEnabled"); err == nil && exists {
 			if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(value)); parseErr == nil {
@@ -945,9 +919,7 @@ func (s *Server) handleAuthorize(writer http.ResponseWriter, request *http.Reque
 		}
 	}
 	loginAt := time.Now()
-	if _, err := s.DB.ExecContext(request.Context(),
-		"UPDATE users SET last_login = ?,updated_at = ? WHERE id = ?",
-		localSignTimestamp(loginAt, s.Config.SignTimezoneOffset), loginAt.UnixMilli(), userID); err != nil {
+	if err := s.account.RecordLogin(request.Context(), userID, loginAt); err != nil {
 		writePlain(writer, http.StatusOK, "服务器内部错误")
 		return
 	}

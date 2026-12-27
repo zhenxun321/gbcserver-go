@@ -24,10 +24,16 @@ const (
 )
 
 func (s *Server) dbBackupEnabled(ctx context.Context) bool {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Backup.EnabledConfigured {
+		return snapshot.Backup.Enabled
+	}
 	return s.isBoolConfigEnabled(ctx, "dbBackupEnabled", s.Config.DBBackupEnabled, s.Config.DBBackupEnabledExplicit, true)
 }
 
 func (s *Server) dbBackupIntervalHours(ctx context.Context) int {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Backup.IntervalHoursConfigured {
+		return snapshot.Backup.IntervalHours
+	}
 	if raw, ok, err := s.configStore.Get(ctx, "dbBackupIntervalHours"); err == nil && ok && strings.TrimSpace(raw) != "" {
 		if hours, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && hours >= 1 && hours <= 720 {
 			return hours
@@ -43,6 +49,9 @@ func (s *Server) dbBackupIntervalHours(ctx context.Context) int {
 }
 
 func (s *Server) dbBackupKeepCount(ctx context.Context) int {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Backup.KeepCountConfigured {
+		return snapshot.Backup.KeepCount
+	}
 	if raw, ok, err := s.configStore.Get(ctx, "dbBackupKeepCount"); err == nil && ok && strings.TrimSpace(raw) != "" {
 		if count, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && count >= 1 && count <= 365 {
 			return count

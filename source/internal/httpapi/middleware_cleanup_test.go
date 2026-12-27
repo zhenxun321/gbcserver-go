@@ -27,6 +27,15 @@ func openMiddlewareTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
+func TestStatusMonitorStartupFailureIsReturned(t *testing.T) {
+	server, _ := testServer(t)
+	server.status = nil
+
+	if err := server.StartStatusMonitor(context.Background()); err == nil {
+		t.Fatal("expected status monitor startup error")
+	}
+}
+
 func TestMiddlewareSecurityHeadersAndSanitizedAccessLog(t *testing.T) {
 	db := openMiddlewareTestDB(t)
 
@@ -214,13 +223,11 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 			len(server.verifications), len(server.adminFailures), server.admin.TOTPEnrollmentCount(), server.status.CachedTargetCount(), server.rateLimiter.Len())
 	}
 
-	// 验证全部后台 Worker（status/cleanup/update/backup）可通过 Coordinator 统一启停并无泄漏退出。
+	// 验证后台清理 Worker 可幂等启停并清理过期会话。
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server.sessions.Put("bg-expired", "charlie", time.Now().Add(-time.Second))
-	if err := server.StartBackgroundWorkers(ctx); err != nil {
-		t.Fatalf("StartBackgroundWorkers failed: %v", err)
-	}
+	server.StartBackgroundCleanup(ctx)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -234,16 +241,13 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 	}
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stopCancel()
-	if err := server.StopBackgroundWorkers(stopCtx); err != nil {
-		t.Fatalf("StopBackgroundWorkers failed: %v", err)
+	if err := server.StopBackgroundCleanup(stopCtx); err != nil {
+		t.Fatalf("StopBackgroundCleanup failed: %v", err)
 	}
-	// 验证停止后各 Worker 均可幂等重启并再次优雅停止。
-	if err := server.StartBackgroundWorkers(ctx); err != nil {
-		t.Fatalf("re-StartBackgroundWorkers failed: %v", err)
-	}
+	server.StartBackgroundCleanup(ctx)
 	stopCtx2, stopCancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stopCancel2()
-	if err := server.StopBackgroundWorkers(stopCtx2); err != nil {
-		t.Fatalf("re-StopBackgroundWorkers failed: %v", err)
+	if err := server.StopBackgroundCleanup(stopCtx2); err != nil {
+		t.Fatalf("re-StopBackgroundCleanup failed: %v", err)
 	}
 }

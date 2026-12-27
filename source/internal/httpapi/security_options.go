@@ -289,10 +289,16 @@ func (s *Server) allowPOSTOrLegacy(w http.ResponseWriter, r *http.Request, legac
 }
 
 func (s *Server) updateCheckEnabled(ctx context.Context) bool {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Update.EnabledConfigured {
+		return snapshot.Update.Enabled
+	}
 	return s.isBoolConfigEnabled(ctx, "updateCheckEnabled", s.Config.UpdateCheckEnabled, s.Config.UpdateCheckEnabledExplicit, true)
 }
 
 func (s *Server) updateCheckInterval(ctx context.Context) time.Duration {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Update.IntervalHoursConfigured {
+		return time.Duration(snapshot.Update.IntervalHours) * time.Hour
+	}
 	if s.DB != nil {
 		if raw, exists, err := s.configStore.Get(ctx, "updateCheckIntervalHours"); err == nil && exists && strings.TrimSpace(raw) != "" {
 			if hours, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && hours >= 1 && hours <= 168 {
