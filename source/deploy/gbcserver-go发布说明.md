@@ -6,19 +6,25 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [架构] **模块化单体演进（第一阶段）**：保留单二进制、纯 Go 零 CGO 与 SQLite 单体部署形态，新增独立业务模块 `internal/modules/shop` 与 `internal/modules/status`；HTTP 接口路径、插件协议与 SQLite Schema 完全向后兼容，无破坏性变更。
-  - **Shop / Coupon 模块统一**：将商品目录缓存、库存原子扣减、购买事务、兑换码生成/管理与核销幂等逻辑抽离至 `internal/modules/shop.Service`，网页管理端与 Minecraft 插件服务共享同一套核销、跨服隔离与 `requestId` 幂等核心，消除重复实现并移除 `httpapi.Server` 中的商城全局状态字段。
-  - **Status 监控模块独立**：将服务器状态探测目标缓存、全量响应 JSON 缓存、并发请求合并（singleflight）、历史采样压缩查询与后台轮询告警 Worker 生命周期完整抽离至 `internal/modules/status.Service`，移除 `httpapi.Server` 中全部 11 个状态监控字段，支持独立启停与配置热更新测试。
-- [工程] **自动化 CI 质量门禁与业务不变量测试安全网**：新增 `.github/workflows/ci.yml`（覆盖 `gofmt`、`go vet`、全量 `go test`、核心模块 `-race` 竞态测试、零 CGO 编译、前端 JS 语法与 I18N 全覆盖门禁，以及按路径触发的插件/模组构建）；补齐商城并发库存原子性、兑换码 `requestId` 幂等/跨服隔离、签到积分与排行榜一致性、管理员/玩家会话隔离、历史 Schema 顺序迁移与备份 ZIP 导出/恢复完整性等自动化回归测试。
-- [规范] **长期维护架构边界入库**：更新 `CONTRIBUTING.md`，明确禁止向全局 `httpapi.Server` 堆叠跨业务状态、数据表所有权、缓存归属与 Worker 生命周期规范。
+- [架构] **模块化单体演进（阶段 0 ~ 阶段 4 全面落地）**：保留单二进制、纯 Go 零 CGO 与 SQLite 单体部署形态，HTTP 接口路径、插件协议与 SQLite Schema 完全向后兼容，无破坏性变更：
+  - **Shop / Coupon 模块统一（`internal/modules/shop`）**：将商品目录缓存、库存原子扣减、购买事务、兑换码生成/管理与核销幂等逻辑抽离至 `shop.Service`，网页管理端与 Minecraft 插件服务共享同一套核销、跨服隔离与 `requestId` 幂等核心。
+  - **Status 监控模块独立（`internal/modules/status`）**：将探测目标缓存、响应 JSON 缓存、并发合并（singleflight）、历史采样压缩查询与后台轮询告警 Worker 完整下沉至 `status.Service`，支持独立启停与配置热更新。
+  - **Checkin 与 Account 模块独立（`internal/modules/checkin`、`internal/modules/account`）**：抽离每日签到、连续奖励曲线与排行榜 20 秒缓存/singleflight，以及玩家网页登录、登出、多服在线状态资料与会话存储。
+  - **Admin 与统一 Worker 编排（`internal/modules/admin`、`internal/app`）**：抽离隔离管理员会话、TOTP 绑定单源 TTL 状态与按版本号增量刷新的强类型 `ConfigSnapshot`；新增 `app.Coordinator` 与 `app.RuntimeBridge`，统一编排全部 4 个后台 Worker（状态监控、定期清理、更新检测、自动备份）的顺序启动、失败回滚与逆序优雅停止。
+- [契约] **跨端共享协议测试向量（`contracts/`）**：新增 `contracts/protocol_vectors.json` 与 `scripts/check-contracts.cjs`，覆盖签到奖励曲线、同日重复拒绝、Web/Admin 会话隔离、多服兑换码 `requestId` 幂等与跨服隔离，由 Go 侧与 Cloudflare 侧单测共同消费并接入 CI 门禁。
+- [修复] **Linux 管理通道超长路径兼容**：在 `cmd/gbcserver` 中兼容 Linux `sockaddr_un.sun_path`（108 字节）内核路径长度限制，数据目录较深时自动回退至临时目录哈希 Socket 路径。
+- [工程] **自动化 CI 质量门禁与业务不变量测试安全网**：新增 `.github/workflows/ci.yml`（覆盖 `gofmt`、`go vet`、全量 `go test`、核心模块 `-race` 竞态测试、零 CGO 编译、前端 JS 语法、I18N 与契约门禁，以及按路径触发的插件/模组构建）；更新 `CONTRIBUTING.md` 固化模块化单体边界。
 
 ## Changelog
 
-- [Architecture] **Modular Monolith Evolution (Phase 0 & Phase 1)**: Preserves single-binary, pure-Go (`CGO_ENABLED=0`), and SQLite deployment with zero breaking changes to HTTP APIs, plugin protocols, or database schemas while introducing dedicated `internal/modules/shop` and `internal/modules/status` domain modules:
-  - **Unified Shop & Coupon Module**: Extracted item catalog caching, atomic stock/point purchase transactions, coupon management, and `requestId`-idempotent redemption into `internal/modules/shop.Service`. Both web handlers and the Minecraft plugin service now share a single redemption core with server isolation, removing duplicated logic and shop state fields from `httpapi.Server`.
-  - **Independent Status Module & Worker Lifecycle**: Extracted target/response caching, singleflight probe deduplication, sample compaction/history queries, and the background monitor/alert worker lifecycle into `internal/modules/status.Service`, removing all 11 status fields from `httpapi.Server` and enabling isolated worker lifecycle testing.
-- [Engineering] **GitHub Actions CI Gate & Business-Invariant Test Safety Net**: Added `.github/workflows/ci.yml` enforcing `gofmt`, `go vet`, full `go test`, `-race` checks on core modules, zero-CGO build verification, frontend JS syntax + I18N checks, and path-filtered plugin/mod builds. Added automated invariant tests covering concurrent stock purchases, coupon `requestId` idempotency and cross-server isolation, check-in/leaderboard consistency, admin/player session isolation, legacy schema upgrades, and backup ZIP export/restore integrity.
-- [Docs] **Long-Term Maintenance Rules**: Updated `CONTRIBUTING.md` with modular-monolith boundaries for module isolation, data ownership, cache ownership, and worker lifecycles.
+- [Architecture] **Modular Monolith Evolution (Phases 0–4 Complete)**: Preserves single-binary, pure-Go (`CGO_ENABLED=0`), and SQLite deployment with zero breaking changes to HTTP APIs, plugin protocols, or database schemas:
+  - **Unified Shop & Coupon Module (`internal/modules/shop`)**: Extracted item catalog caching, atomic stock/point purchase transactions, coupon management, and `requestId`-idempotent redemption into `shop.Service`, shared by both web handlers and the Minecraft plugin service with cross-server isolation.
+  - **Independent Status Module (`internal/modules/status`)**: Extracted target/response caching, singleflight probe deduplication, sample compaction/history queries, and the background monitor/alert worker lifecycle into `status.Service`.
+  - **Check-in & Account Modules (`internal/modules/checkin`, `internal/modules/account`)**: Extracted daily check-ins, streak reward curves, 20s leaderboard caching/singleflight, and player web login/logout/profile/session management.
+  - **Admin & Unified Worker Coordination (`internal/modules/admin`, `internal/app`)**: Extracted isolated admin sessions, single-source TOTP enrollment TTL state, and versioned typed `ConfigSnapshot`; introduced `app.Coordinator` and `app.RuntimeBridge` to manage ordered startup, rollback, and LIFO graceful shutdown across all 4 background workers (status monitor, cleanup, update checker, DB backup scheduler).
+- [Contracts] **Cross-Edition Protocol Vectors (`contracts/`)**: Added `contracts/protocol_vectors.json` and `scripts/check-contracts.cjs` covering check-in rewards, repeat rejection, Web/Admin session isolation, and multi-server coupon `requestId` idempotency, consumed by both Go and Cloudflare test suites and enforced in CI.
+- [Fix] **Linux Control Socket Path Limit**: Added automatic hashed temporary Unix socket fallback in `cmd/gbcserver` when a deep data directory path would exceed Linux's 108-byte `sockaddr_un.sun_path` limit.
+- [Engineering] **GitHub Actions CI Gate & Invariant Test Safety Net**: Added `.github/workflows/ci.yml` enforcing `gofmt`, `go vet`, full `go test`, `-race` checks on core modules, zero-CGO builds, frontend JS syntax, I18N and contract checks, and path-filtered plugin/mod builds; updated `CONTRIBUTING.md` with modular-monolith boundaries.
 
 ## 安装与启动
 
