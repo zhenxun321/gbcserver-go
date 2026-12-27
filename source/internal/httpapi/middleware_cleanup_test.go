@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	adminmod "gbcserver/source/internal/modules/admin"
 	"gbcserver/source/internal/store"
 )
 
@@ -189,10 +190,8 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 	server.adminFailures["recent-ip"] = adminFailure{count: 2, windowAt: now.Add(-2 * time.Minute)}
 	server.failureMu.Unlock()
 
-	server.adminTOTPEnrollMu.Lock()
-	server.adminTOTPEnrollments["old-sess"] = adminTOTPEnrollment{Secret: "OLD", ExpiresAt: now.Add(-time.Minute)}
-	server.adminTOTPEnrollments["new-sess"] = adminTOTPEnrollment{Secret: "NEW", ExpiresAt: now.Add(time.Minute)}
-	server.adminTOTPEnrollMu.Unlock()
+	server.admin.PutTOTPEnrollment("old-sess", adminmod.TOTPEnrollment{Secret: "OLD", ExpiresAt: now.Add(-time.Minute)})
+	server.admin.PutTOTPEnrollment("new-sess", adminmod.TOTPEnrollment{Secret: "NEW", ExpiresAt: now.Add(time.Minute)})
 
 	server.status.SetCachedTargetWithExpiry("old-srv", map[string]any{"online": true}, now.Add(-time.Minute))
 	server.status.SetCachedTargetWithExpiry("new-srv", map[string]any{"online": true}, now.Add(time.Minute))
@@ -210,16 +209,18 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 	if server.sessions.Len() != 1 || server.adminSessions.Len() != 1 {
 		t.Fatalf("expected 1 active web and 1 active admin session, got web=%d admin=%d", server.sessions.Len(), server.adminSessions.Len())
 	}
-	if len(server.verifications) != 1 || len(server.adminFailures) != 2 || len(server.adminTOTPEnrollments) != 1 || server.status.CachedTargetCount() != 1 || server.rateLimiter.Len() != 1 {
+	if len(server.verifications) != 1 || len(server.adminFailures) != 2 || server.admin.TOTPEnrollmentCount() != 1 || server.status.CachedTargetCount() != 1 || server.rateLimiter.Len() != 1 {
 		t.Fatalf("unexpected remaining state sizes: verifications=%d failures=%d totp=%d status=%d buckets=%d",
-			len(server.verifications), len(server.adminFailures), len(server.adminTOTPEnrollments), server.status.CachedTargetCount(), server.rateLimiter.Len())
+			len(server.verifications), len(server.adminFailures), server.admin.TOTPEnrollmentCount(), server.status.CachedTargetCount(), server.rateLimiter.Len())
 	}
 
-	// 验证后台定时清理循环可自动清除过期会话并随 context 退出。
+	// 验证全部后台 Worker（status/cleanup/update/backup）可通过 Coordinator 统一启停并无泄漏退出。
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server.sessions.Put("bg-expired", "charlie", time.Now().Add(-time.Second))
-	server.StartBackgroundCleanup(ctx)
+	if err := server.StartBackgroundWorkers(ctx); err != nil {
+		t.Fatalf("StartBackgroundWorkers failed: %v", err)
+	}
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -230,5 +231,19 @@ func TestPruneExpiredStateAndBackgroundCleanup(t *testing.T) {
 	}
 	if server.sessions.Len() != 1 {
 		t.Fatalf("background cleanup did not prune expired session in time, remaining=%d", server.sessions.Len())
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := server.StopBackgroundWorkers(stopCtx); err != nil {
+		t.Fatalf("StopBackgroundWorkers failed: %v", err)
+	}
+	// 验证停止后各 Worker 均可幂等重启并再次优雅停止。
+	if err := server.StartBackgroundWorkers(ctx); err != nil {
+		t.Fatalf("re-StartBackgroundWorkers failed: %v", err)
+	}
+	stopCtx2, stopCancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel2()
+	if err := server.StopBackgroundWorkers(stopCtx2); err != nil {
+		t.Fatalf("re-StopBackgroundWorkers failed: %v", err)
 	}
 }

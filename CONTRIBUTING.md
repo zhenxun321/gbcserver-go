@@ -9,10 +9,12 @@
 - **内嵌前端唯一真源**：`source/web/` 与 `source/web/embed.go`（直接通过 `go:embed` 嵌入，不维护第二份网页副本）。
   - 新增前端静态资源时，须同步更新 `source/web/embed.go` 的 `go:embed` 清单；若属于受保护的管理端脚本/样式，必须同步加入 `isProtectedAdminAsset`。
   - `source/web/images/logo.png` 为程序内嵌 logo；`source/web/images/readme-login.png` 与 `logo-readme.png` 仅供 README 展示，不嵌入二进制。
+- **共享协议契约**：`contracts/protocol_vectors.json` 保存 Go、Cloudflare Workers 与 Java 插件/模组三端共享的协议与业务不变量测试向量，由 `scripts/check-contracts.cjs` 与 `source/internal/httpapi/contracts_vectors_test.go` 自动校验。
 - **统一游戏插件/模组**：共享核心与 Bukkit/Sponge 适配器位于 `plugins/gbc-plugin/`（Maven 构建），Fabric/Forge/NeoForge 模组适配器位于 `plugins/gbc-plugin-mods/`（Gradle 构建，直接复用 `plugins/gbc-plugin/core`）。按平台与版本分包发布 **9 个独立 JAR**：Bukkit/Spigot/Paper/Purpur/Leaves/Folia `1.13–26.4.1`、Legacy Bukkit/Spigot/Paper `1.8.8–1.12.2`、SpongeAPI 7 `1.12.2`、SpongeAPI 8 `1.16.5`、SpongeAPI 14 `1.21.4`、Fabric `1.20.1`、Fabric `1.21.1`、Forge `1.20.1`、NeoForge `1.21.1`。自 `v1.0.9` 起仅维护并提供统一插件，不再新增或恢复旧版双插件（`WhiteListSync` / `CouponPlugin`）。
 - **用户文档与接口契约**：
   - `README.md` / `README.en.md`
   - `openapi.yaml`
+  - `contracts/README.md` / `contracts/protocol_vectors.json`
   - `source/deploy/部署说明.md`
   - `source/deploy/API接口对接.md`
   - `source/deploy/gbcserver-go发布说明.md`
@@ -46,15 +48,17 @@
    - 严禁提交运行数据、凭据或密钥（`config.json`、`*.db`、`*.sqlite`、`server.key`、`server.pem`、`*.pfx`、`avatars/`、`source/web/items/`）。
    - 严禁提交本地构建缓存、临时测试目录或仅用于内部运维/交接的文档（已在 `.gitignore` 中排除）。
 6. **模块化单体演进与代码边界规则（自 `v1.2.0` 起强制执行）**：
+   - **模块划分**：业务域位于 `source/internal/modules/`（`shop`、`status`、`checkin`、`account`、`admin`），启动编排与统一 Worker 生命周期位于 `source/internal/app/`，共享跨端协议测试向量位于 `contracts/`。
    - **禁止扩大全局耦合**：新业务必须归属到明确模块（`source/internal/modules/<domain>`），**禁止**向全局 `httpapi.Server` 继续添加跨业务的缓存、锁、计数器或定时器字段。
    - **单一业务真源与依赖方向**：HTTP Handler 与插件协议 Handler 仅负责协议适配、参数解析与错误映射，不承载跨入口重复的复杂业务规则（例如网页与插件兑换码核销统一复用 `internal/modules/shop.Service`）；禁止模块间循环依赖或直接导入其他模块内部实现。
    - **数据与事务边界**：每张核心业务表应有明确归属模块；跨表或跨模块写操作必须在单个 SQLite 事务中原子完成；多服务器数据在查询与写入两侧均须校验 `serverID`。
-   - **缓存与后台任务边界**：缓存归属对应业务模块并明确 Key、TTL 与失效条件（不能作为唯一数据真源）；后台 Worker 必须接受可取消 `context.Context`、支持幂等启停与优雅退出，并可脱离完整 HTTP Server 独立单测。
-   - **CI 门禁**：`.github/workflows/ci.yml` 对每次 PR/推送自动执行 `gofmt`、`go vet`、全量 `go test`、核心模块 `-race` 竞态检查、零 CGO 编译、前端语法与 I18N 校验及按路径触发的插件/模组构建。
+   - **缓存与后台任务边界**：缓存归属对应业务模块并明确 Key、TTL 与失效条件（不能作为唯一数据真源）；后台 Worker 统一通过 `internal/app.Coordinator` 编排，接受可取消 `context.Context`、支持幂等启停与优雅退出，并可脱离完整 HTTP Server 独立单测。
+   - **共享契约优先**：修改跨端签到奖励、兑换码幂等规则、插件请求头或会话隔离规则时，必须同步更新 `contracts/protocol_vectors.json` 并通过 `node scripts/check-contracts.cjs` 与 Go 契约回归测试。
+   - **CI 门禁**：`.github/workflows/ci.yml` 对每次 PR/推送自动执行 `gofmt`、`go vet`、全量 `go test`、核心模块 `-race` 竞态检查、零 CGO 编译、前端语法、I18N、共享协议契约校验及按路径触发的插件/模组构建。
 
 ## 3. 本地开发与验证
 
-修改 Go 源码、前端脚本或插件后，提交前请完成以下检查：
+修改 Go 源码、前端脚本、契约向量或插件后，提交前请完成以下检查：
 
 ```sh
 # 1. Go 格式化、静态检查、全量单测与核心模块竞态检测
@@ -62,9 +66,9 @@ cd source
 go fmt ./...
 go vet ./...
 go test -count=1 ./...
-go test -race -count=1 ./internal/modules/... ./internal/plugin/... ./internal/store/... ./internal/httpapi/...
+go test -race -count=1 ./internal/app/... ./internal/modules/... ./internal/plugin/... ./internal/store/... ./internal/httpapi/...
 
-# 2. 前端脚本语法检查与 I18N 覆盖率门禁（需 Node.js）
+# 2. 前端脚本语法检查、I18N 与共享协议契约门禁（需 Node.js）
 node --check web/player.js
 node --check web/admin-legacy.js
 node --check web/admin-config.js
@@ -76,6 +80,7 @@ node --check web/i18n-player.js
 node --check web/i18n-admin.js
 cd ..
 node scripts/check-i18n.cjs
+node scripts/check-contracts.cjs
 
 # 3. 统一插件打包验证（需 JDK 21+ 与 Maven 3.9+）
 mvn -f plugins/gbc-plugin/pom.xml clean package
@@ -92,7 +97,8 @@ pwsh -NoProfile -File plugins/gbc-plugin-mods/build-mods.ps1   # Windows
 为避免文档落后于代码，凡涉及接口增删、配置项变化、插件协议调整、启动命令或版本发布，必须在同一轮变更中核对并同步以下文件：
 
 - [ ] `node scripts/check-i18n.cjs` 通过（`Total missing i18n strings: 0`），中英文切换无漏翻或中英混杂。
-- [ ] `main` 变更已同步至 `cloudflare` 分支（并通过 `npm run typecheck && npm test` 与 `node scripts/check-i18n.cjs`）。
+- [ ] `node scripts/check-contracts.cjs` 与 `go test -count=1 ./...` 全部通过，共享协议契约零漂移。
+- [ ] `main` 变更已同步至 `cloudflare` 分支（并通过 `npm run typecheck && npm test`、`node scripts/check-i18n.cjs` 与 `node scripts/check-contracts.cjs`）。
 - [ ] `source/internal/version/version.go` 版本号已更新。
 - [ ] `openapi.yaml` 的 `info.version`、路径、请求/响应体与源码路由（`source/internal/httpapi/server.go`、`source/internal/plugin/handler.go`）一致。
 - [ ] `source/deploy/API接口对接.md` 已同步新增或变更的接口、请求头、错误码与配置字段。

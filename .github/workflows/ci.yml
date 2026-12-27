@@ -25,7 +25,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: source/go.mod
+          go-version: "1.27.x"
           cache-dependency-path: source/go.sum
 
       - name: Check gofmt
@@ -48,7 +48,7 @@ jobs:
 
       - name: Run race detector on core concurrent packages
         working-directory: source
-        run: go test -race -count=1 ./internal/modules/... ./internal/plugin/... ./internal/store/... ./internal/httpapi/...
+        run: go test -race -count=1 ./internal/app/... ./internal/modules/... ./internal/plugin/... ./internal/store/... ./internal/httpapi/...
 
       - name: Verify pure-Go (CGO_ENABLED=0) build
         working-directory: source
@@ -57,7 +57,7 @@ jobs:
         run: go build ./cmd/gbcserver
 
   web-and-i18n:
-    name: Frontend Syntax & I18N Gate
+    name: Frontend Syntax, I18N & Contracts Gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -84,6 +84,9 @@ jobs:
 
       - name: Run I18N coverage & smoke gate
         run: node scripts/check-i18n.cjs
+
+      - name: Verify shared protocol contract vectors
+        run: node scripts/check-contracts.cjs
 
   plugin-changes:
     name: Detect Plugin / Mod Changes
@@ -160,6 +163,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: maven
 
       - name: Package Gradle mod modules
         run: sh plugins/gbc-plugin-mods/build-mods.sh

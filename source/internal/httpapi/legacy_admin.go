@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	adminmod "gbcserver/source/internal/modules/admin"
 	"gbcserver/source/internal/modules/shop"
 	"gbcserver/source/internal/store"
 	"golang.org/x/crypto/bcrypt"
@@ -85,46 +86,63 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "管理员账号或密码错误"})
 		return
 	}
-	s.adminTOTPEnrollMu.Lock()
-	adminTOTPSecret, err := s.adminTOTPSecret(request.Context())
-	if err != nil {
-		s.adminTOTPEnrollMu.Unlock()
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取管理员验证配置失败"})
-		return
-	}
-	if adminTOTPSecret != "" {
-		if strings.TrimSpace(totp) == "" {
-			s.adminTOTPEnrollMu.Unlock()
-			writeJSON(writer, http.StatusOK, map[string]any{
-				"success":      false,
-				"totpRequired": true,
-				"message":      "请输入 TOTP 验证码",
-			})
+	var (
+		totpErrStatus  int
+		totpErrBody    map[string]any
+		totpBadCode    bool
+		sessionID      string
+		sessionGenFail bool
+	)
+	s.admin.WithTOTPLock(func(_ *adminmod.TOTPEnrollmentTx) {
+		adminTOTPSecret, err := s.adminTOTPSecret(request.Context())
+		if err != nil {
+			totpErrStatus = http.StatusInternalServerError
+			totpErrBody = map[string]any{"success": false, "message": "读取管理员验证配置失败"}
 			return
 		}
-		if !s.consumeTOTPCode(request.Context(), adminTOTPSecret, totp, time.Now()) {
-			s.adminTOTPEnrollMu.Unlock()
-			blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
-			time.Sleep(150 * time.Millisecond)
-			if blocked > 0 {
-				writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(blocked.Seconds()))))
-				writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", int(math.Ceil(blocked.Seconds())))})
+		if adminTOTPSecret != "" {
+			if strings.TrimSpace(totp) == "" {
+				totpErrStatus = http.StatusOK
+				totpErrBody = map[string]any{
+					"success":      false,
+					"totpRequired": true,
+					"message":      "请输入 TOTP 验证码",
+				}
 				return
 			}
-			writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "TOTP验证码错误"})
+			if !s.consumeTOTPCode(request.Context(), adminTOTPSecret, totp, time.Now()) {
+				totpBadCode = true
+				return
+			}
+		}
+		s.clearAdminFailuresAll(key)
+		var random [32]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			sessionGenFail = true
 			return
 		}
+		sessionID = base64.RawURLEncoding.EncodeToString(random[:])
+		s.adminSessions.PutWithLimit(sessionID, adminUsername, time.Now().Add(s.Config.AdminSessionTTL), pol.MaxSessionsPerUser)
+	})
+	if totpErrBody != nil {
+		writeJSON(writer, totpErrStatus, totpErrBody)
+		return
 	}
-	s.clearAdminFailuresAll(key)
-	var random [32]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		s.adminTOTPEnrollMu.Unlock()
+	if totpBadCode {
+		blocked := s.recordAdminFailureWithPolicy(key, time.Now(), pol)
+		time.Sleep(150 * time.Millisecond)
+		if blocked > 0 {
+			writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(blocked.Seconds()))))
+			writeJSON(writer, http.StatusTooManyRequests, map[string]any{"success": false, "message": fmt.Sprintf("尝试次数过多，请在 %d 秒后再试", int(math.Ceil(blocked.Seconds())))})
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "TOTP验证码错误"})
+		return
+	}
+	if sessionGenFail {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "管理员登录失败: 随机会话生成失败"})
 		return
 	}
-	sessionID := base64.RawURLEncoding.EncodeToString(random[:])
-	s.adminSessions.PutWithLimit(sessionID, adminUsername, time.Now().Add(s.Config.AdminSessionTTL), pol.MaxSessionsPerUser)
-	s.adminTOTPEnrollMu.Unlock()
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "session": sessionID, "message": "管理员登录成功"})
 }
 

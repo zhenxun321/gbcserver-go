@@ -221,22 +221,36 @@ func (s *Server) StartDatabaseBackupScheduler(ctx context.Context) {
 		s.backupMu.Unlock()
 		return
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.backupStarted = true
+	s.backupCancel = cancel
+	s.backupDone = done
 	s.backupMu.Unlock()
 
 	go func() {
+		defer func() {
+			close(done)
+			s.backupMu.Lock()
+			if s.backupDone == done {
+				s.backupStarted = false
+				s.backupCancel = nil
+				s.backupDone = nil
+			}
+			s.backupMu.Unlock()
+		}()
 		maybeRun := func() {
-			if !s.dbBackupEnabled(ctx) {
+			if !s.dbBackupEnabled(workerCtx) {
 				return
 			}
-			interval := time.Duration(s.dbBackupIntervalHours(ctx)) * time.Hour
-			last := s.latestBackupTime(ctx)
+			interval := time.Duration(s.dbBackupIntervalHours(workerCtx)) * time.Hour
+			last := s.latestBackupTime(workerCtx)
 			if !last.IsZero() && time.Since(last) < interval {
 				return
 			}
-			backupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			backupCtx, backupCancel := context.WithTimeout(workerCtx, 2*time.Minute)
 			info, pruned, err := s.RunDatabaseBackup(backupCtx)
-			cancel()
+			backupCancel()
 			if err != nil {
 				log.Printf("[BACKUP] 自动备份数据库失败: %v", err)
 				return
@@ -246,14 +260,14 @@ func (s *Server) StartDatabaseBackupScheduler(ctx context.Context) {
 
 		// 启动后延迟 5 秒检查一次，避免阻塞主进程启动。
 		select {
-		case <-ctx.Done():
+		case <-workerCtx.Done():
 			return
 		case <-time.After(5 * time.Second):
 			maybeRun()
 		}
 
 		for {
-			interval := time.Duration(s.dbBackupIntervalHours(ctx)) * time.Hour
+			interval := time.Duration(s.dbBackupIntervalHours(workerCtx)) * time.Hour
 			wait := interval
 			if wait > maxDBBackupCheckPollInterval {
 				wait = maxDBBackupCheckPollInterval
@@ -263,7 +277,7 @@ func (s *Server) StartDatabaseBackupScheduler(ctx context.Context) {
 			}
 			timer := time.NewTimer(wait)
 			select {
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
@@ -271,6 +285,27 @@ func (s *Server) StartDatabaseBackupScheduler(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// StopDatabaseBackupScheduler 优雅停止后台定时数据库备份 Worker 并等待其退出。
+func (s *Server) StopDatabaseBackupScheduler(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.backupMu.Lock()
+	cancel := s.backupCancel
+	done := s.backupDone
+	s.backupMu.Unlock()
+	if cancel == nil || done == nil {
+		return nil
+	}
+	cancel()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Server) buildBackupListPayload(ctx context.Context) (map[string]any, error) {

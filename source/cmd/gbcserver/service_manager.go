@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/store"
@@ -26,82 +26,7 @@ type serviceExit struct {
 	code int
 }
 
-type pluginRuntimeBridge struct {
-	mu                sync.RWMutex
-	statuses          []plugin.EndpointStatus
-	alertFn           func(context.Context, plugin.AlertEvent)
-	onLogConfigChange func(logging.Config)
-	nodeTracker       *plugin.NodeTracker
-	unlockAdminFn     func() int
-}
-
-func (b *pluginRuntimeBridge) SetStatuses(items []plugin.EndpointStatus) {
-	if b == nil {
-		return
-	}
-	copied := make([]plugin.EndpointStatus, len(items))
-	copy(copied, items)
-	b.mu.Lock()
-	b.statuses = copied
-	b.mu.Unlock()
-}
-
-func (b *pluginRuntimeBridge) Statuses() []plugin.EndpointStatus {
-	if b == nil {
-		return nil
-	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	if len(b.statuses) == 0 {
-		return nil
-	}
-	copied := make([]plugin.EndpointStatus, len(b.statuses))
-	copy(copied, b.statuses)
-	return copied
-}
-
-func (b *pluginRuntimeBridge) SetAlertHandler(fn func(context.Context, plugin.AlertEvent)) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.alertFn = fn
-	b.mu.Unlock()
-}
-
-func (b *pluginRuntimeBridge) DispatchAlert(ctx context.Context, event plugin.AlertEvent) {
-	if b == nil {
-		return
-	}
-	b.mu.RLock()
-	fn := b.alertFn
-	b.mu.RUnlock()
-	if fn != nil {
-		fn(ctx, event)
-	}
-}
-
-func (b *pluginRuntimeBridge) SetUnlockAdminHandler(fn func() int) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.unlockAdminFn = fn
-	b.mu.Unlock()
-}
-
-func (b *pluginRuntimeBridge) UnlockAdmin() int {
-	if b == nil {
-		return 0
-	}
-	b.mu.RLock()
-	fn := b.unlockAdminFn
-	b.mu.RUnlock()
-	if fn == nil {
-		return 0
-	}
-	return fn()
-}
+type pluginRuntimeBridge = app.RuntimeBridge
 
 type managedRuntime struct {
 	cancel     context.CancelFunc
@@ -382,10 +307,7 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 		sharedReadDB = sharedDB
 	}
 	serviceContext, cancel := context.WithCancel(processContext)
-	bridge := &pluginRuntimeBridge{
-		onLogConfigChange: onLogConfigChange,
-		nodeTracker:       plugin.NewNodeTracker(),
-	}
+	bridge := app.NewRuntimeBridge(plugin.NewNodeTracker(), onLogConfigChange)
 	runtime := &managedRuntime{
 		cancel:     cancel,
 		webResults: make(chan serviceExit, 1),
@@ -400,7 +322,7 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 	}()
 	go func() {
 		defer close(runtime.pluginDone)
-		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, sharedReadDB, bridge.nodeTracker, plugin.ManagedOptions{
+		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, sharedReadDB, bridge.NodeTracker(), plugin.ManagedOptions{
 			OnStatusChange: bridge.SetStatuses,
 			OnAlert:        bridge.DispatchAlert,
 		})

@@ -3,9 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +22,11 @@ import (
 	"sync"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/logging"
+	"gbcserver/source/internal/modules/account"
+	adminmod "gbcserver/source/internal/modules/admin"
+	"gbcserver/source/internal/modules/checkin"
 	"gbcserver/source/internal/modules/shop"
 	statusmod "gbcserver/source/internal/modules/status"
 	"gbcserver/source/internal/plugin"
@@ -213,8 +215,6 @@ type Server struct {
 	lastAdminLockoutResetAt  int64
 	webFailureMu             sync.Mutex
 	webLoginFailures         map[string]adminFailure
-	adminTOTPEnrollMu        sync.Mutex
-	adminTOTPEnrollments     map[string]adminTOTPEnrollment
 	configStore              store.ConfigStore
 	trustedProxyMu           sync.RWMutex
 	trustedProxyVer          uint64
@@ -232,35 +232,30 @@ type Server struct {
 	minecraftItemsMu         sync.RWMutex
 	minecraftItemsJSON       []byte
 	minecraftItemsExpiresAt  time.Time
-	leaderboardMu            sync.Mutex
-	leaderboardGen           uint64
-	leaderboardCache         map[string]leaderboardCacheEntry
-	leaderboardFlights       map[string]*leaderboardFlightCall
+	checkin                  *checkin.Service
+	account                  *account.Service
+	admin                    *adminmod.Service
 	shop                     *shop.Service
+	workers                  *app.Coordinator
 	cleanupMu                sync.Mutex
 	cleanupStarted           bool
+	cleanupCancel            context.CancelFunc
+	cleanupDone              chan struct{}
 	updateMu                 sync.Mutex
 	updateStatus             UpdateCheckStatus
 	updateCheckerStarted     bool
+	updateCancel             context.CancelFunc
+	updateDone               chan struct{}
 	backupMu                 sync.Mutex
 	backupOpMu               sync.Mutex
 	backupStarted            bool
+	backupCancel             context.CancelFunc
+	backupDone               chan struct{}
 	backupLastRunAt          int64
 	backupLastFile           string
 	backupLastError          string
 	minecraftItemsBaseURL    string
 	minecraftItemsHTTPClient *http.Client
-}
-
-type leaderboardCacheEntry struct {
-	Payload   []byte
-	ExpiresAt time.Time
-}
-
-type leaderboardFlightCall struct {
-	done    chan struct{}
-	payload []byte
-	err     error
 }
 
 type verificationRecord struct {
@@ -362,34 +357,66 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		avatarDir = abs
 	}
 	shopSvc := shop.NewService(db, config.ReadDB)
+	checkinSvc := checkin.NewService(db, config.ReadDB, config.SignTimezoneOffset)
+	webSessions := newSessionStore()
+	adminSessions := newSessionStore()
+	accountSvc := account.NewService(db, config.ReadDB, account.Options{
+		WebSessionTTL:       config.WebSessionTTL,
+		TimezoneOffsetHours: config.SignTimezoneOffset,
+		DefaultServerID:     config.ServerID,
+		Sessions:            webSessions,
+	})
+	adminSvc := adminmod.NewService(db, config.ReadDB, adminSessions)
 	plugins := plugin.NewSQLiteService(db)
 	plugins.ReadDB = config.ReadDB
 	plugins.Shop = shopSvc
 	plugins.LoginTimezoneOffsetHours = config.SignTimezoneOffset
 	statusTransport := newSafeOutboundTransport(false, "已拦截私网或本机状态 API 目标")
 	server := &Server{
-		DB:                   db,
-		ReadDB:               config.ReadDB,
-		Config:               config,
-		staticDir:            staticDir,
-		avatarDir:            avatarDir,
-		staticFS:             config.StaticFS,
-		mux:                  http.NewServeMux(),
-		rateLimiter:          newIPRateLimiter(config.RateLimitDisabled, config.AuthRateLimitBurst, config.MailRateLimitBurst, config.RateLimitWindow),
-		sessions:             newSessionStore(),
-		adminSessions:        newSessionStore(),
-		plugins:              plugins,
-		shop:                 shopSvc,
-		adminFailures:        make(map[string]adminFailure),
-		webLoginFailures:     make(map[string]adminFailure),
-		adminTOTPEnrollments: make(map[string]adminTOTPEnrollment),
-		mailCooldowns:        make(map[string]time.Time),
-		verifications:        make(map[string]verificationRecord),
-		status:               statusmod.NewService(db, config.ReadDB, config.StatusCacheTTL, &http.Client{Transport: statusTransport}),
-		leaderboardCache:     make(map[string]leaderboardCacheEntry),
-		leaderboardFlights:   make(map[string]*leaderboardFlightCall),
-		configStore:          store.NewConfigStore(db, config.ReadDB),
+		DB:               db,
+		ReadDB:           config.ReadDB,
+		Config:           config,
+		staticDir:        staticDir,
+		avatarDir:        avatarDir,
+		staticFS:         config.StaticFS,
+		mux:              http.NewServeMux(),
+		rateLimiter:      newIPRateLimiter(config.RateLimitDisabled, config.AuthRateLimitBurst, config.MailRateLimitBurst, config.RateLimitWindow),
+		sessions:         webSessions,
+		adminSessions:    adminSessions,
+		plugins:          plugins,
+		shop:             shopSvc,
+		checkin:          checkinSvc,
+		account:          accountSvc,
+		admin:            adminSvc,
+		adminFailures:    make(map[string]adminFailure),
+		webLoginFailures: make(map[string]adminFailure),
+		mailCooldowns:    make(map[string]time.Time),
+		verifications:    make(map[string]verificationRecord),
+		status:           statusmod.NewService(db, config.ReadDB, config.StatusCacheTTL, &http.Client{Transport: statusTransport}),
+		configStore:      store.NewConfigStore(db, config.ReadDB),
 	}
+	server.workers = app.NewCoordinator(
+		app.Worker{
+			Name:  "status-monitor",
+			Start: func(ctx context.Context) error { server.StartStatusMonitor(ctx); return nil },
+			Stop:  func(ctx context.Context) error { return server.status.StopMonitor(ctx) },
+		},
+		app.Worker{
+			Name:  "background-cleanup",
+			Start: func(ctx context.Context) error { server.StartBackgroundCleanup(ctx); return nil },
+			Stop:  func(ctx context.Context) error { return server.StopBackgroundCleanup(ctx) },
+		},
+		app.Worker{
+			Name:  "update-checker",
+			Start: func(ctx context.Context) error { server.StartUpdateChecker(ctx); return nil },
+			Stop:  func(ctx context.Context) error { return server.StopUpdateChecker(ctx) },
+		},
+		app.Worker{
+			Name:  "db-backup-scheduler",
+			Start: func(ctx context.Context) error { server.StartDatabaseBackupScheduler(ctx); return nil },
+			Stop:  func(ctx context.Context) error { return server.StopDatabaseBackupScheduler(ctx) },
+		},
+	)
 	if err := repairLegacyShopImages(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
@@ -399,6 +426,30 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 	server.routes()
 	server.handler = server.buildHandler(server.mux)
 	return server, nil
+}
+
+// StartBackgroundWorkers 通过 app.Coordinator 统一启动全部后台 Worker。
+func (s *Server) StartBackgroundWorkers(ctx context.Context) error {
+	if s == nil || s.workers == nil {
+		return nil
+	}
+	return s.workers.Start(ctx)
+}
+
+// StopBackgroundWorkers 按逆序（LIFO）优雅停止已启动的后台 Worker。
+func (s *Server) StopBackgroundWorkers(ctx context.Context) error {
+	if s == nil || s.workers == nil {
+		return nil
+	}
+	return s.workers.Stop(ctx)
+}
+
+// AdminConfigSnapshot 返回当前版本化的模块级强类型配置快照。
+func (s *Server) AdminConfigSnapshot(ctx context.Context) (adminmod.ConfigSnapshot, error) {
+	if s == nil || s.admin == nil {
+		return adminmod.ConfigSnapshot{}, adminmod.ErrServiceNotInitialized
+	}
+	return s.admin.LoadConfigSnapshot(ctx)
 }
 
 // readDB 返回并发只读连接池；测试或内存库未单独配置时自动回退到主连接 s.DB。
@@ -1030,98 +1081,30 @@ func (s *Server) handleSign(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	now := time.Now()
-	date := localSignDate(now, s.Config.SignTimezoneOffset)
-	yesterday := localSignDate(now.Add(-24*time.Hour), s.Config.SignTimezoneOffset)
-	tx, err := s.DB.BeginTx(request.Context(), nil)
-	if err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	defer tx.Rollback()
-	var userID int64
-	var userStatus string
-	if err := tx.QueryRowContext(request.Context(), "SELECT id, status FROM users WHERE name_key = ?", strings.ToLower(username)).Scan(&userID, &userStatus); errors.Is(err, sql.ErrNoRows) {
+	res, err := s.checkin.SignIn(request.Context(), username)
+	if errors.Is(err, checkin.ErrUserNotFound) {
 		s.sessions.DeleteUser(username)
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
 		return
-	} else if err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
 	}
-	if userStatus != "active" {
+	if errors.Is(err, checkin.ErrUserInactive) {
 		s.sessions.DeleteUser(username)
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	var totalDays, consecutiveDays, points int64
-	var lastSign sql.NullString
-	err = tx.QueryRowContext(request.Context(), `
-		SELECT total_days,consecutive_days,last_sign,points
-		FROM sign_accounts WHERE user_id = ?`, userID).Scan(&totalDays, &consecutiveDays, &lastSign, &points)
-	if errors.Is(err, sql.ErrNoRows) {
-		totalDays, consecutiveDays, points = 0, 0, 0
-	} else if err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	var existing int
-	if err := tx.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM sign_history WHERE user_id = ? AND sign_date = ?", userID, date).Scan(&existing); err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	if existing > 0 {
-		if err := tx.Commit(); err != nil {
-			writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-			return
-		}
-		state, err := s.signState(request.Context(), userID, date)
-		if err != nil {
-			writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-			return
-		}
-		state["success"], state["message"] = false, "今天已经签到过了"
-		writeJSON(writer, http.StatusOK, state)
-		return
-	}
-	streak := int64(1)
-	if lastSign.Valid && lastSign.String == yesterday {
-		streak = consecutiveDays + 1
-	}
-	bonusDays := streak
-	if bonusDays > 7 {
-		bonusDays = 7
-	}
-	awarded := int64(10) + bonusDays*5
-	totalDays++
-	points += awarded
-	_, err = tx.ExecContext(request.Context(), `
-		INSERT INTO sign_accounts(user_id,total_days,consecutive_days,last_sign,points,updated_at)
-		VALUES(?,?,?,?,?,?)
-		ON CONFLICT(user_id) DO UPDATE SET total_days=excluded.total_days,
-		consecutive_days=excluded.consecutive_days,last_sign=excluded.last_sign,
-		points=excluded.points,updated_at=excluded.updated_at`, userID, totalDays, streak, date, points, now.UnixMilli())
-	if err == nil {
-		_, err = tx.ExecContext(request.Context(), "INSERT INTO sign_history(user_id,sign_date,signed_at) VALUES(?,?,?)", userID, date, now.UnixMilli())
-	}
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
-	if err := tx.Commit(); err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
+	if res.AlreadySigned {
+		res.State["success"], res.State["message"] = false, "今天已经签到过了"
+		writeJSON(writer, http.StatusOK, res.State)
 		return
 	}
-	s.invalidateLeaderboardCache()
-	state, err := s.signState(request.Context(), userID, date)
-	if err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	state["success"], state["message"] = true, "签到成功"
-	state["pointsAwarded"] = awarded
-	state["totalPoints"] = points
-	writeJSON(writer, http.StatusOK, state)
+	res.State["success"], res.State["message"] = true, "签到成功"
+	res.State["pointsAwarded"] = res.PointsAwarded
+	res.State["totalPoints"] = res.TotalPoints
+	writeJSON(writer, http.StatusOK, res.State)
 }
 
 func (s *Server) handleSignHistory(writer http.ResponseWriter, request *http.Request) {
@@ -1157,119 +1140,18 @@ func (s *Server) handleSignHistory(writer http.ResponseWriter, request *http.Req
 	writeJSON(writer, http.StatusOK, state)
 }
 
-const leaderboardCacheTTL = 20 * time.Second
-
 func (s *Server) invalidateLeaderboardCache() {
-	s.leaderboardMu.Lock()
-	s.leaderboardGen++
-	if s.leaderboardCache != nil {
-		clear(s.leaderboardCache)
+	if s == nil || s.checkin == nil {
+		return
 	}
-	s.leaderboardMu.Unlock()
+	s.checkin.InvalidateLeaderboardCache()
 }
 
 func (s *Server) cachedLeaderboardPayload(ctx context.Context) ([]byte, error) {
-	const cacheKey = "default"
-	now := time.Now()
-
-	s.leaderboardMu.Lock()
-	if entry, ok := s.leaderboardCache[cacheKey]; ok && now.Before(entry.ExpiresAt) {
-		payload := entry.Payload
-		s.leaderboardMu.Unlock()
-		return payload, nil
+	if s == nil || s.checkin == nil {
+		return nil, checkin.ErrServiceNotInitialized
 	}
-	if flight, ok := s.leaderboardFlights[cacheKey]; ok {
-		s.leaderboardMu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.payload, flight.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	gen := s.leaderboardGen
-	flight := &leaderboardFlightCall{done: make(chan struct{})}
-	if s.leaderboardFlights == nil {
-		s.leaderboardFlights = make(map[string]*leaderboardFlightCall)
-	}
-	s.leaderboardFlights[cacheKey] = flight
-	s.leaderboardMu.Unlock()
-
-	queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	payload, err := s.queryLeaderboardPayload(queryCtx)
-	flight.payload = payload
-	flight.err = err
-
-	s.leaderboardMu.Lock()
-	if err == nil && s.leaderboardGen == gen {
-		if s.leaderboardCache == nil {
-			s.leaderboardCache = make(map[string]leaderboardCacheEntry)
-		}
-		s.leaderboardCache[cacheKey] = leaderboardCacheEntry{
-			Payload:   payload,
-			ExpiresAt: time.Now().Add(leaderboardCacheTTL),
-		}
-	}
-	delete(s.leaderboardFlights, cacheKey)
-	close(flight.done)
-	s.leaderboardMu.Unlock()
-
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return payload, err
-}
-
-func (s *Server) queryLeaderboardPayload(ctx context.Context) ([]byte, error) {
-	rows, err := s.readDB().QueryContext(ctx, `
-		SELECT u.name,u.avatar_filename,u.online_time_ms,u.last_login,
-		COALESCE(a.consecutive_days,0),COALESCE(a.points,0)
-		FROM users u LEFT JOIN sign_accounts a ON a.user_id=u.id
-		WHERE u.status='active'
-		ORDER BY COALESCE(a.points,0) DESC,u.online_time_ms DESC,u.name COLLATE NOCASE ASC
-		LIMIT 100`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	type leaderboardPlayer struct {
-		Name            string `json:"name"`
-		Avatar          any    `json:"avatar"`
-		OnlineTime      int64  `json:"onlineTime"`
-		LastLogin       any    `json:"lastLogin"`
-		ConsecutiveDays int64  `json:"consecutiveDays"`
-		Points          int64  `json:"points"`
-	}
-	type leaderboardResponse struct {
-		Success bool                `json:"success"`
-		Players []leaderboardPlayer `json:"players"`
-	}
-	players := make([]leaderboardPlayer, 0, 32)
-	for rows.Next() {
-		var name string
-		var avatar, lastLogin sql.NullString
-		var onlineTime, consecutiveDays, points int64
-		if err := rows.Scan(&name, &avatar, &onlineTime, &lastLogin, &consecutiveDays, &points); err != nil {
-			return nil, err
-		}
-		var avatarURL any
-		if avatar.Valid {
-			avatarURL = "/avatars/" + filepath.Base(avatar.String)
-		}
-		players = append(players, leaderboardPlayer{
-			Name:            name,
-			Avatar:          avatarURL,
-			OnlineTime:      onlineTime,
-			LastLogin:       displayLastLogin(lastLogin, s.Config.SignTimezoneOffset),
-			ConsecutiveDays: consecutiveDays,
-			Points:          points,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return json.Marshal(leaderboardResponse{Success: true, Players: players})
+	return s.checkin.LeaderboardJSON(ctx)
 }
 
 func (s *Server) handleLeaderboard(writer http.ResponseWriter, request *http.Request) {
@@ -1332,56 +1214,17 @@ func (s *Server) webSessionFromRequest(request *http.Request) (string, bool) {
 }
 
 func (s *Server) signState(ctx context.Context, userID int64, today string) (map[string]any, error) {
-	var totalDays, consecutiveDays, points int64
-	var lastSign sql.NullString
-	err := s.readDB().QueryRowContext(ctx, "SELECT total_days,consecutive_days,last_sign,points FROM sign_accounts WHERE user_id = ?", userID).Scan(&totalDays, &consecutiveDays, &lastSign, &points)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	if s == nil || s.checkin == nil {
+		return nil, checkin.ErrServiceNotInitialized
 	}
-	history := make(map[string]bool)
-	rows, err := s.readDB().QueryContext(ctx, "SELECT sign_date FROM sign_history WHERE user_id = ? ORDER BY sign_date", userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var date string
-		if err := rows.Scan(&date); err != nil {
-			return nil, err
-		}
-		history[date] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	last := ""
-	if lastSign.Valid {
-		last = lastSign.String
-	}
-	return map[string]any{
-		"today": today, "timezoneOffsetHours": s.Config.SignTimezoneOffset,
-		"signHistory": history, "consecutiveDays": consecutiveDays,
-		"totalDays": totalDays, "points": points, "lastSign": last,
-	}, nil
+	return s.checkin.State(ctx, userID, today)
 }
 
-func localSignDate(value time.Time, offsetHours int) string {
-	return value.UTC().Add(time.Duration(offsetHours) * time.Hour).Format("2006-01-02")
-}
-
-func localSignTimestamp(value time.Time, offsetHours int) string {
-	return value.UTC().Add(time.Duration(offsetHours) * time.Hour).Format("2006-01-02 15:04:05")
-}
-
-func displayLastLogin(value sql.NullString, offsetHours int) any {
-	if !value.Valid || strings.TrimSpace(value.String) == "" {
-		return nil
-	}
-	if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value.String)); err == nil {
-		return localSignTimestamp(parsed, offsetHours)
-	}
-	return value.String
-}
+var (
+	localSignDate      = checkin.LocalDate
+	localSignTimestamp = checkin.LocalTimestamp
+	displayLastLogin   = checkin.DisplayLastLogin
+)
 
 func paramString(value any) string {
 	switch typed := value.(type) {
@@ -1475,28 +1318,19 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		}
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": defaultMessage})
 	}
-	var userID int64
-	var canonicalName, passwordHash, status string
-	var email string
-	err = s.readDB().QueryRowContext(request.Context(), `
-		SELECT id,name,password_hash,status,email
-		FROM users WHERE name_key = ? LIMIT 1`, strings.ToLower(strings.TrimSpace(username))).
-		Scan(&userID, &canonicalName, &passwordHash, &status, &email)
-	if errors.Is(err, sql.ErrNoRows) {
+	res, err := s.account.Login(request.Context(), username, password, account.LoginOptions{
+		HideUserEnumeration: hideEnum,
+		MaxSessionsPerUser:  pol.MaxSessionsPerUser,
+	})
+	if errors.Is(err, account.ErrUserNotFound) {
 		if hideEnum {
-			// 消除用户不存在时的耗时侧信道差异。
-			dummyBcryptCompare(password)
 			recordFailure("用户名或密码错误")
 		} else {
 			recordFailure("用户不存在")
 		}
 		return
 	}
-	if err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
+	if errors.Is(err, account.ErrInvalidPassword) {
 		if hideEnum {
 			recordFailure("用户名或密码错误")
 		} else {
@@ -1504,34 +1338,22 @@ func (s *Server) handleWebLogin(writer http.ResponseWriter, request *http.Reques
 		}
 		return
 	}
-	if status == "banned" {
+	if errors.Is(err, account.ErrUserBanned) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "账号已被封禁"})
 		return
 	}
-	if status == "inactive" {
+	if errors.Is(err, account.ErrUserInactive) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "账号未激活"})
+		return
+	}
+	if err != nil {
+		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
 	if throttleEnabled {
 		s.clearWebLoginFailuresForRequest(clientIP, username)
 	}
-	var random [32]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	sessionID := base64.RawURLEncoding.EncodeToString(random[:])
-	loginAt := time.Now()
-	expireAt := loginAt.Add(s.Config.WebSessionTTL)
-	s.sessions.PutWithLimit(sessionID, canonicalName, expireAt, pol.MaxSessionsPerUser)
-	if _, err := s.DB.ExecContext(request.Context(),
-		"UPDATE users SET last_login = ?,updated_at = ? WHERE id = ?",
-		localSignTimestamp(loginAt, s.Config.SignTimezoneOffset), loginAt.UnixMilli(), userID); err != nil {
-		s.sessions.Delete(sessionID)
-		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
-		return
-	}
-	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "session": sessionID, "username": canonicalName, "message": "登录成功"})
+	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "session": res.SessionID, "username": res.Username, "message": "登录成功"})
 }
 
 func (s *Server) handleWebLogout(writer http.ResponseWriter, request *http.Request) {
@@ -1546,9 +1368,7 @@ func (s *Server) handleWebLogout(writer http.ResponseWriter, request *http.Reque
 			sessionID = strings.TrimSpace(paramString(params["session"]))
 		}
 	}
-	if sessionID != "" {
-		s.sessions.Delete(sessionID)
-	}
+	s.account.Logout(sessionID)
 	writeJSON(writer, http.StatusOK, map[string]any{"success": true, "message": "已退出登录"})
 }
 
@@ -1571,83 +1391,23 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
-	var userID int64
-	var joinDate, userStatus string
-	var onlineTime, points int64
-	var lastLogin sql.NullString
-	var avatar sql.NullString
-	var online, authorized int
-	now := time.Now().UnixMilli()
-	err := s.readDB().QueryRowContext(request.Context(), `
-		SELECT u.id, u.status, u.join_date, u.online_time_ms, u.last_login, u.avatar_filename,
-		       COALESCE(sa.points, 0),
-		       COALESCE(CASE WHEN pos.lease_expires_at > ? THEN 1 ELSE 0 END, 0),
-		       COALESCE(CASE WHEN pos.authorized_until > ? AND (pos.lease_expires_at IS NULL OR pos.lease_expires_at <= ?) THEN 1 ELSE 0 END, 0)
-		FROM users u
-		LEFT JOIN sign_accounts sa ON sa.user_id = u.id
-		LEFT JOIN plugin_online_sessions pos ON pos.user_id = u.id AND pos.server_id = ?
-		WHERE u.name_key = ?
-		LIMIT 1`, now, now, now, s.Config.ServerID, strings.ToLower(username)).
-		Scan(&userID, &userStatus, &joinDate, &onlineTime, &lastLogin, &avatar, &points, &online, &authorized)
-	if errors.Is(err, sql.ErrNoRows) {
-		s.sessions.DeleteUser(username)
+	profile, err := s.account.Profile(request.Context(), username)
+	if errors.Is(err, account.ErrUserNotFound) {
 		writeJSON(writer, http.StatusOK, map[string]any{"success": false, "message": "用户不存在"})
+		return
+	}
+	if errors.Is(err, account.ErrUserInactive) {
+		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
 		return
 	}
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"success": false, "message": "服务器内部错误"})
 		return
 	}
-	if userStatus != "active" {
-		s.sessions.DeleteUser(username)
-		writeJSON(writer, http.StatusUnauthorized, map[string]any{"success": false, "message": "会话无效或已过期，请重新登录"})
-		return
-	}
-	serverStatus := "offline"
-	if online > 0 {
-		serverStatus = "online"
-	} else if authorized > 0 {
-		serverStatus = "authorized"
-	}
-	serverStatuses := make(map[string]string)
-	if enabledServers, listErr := s.serverStore().List(request.Context(), true); listErr == nil {
-		for _, srv := range enabledServers {
-			serverStatuses[srv.ServerID] = "offline"
-		}
-	}
-	if rows, qErr := s.readDB().QueryContext(request.Context(), `
-		SELECT server_id,
-		       COALESCE(CASE WHEN lease_expires_at > ? THEN 1 ELSE 0 END, 0),
-		       COALESCE(CASE WHEN authorized_until > ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?) THEN 1 ELSE 0 END, 0)
-		FROM plugin_online_sessions
-		WHERE user_id = ?`, now, now, now, userID); qErr == nil {
-		for rows.Next() {
-			var sid string
-			var isOnline, isAuth int
-			if rows.Scan(&sid, &isOnline, &isAuth) == nil {
-				st := "offline"
-				if isOnline > 0 {
-					st = "online"
-					serverStatus = "online"
-				} else if isAuth > 0 {
-					st = "authorized"
-					if serverStatus != "online" {
-						serverStatus = "authorized"
-					}
-				}
-				serverStatuses[sid] = st
-			}
-		}
-		rows.Close()
-	}
-	var avatarPath any
-	if avatar.Valid && avatar.String != "" {
-		avatarPath = "/avatars/" + filepath.Base(avatar.String)
-	}
 	writeJSON(writer, http.StatusOK, map[string]any{
-		"success": true, "username": username, "points": points, "joinDate": joinDate,
-		"onlineTime": onlineTime, "lastLogin": displayLastLogin(lastLogin, s.Config.SignTimezoneOffset), "avatarPath": avatarPath,
-		"serverStatus": serverStatus, "serverStatuses": serverStatuses,
+		"success": true, "username": profile.Username, "points": profile.Points, "joinDate": profile.JoinDate,
+		"onlineTime": profile.OnlineTime, "lastLogin": profile.LastLogin, "avatarPath": profile.AvatarPath,
+		"serverStatus": profile.ServerStatus, "serverStatuses": profile.ServerStatuses,
 	})
 }
 
