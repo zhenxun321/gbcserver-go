@@ -43,7 +43,7 @@
    - 敏感配置（密码哈希、TOTP secret、SMTP 密码、告警 Webhook 地址/密钥/请求头）在读取接口中仅返回 `*Configured` 布尔标志，留空提交保持原值。
 4. **分支与多端同步规范**：
    - 本仓库默认主分支为 `main`，所有功能开发、缺陷修复与文档更新必须先在 `main` 完成并通过全量验证。
-   - `main` 变更完成后，须同步至 `cloudflare` 分支并完成 Cloudflare Workers 兼容性适配（包括 D1/R2 差异、CF 专属管理端 UI 的 I18N 覆盖，以及跨平台备份 ZIP `data.json` 双向导入导出兼容）；同步与测试完成后切回 `main`。
+   - `main` 变更完成后，须同步至独立仓库 `gbcserver-cloudflare`（`main` 分支）并完成 Cloudflare Workers 兼容性适配（包括 SQLite DO / R2 差异、CF 专属管理端 UI 的 I18N 覆盖，以及跨平台备份 ZIP `data.json` 双向导入导出兼容）。
 5. **打包与提交禁止项**：
    - 严禁提交运行数据、凭据或密钥（`config.json`、`*.db`、`*.sqlite`、`server.key`、`server.pem`、`*.pfx`、`avatars/`、`source/web/items/`）。
    - 严禁提交本地构建缓存、临时测试目录或仅用于内部运维/交接的文档（已在 `.gitignore` 中排除）。
@@ -98,7 +98,7 @@ pwsh -NoProfile -File plugins/gbc-plugin-mods/build-mods.ps1   # Windows
 
 - [ ] `node scripts/check-i18n.cjs` 通过（`Total missing i18n strings: 0`），中英文切换无漏翻或中英混杂。
 - [ ] `node scripts/check-contracts.cjs` 与 `go test -count=1 ./...` 全部通过，共享协议契约零漂移。
-- [ ] `main` 变更已同步至 `cloudflare` 分支（并通过 `npm run typecheck && npm test`、`node scripts/check-i18n.cjs` 与 `node scripts/check-contracts.cjs`）。
+- [ ] `main` 变更已同步至独立仓库 `gbcserver-cloudflare`（并通过 `npm run typecheck && npm test`、`node scripts/check-i18n.cjs` 与 `node scripts/check-contracts.cjs`）。
 - [ ] `source/internal/version/version.go` 版本号已更新。
 - [ ] `openapi.yaml` 的 `info.version`、路径、请求/响应体与源码路由（`source/internal/httpapi/server.go`、`source/internal/plugin/handler.go`）一致。
 - [ ] `source/deploy/API接口对接.md` 已同步新增或变更的接口、请求头、错误码与配置字段。
