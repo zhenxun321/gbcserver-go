@@ -13,7 +13,8 @@
 ## 自动化门禁
 
 - **Go 端回归验证**：`source/internal/httpapi/contracts_vectors_test.go` 在 `go test ./...` 中自动读取 `contracts/protocol_vectors.json`，直接驱动 `checkin.Service`、`shop.Service` 与 `httpapi.Server` 逐条校验。
-- **Cloudflare 端回归验证**：在 `gbcserver-cloudflare` 仓库由 `cloudflare/test/contracts_vectors.test.ts`（Vitest）直接导入 `contracts/protocol_vectors.json`，校验 Workers / Durable Object 的签到奖励、兑换码幂等与跨服隔离、插件请求头及会话隔离，与 Go 端形成双端契约闭环。
+- **Cloudflare 端回归验证**：在 `gbcserver-cloudflare` 仓库由 `cloudflare/test/contracts_vectors.test.ts`（Vitest）直接导入 `contracts/protocol_vectors.json`，校验 Workers / Durable Object 的签到奖励、兑换码幂等与跨服隔离、插件请求头及会话隔离。
+- **Java 插件端回归验证**：`plugins/gbc-plugin/core/src/test/java/com/gbc/plugin/core/ProtocolContractsTest.java` 在 `mvn -f plugins/gbc-plugin/pom.xml test`（及 CI `plugin-maven-build`）中自动读取 `contracts/protocol_vectors.json`，通过本地 HTTP 桩驱动真实 `GBCEngine` 校验全部 7 个插件端点路径与 3 个协议请求头零漂移，与 Go、Cloudflare 形成三端契约闭环。
 - **跨端 JSON Schema 与规则校验**：`node scripts/check-contracts.cjs` 验证向量文件结构、数值自洽性与关键协议字段完整，已接入 `.github/workflows/ci.yml`。
 
 ## 修改原则

@@ -119,7 +119,7 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE_REF"...HEAD 2>/dev/null || git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
           echo "Changed files:"
           echo "$CHANGED"
-          if echo "$CHANGED" | grep -qE '^plugins/gbc-plugin/'; then
+          if echo "$CHANGED" | grep -qE '^(plugins/gbc-plugin/|contracts/protocol_vectors\.json$)'; then
             echo "maven=true" >> "$GITHUB_OUTPUT"
           else
             echo "maven=false" >> "$GITHUB_OUTPUT"
