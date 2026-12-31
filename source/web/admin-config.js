@@ -75,7 +75,7 @@
     const linkEl = document.querySelector('#updateReleaseLink');
     const applyBtn = document.querySelector('#applyUpdateNowButton');
     if (!statusEl || !update) return;
-    const current = update.currentVersion ? `v${update.currentVersion}` : 'v1.1.9';
+    const current = update.currentVersion ? `v${update.currentVersion}` : '当前版本';
     if (linkEl) {
       const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
       if (safeURL) {

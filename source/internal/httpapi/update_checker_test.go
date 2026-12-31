@@ -96,4 +96,25 @@ func TestAdminUpdateCheckMirrorRewriteAndUpToDateApply(t *testing.T) {
 	if err := json.Unmarshal(applyRec.Body.Bytes(), &resp); err != nil || resp["success"] != true {
 		t.Fatalf("unexpected apply response: %s", applyRec.Body.String())
 	}
+
+	// 验证修改 updateCheckAPIBase 后，checkedAPIBase 变更会触发重新检测而不是复用旧缓存
+	s.Config.AppVersion = "1.0.0"
+	s.storeUpdateStatus(UpdateCheckStatus{
+		CurrentVersion: "1.0.0",
+		LatestVersion:  "9.9.9",
+		HasUpdate:      true,
+		AssetURL:       "https://old-mirror.example/old.zip",
+		ChecksumURL:    "https://old-mirror.example/SHA256SUMS.txt",
+		checkedAPIBase: "https://old-mirror.example/https://api.github.com",
+	})
+	if err := s.configStore.Set(context.Background(), "updateCheckAPIBase", prefixBase); err != nil {
+		t.Fatal(err)
+	}
+	if s.GetUpdateStatus(context.Background()).checkedAPIBase == prefixBase {
+		t.Fatalf("expected cached checkedAPIBase to differ from updated prefixBase")
+	}
+	refreshed := s.CheckForUpdate(context.Background())
+	if refreshed.checkedAPIBase != prefixBase || refreshed.AssetURL != wantAsset {
+		t.Fatalf("expected refreshed status with new apiBase %q and asset %q, got %+v", prefixBase, wantAsset, refreshed)
+	}
 }

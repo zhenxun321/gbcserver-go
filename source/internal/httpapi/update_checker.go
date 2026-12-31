@@ -44,6 +44,7 @@ type UpdateCheckStatus struct {
 	CanSelfUpdate  bool   `json:"canSelfUpdate"`
 	Updating       bool   `json:"updating,omitempty"`
 	UpdateMessage  string `json:"updateMessage,omitempty"`
+	checkedAPIBase string
 }
 
 type githubLatestRelease struct {
@@ -161,8 +162,14 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 		client = &http.Client{
 			Timeout:   10 * time.Second,
 			Transport: safeTransport,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("更新检测重定向次数过多")
+				}
+				if !strings.EqualFold(req.URL.Scheme, "https") {
+					return fmt.Errorf("拒绝非 HTTPS 更新检测重定向")
+				}
+				return nil
 			},
 		}
 	}
@@ -255,6 +262,7 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 		AssetSize:      matched.AssetSize,
 		ChecksumURL:    sanitizeAssetURL(matched.ChecksumURL),
 		CanSelfUpdate:  canSelfUpdate,
+		checkedAPIBase: apiBase,
 	})
 }
 
@@ -432,7 +440,8 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 	status := s.updateStatus
 	s.updateMu.Unlock()
 
-	if !status.HasUpdate || status.AssetURL == "" || status.ChecksumURL == "" {
+	currentAPIBase := s.updateCheckAPIBase(r.Context())
+	if !status.HasUpdate || status.AssetURL == "" || status.ChecksumURL == "" || status.checkedAPIBase != currentAPIBase {
 		status = s.CheckForUpdate(r.Context())
 	}
 	if status.Error != "" {
