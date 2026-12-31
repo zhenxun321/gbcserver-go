@@ -24,6 +24,9 @@ import (
 const adminTOTPEnrollmentTTL = 5 * time.Minute
 
 func (s *Server) consumeTOTPCode(ctx context.Context, secret, code string, now time.Time) bool {
+	if s == nil || s.admin == nil {
+		return false
+	}
 	counter, ok := matchingTOTPCounter(code, secret, now)
 	if !ok {
 		return false
@@ -33,18 +36,7 @@ func (s *Server) consumeTOTPCode(ctx context.Context, secret, code string, now t
 		return false
 	}
 	secretHash := sha256.Sum256(decoded)
-	prefix := fmt.Sprintf("adminTOTPUsed:%x:", secretHash)
-	key := fmt.Sprintf("%s%d", prefix, counter)
-	result, err := s.DB.ExecContext(ctx, `INSERT INTO app_config(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING`, key, "1", now.UnixMilli())
-	if err != nil {
-		return false
-	}
-	rows, err := result.RowsAffected()
-	if err != nil || rows != 1 {
-		return false
-	}
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM app_config WHERE key LIKE ? AND CAST(SUBSTR(key, ?) AS INTEGER) < ?`, prefix+"%", len(prefix)+1, now.Unix()/30-1)
-	return true
+	return s.admin.ConsumeTOTPCounter(ctx, fmt.Sprintf("%x", secretHash), counter, now)
 }
 
 func (s *Server) adminRequestFailureKey(request *http.Request) string {

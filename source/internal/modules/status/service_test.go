@@ -382,3 +382,30 @@ func TestStatusEvaluateAndDispatchAlertWithSSRFPolicy(t *testing.T) {
 		t.Fatal("allowPrivate=false 时应拦截 127.0.0.1 内网 Webhook 请求")
 	}
 }
+
+func TestStatusUpdatePortOverrideAndInvalidateResponseCache(t *testing.T) {
+	db, readDB := openTestStatusDB(t)
+	svc := statusmod.NewService(db, readDB, 30*time.Second, nil)
+	ctx := context.Background()
+
+	svc.StoreResponse([]byte(`{"cached":true}`), time.Minute)
+	if _, ok := svc.CachedResponse(); !ok {
+		t.Fatal("应命中刚写入的状态响应缓存")
+	}
+	if err := svc.UpdatePortOverride(ctx, "主线路", "play.example.com", 25577, true); err != nil {
+		t.Fatalf("UpdatePortOverride 失败: %v", err)
+	}
+	if _, ok := svc.CachedResponse(); ok {
+		t.Fatal("UpdatePortOverride 提交后应失效响应缓存")
+	}
+	var namePort, hostPort int
+	if err := db.QueryRowContext(ctx, "SELECT port FROM ports WHERE key = ?", "主线路").Scan(&namePort); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT port FROM ports WHERE key = ?", "play.example.com").Scan(&hostPort); err != nil {
+		t.Fatal(err)
+	}
+	if namePort != 25577 || hostPort != 25577 {
+		t.Fatalf("端口覆盖写入不匹配: namePort=%d hostPort=%d", namePort, hostPort)
+	}
+}

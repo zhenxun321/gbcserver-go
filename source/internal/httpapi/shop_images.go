@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"gbcserver/source/internal/modules/shop"
 )
 
 const defaultShopImage = "images/default_item.png"
@@ -76,53 +78,7 @@ func safeShopImageFilename(name string) bool {
 
 // repairLegacyShopImages 启动时修复仍保留旧外链的商品记录，避免升级后的网页继续依赖旧站点。
 func repairLegacyShopImages(ctx context.Context, db *sql.DB) error {
-	var tableExists int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shop_items'").Scan(&tableExists); err != nil {
-		return err
-	}
-	if tableExists == 0 {
-		return nil
-	}
-	rows, err := db.QueryContext(ctx, "SELECT id,image FROM shop_items")
-	if err != nil {
-		return err
-	}
-	type repair struct{ id, image string }
-	var repairs []repair
-	for rows.Next() {
-		var item repair
-		if err := rows.Scan(&item.id, &item.image); err != nil {
-			rows.Close()
-			return err
-		}
-		if normalized, ok := normalizeLegacyShopImage(item.image); ok && normalized != item.image {
-			repairs = append(repairs, repair{id: item.id, image: normalized})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if len(repairs) == 0 {
-		return nil
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, item := range repairs {
-		if _, err := tx.ExecContext(ctx, "UPDATE shop_items SET image=? WHERE id=?", item.image, item.id); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return shop.NewService(db, nil).RepairLegacyImages(ctx, normalizeLegacyShopImage)
 }
 
 var errInvalidShopImageReference = errors.New("商品图片必须先上传到本服务")

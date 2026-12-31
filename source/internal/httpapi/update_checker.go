@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/updater"
 	"gbcserver/source/internal/version"
 )
@@ -295,30 +296,14 @@ func (s *Server) storeUpdateStatus(next UpdateCheckStatus) UpdateCheckStatus {
 
 // StartUpdateChecker 启动后台定时检测 GitHub 新版本的协程（只检测不自动升级）。
 func (s *Server) StartUpdateChecker(ctx context.Context) {
-	s.updateMu.Lock()
-	if s.updateCheckerStarted {
-		s.updateMu.Unlock()
+	if s == nil || s.updateWorker == nil {
 		return
 	}
-	workerCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	s.updateCheckerStarted = true
-	s.updateCancel = cancel
-	s.updateDone = done
-	s.updateMu.Unlock()
-
-	go func() {
-		defer func() {
-			close(done)
-			s.updateMu.Lock()
-			if s.updateDone == done {
-				s.updateCheckerStarted = false
-				s.updateCancel = nil
-				s.updateDone = nil
-			}
-			s.updateMu.Unlock()
-		}()
-		runCheck := func() {
+	s.updateWorker.Start(ctx, app.UpdateCheckerOptions{
+		InitialDelay: 2 * time.Second,
+		MinInterval:  time.Hour,
+		Interval:     s.updateCheckInterval,
+		Run: func(workerCtx context.Context) {
 			if !s.updateCheckEnabled(workerCtx) {
 				return
 			}
@@ -328,52 +313,16 @@ func (s *Server) StartUpdateChecker(ctx context.Context) {
 			} else if status.Error != "" {
 				log.Printf("[UPDATE] GitHub 更新检测未成功: %s", status.Error)
 			}
-		}
-
-		// 启动后异步检测一次，避免阻塞主进程启动。
-		select {
-		case <-workerCtx.Done():
-			return
-		case <-time.After(2 * time.Second):
-			runCheck()
-		}
-
-		for {
-			interval := s.updateCheckInterval(workerCtx)
-			if interval < time.Hour {
-				interval = time.Hour
-			}
-			timer := time.NewTimer(interval)
-			select {
-			case <-workerCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				runCheck()
-			}
-		}
-	}()
+		},
+	})
 }
 
 // StopUpdateChecker 优雅停止后台更新检测 Worker 并等待其退出。
 func (s *Server) StopUpdateChecker(ctx context.Context) error {
-	if s == nil {
+	if s == nil || s.updateWorker == nil {
 		return nil
 	}
-	s.updateMu.Lock()
-	cancel := s.updateCancel
-	done := s.updateDone
-	s.updateMu.Unlock()
-	if cancel == nil || done == nil {
-		return nil
-	}
-	cancel()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.updateWorker.Stop(ctx)
 }
 
 func (s *Server) handleAdminUpdate(w http.ResponseWriter, r *http.Request) {

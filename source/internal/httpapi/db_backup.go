@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/store"
 )
 
@@ -166,8 +167,8 @@ func (s *Server) resolvedDataDir() string {
 
 // RunDatabaseBackup 立即执行一次在线热备（VACUUM INTO + 媒体文件 ZIP）并按保留份数清理旧备份。
 func (s *Server) RunDatabaseBackup(ctx context.Context) (store.BackupInfo, int, error) {
-	s.backupOpMu.Lock()
-	defer s.backupOpMu.Unlock()
+	s.backupWorker.LockOp()
+	defer s.backupWorker.UnlockOp()
 
 	backupDir, err := s.resolveBackupDir(ctx)
 	if err != nil {
@@ -196,15 +197,7 @@ func (s *Server) RunDatabaseBackup(ctx context.Context) (store.BackupInfo, int, 
 }
 
 func (s *Server) recordBackupOutcome(filename string, err error) {
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
-	s.backupLastRunAt = time.Now().UnixMilli()
-	if err != nil {
-		s.backupLastError = err.Error()
-		return
-	}
-	s.backupLastFile = filename
-	s.backupLastError = ""
+	s.backupWorker.RecordOutcome(filename, err)
 }
 
 func (s *Server) latestBackupTime(ctx context.Context) time.Time {
@@ -214,9 +207,7 @@ func (s *Server) latestBackupTime(ctx context.Context) time.Time {
 			return time.UnixMilli(items[0].CreatedAt)
 		}
 	}
-	s.backupMu.Lock()
-	last := s.backupLastRunAt
-	s.backupMu.Unlock()
+	last, _, _ := s.backupWorker.LastOutcome()
 	if last > 0 {
 		return time.UnixMilli(last)
 	}
@@ -225,30 +216,17 @@ func (s *Server) latestBackupTime(ctx context.Context) time.Time {
 
 // StartDatabaseBackupScheduler 启动后台定时数据库自动备份协程。
 func (s *Server) StartDatabaseBackupScheduler(ctx context.Context) {
-	s.backupMu.Lock()
-	if s.backupStarted {
-		s.backupMu.Unlock()
+	if s == nil || s.backupWorker == nil {
 		return
 	}
-	workerCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	s.backupStarted = true
-	s.backupCancel = cancel
-	s.backupDone = done
-	s.backupMu.Unlock()
-
-	go func() {
-		defer func() {
-			close(done)
-			s.backupMu.Lock()
-			if s.backupDone == done {
-				s.backupStarted = false
-				s.backupCancel = nil
-				s.backupDone = nil
-			}
-			s.backupMu.Unlock()
-		}()
-		maybeRun := func() {
+	s.backupWorker.Start(ctx, app.BackupSchedulerOptions{
+		InitialDelay:    5 * time.Second,
+		MinPollInterval: time.Minute,
+		MaxPollInterval: maxDBBackupCheckPollInterval,
+		Interval: func(workerCtx context.Context) time.Duration {
+			return time.Duration(s.dbBackupIntervalHours(workerCtx)) * time.Hour
+		},
+		Run: func(workerCtx context.Context) {
 			if !s.dbBackupEnabled(workerCtx) {
 				return
 			}
@@ -265,56 +243,16 @@ func (s *Server) StartDatabaseBackupScheduler(ctx context.Context) {
 				return
 			}
 			log.Printf("[BACKUP] 自动备份数据库完成: %s (%d bytes, 清理旧备份 %d 份)", info.Filename, info.SizeBytes, pruned)
-		}
-
-		// 启动后延迟 5 秒检查一次，避免阻塞主进程启动。
-		select {
-		case <-workerCtx.Done():
-			return
-		case <-time.After(5 * time.Second):
-			maybeRun()
-		}
-
-		for {
-			interval := time.Duration(s.dbBackupIntervalHours(workerCtx)) * time.Hour
-			wait := interval
-			if wait > maxDBBackupCheckPollInterval {
-				wait = maxDBBackupCheckPollInterval
-			}
-			if wait < time.Minute {
-				wait = time.Minute
-			}
-			timer := time.NewTimer(wait)
-			select {
-			case <-workerCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				maybeRun()
-			}
-		}
-	}()
+		},
+	})
 }
 
 // StopDatabaseBackupScheduler 优雅停止后台定时数据库备份 Worker 并等待其退出。
 func (s *Server) StopDatabaseBackupScheduler(ctx context.Context) error {
-	if s == nil {
+	if s == nil || s.backupWorker == nil {
 		return nil
 	}
-	s.backupMu.Lock()
-	cancel := s.backupCancel
-	done := s.backupDone
-	s.backupMu.Unlock()
-	if cancel == nil || done == nil {
-		return nil
-	}
-	cancel()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.backupWorker.Stop(ctx)
 }
 
 func (s *Server) buildBackupListPayload(ctx context.Context) (map[string]any, error) {
@@ -326,11 +264,7 @@ func (s *Server) buildBackupListPayload(ctx context.Context) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	s.backupMu.Lock()
-	lastRunAt := s.backupLastRunAt
-	lastFile := s.backupLastFile
-	lastError := s.backupLastError
-	s.backupMu.Unlock()
+	lastRunAt, lastFile, lastError := s.backupWorker.LastOutcome()
 	if lastRunAt == 0 && len(items) > 0 {
 		lastRunAt = items[0].CreatedAt
 		lastFile = items[0].Filename
@@ -521,22 +455,22 @@ func (s *Server) handleAdminBackupsExport(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	s.backupOpMu.Lock()
+	s.backupWorker.LockOp()
 	backupDir, err := s.resolveBackupDir(r.Context())
 	if err != nil {
-		s.backupOpMu.Unlock()
+		s.backupWorker.UnlockOp()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "解析备份目录失败"})
 		return
 	}
 	if err := os.MkdirAll(backupDir, 0o750); err != nil {
-		s.backupOpMu.Unlock()
+		s.backupWorker.UnlockOp()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "创建备份目录失败"})
 		return
 	}
 	now := time.Now()
 	tmpFile, err := os.CreateTemp(backupDir, ".gbcserver-export-*.zip")
 	if err != nil {
-		s.backupOpMu.Unlock()
+		s.backupWorker.UnlockOp()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "创建临时导出文件失败"})
 		return
 	}
@@ -554,7 +488,7 @@ func (s *Server) handleAdminBackupsExport(w http.ResponseWriter, r *http.Request
 		DBOnly:      dbOnly,
 		Now:         now,
 	})
-	s.backupOpMu.Unlock()
+	s.backupWorker.UnlockOp()
 	if err != nil {
 		log.Printf("[BACKUP] export backup failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "导出备份失败"})
@@ -598,8 +532,8 @@ func (s *Server) handleAdminBackupsImport(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.backupOpMu.Lock()
-	defer s.backupOpMu.Unlock()
+	s.backupWorker.LockOp()
+	defer s.backupWorker.UnlockOp()
 
 	backupDir, err := s.resolveBackupDir(r.Context())
 	if err != nil {

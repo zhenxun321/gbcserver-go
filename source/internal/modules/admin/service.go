@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,13 +84,58 @@ type UpdateConfigSnapshot struct {
 	IntervalHoursConfigured bool
 }
 
-// SecurityConfigSnapshot 描述安全开关运行时快照。
+// SecurityConfigSnapshot 描述安全开关与完整防爆破/限流/IP 访问控制运行时快照。
 type SecurityConfigSnapshot struct {
-	WebLoginThrottleEnabled  bool
-	HideLoginUserEnumeration bool
-	AllowLegacyQuerySession  bool
-	AllowLegacyGetAPI        bool
-	PortWebhookAuthEnabled   bool
+	WebLoginThrottleEnabled               bool
+	WebLoginThrottleEnabledConfigured     bool
+	WebLoginMaxFailures                   int
+	WebLoginMaxFailuresConfigured         bool
+	WebLoginFailureWindowSec              int
+	WebLoginFailureWindowSecConfigured    bool
+	WebLoginLockSec                       int
+	WebLoginLockSecConfigured             bool
+	WebAccountMaxFailures                 int
+	WebAccountMaxFailuresConfigured       bool
+	AdminLoginMaxFailures                 int
+	AdminLoginMaxFailuresConfigured       bool
+	AdminLoginFailureWindowSec            int
+	AdminLoginFailureWindowSecConfigured  bool
+	AdminLoginLockSec                     int
+	AdminLoginLockSecConfigured           bool
+	AdminGlobalMaxFailures                int
+	AdminGlobalMaxFailuresConfigured      bool
+	VerifyMaxFailures                     int
+	VerifyMaxFailuresConfigured           bool
+	VerifyCodeTTLSec                      int
+	VerifyCodeTTLSecConfigured            bool
+	MailSendCooldownSec                   int
+	MailSendCooldownSecConfigured         bool
+	RateLimitAuthBurst                    int
+	RateLimitAuthBurstConfigured          bool
+	RateLimitMailBurst                    int
+	RateLimitMailBurstConfigured          bool
+	RateLimitUploadBurst                  int
+	RateLimitUploadBurstConfigured        bool
+	RateLimitWindowSec                    int
+	RateLimitWindowSecConfigured          bool
+	MinPasswordLength                     int
+	MinPasswordLengthConfigured           bool
+	MaxSessionsPerUser                    int
+	MaxSessionsPerUserConfigured          bool
+	HideLoginUserEnumeration              bool
+	HideLoginUserEnumerationConfigured    bool
+	HideVerificationEnumeration           bool
+	HideVerificationEnumerationConfigured bool
+	AllowPrivateAlertWebhook              bool
+	AllowPrivateAlertWebhookConfigured    bool
+	AllowLegacyQuerySession               bool
+	AllowLegacyQuerySessionConfigured     bool
+	AllowLegacyGetAPI                     bool
+	AllowLegacyGetAPIConfigured           bool
+	PortWebhookAuthEnabled                bool
+	PortWebhookAuthEnabledConfigured      bool
+	IPBlacklist                           []netip.Prefix
+	IPWhitelist                           []netip.Prefix
 }
 
 // Service 封装管理员会话存储、TOTP 临时绑定态与模块级强类型配置快照。
@@ -278,6 +325,29 @@ func (s *Service) PruneExpiredEnrollments(now time.Time) int {
 	return removed
 }
 
+// ConsumeTOTPCounter 通过 SQLite 唯一键原子消费 TOTP 时间步以防重放，并清理早于上一个时间窗口的历史键。
+func (s *Service) ConsumeTOTPCounter(ctx context.Context, secretHashHex string, counter uint64, now time.Time) bool {
+	if s == nil || s.db == nil || strings.TrimSpace(secretHashHex) == "" {
+		return false
+	}
+	prefix := fmt.Sprintf("adminTOTPUsed:%s:", secretHashHex)
+	key := fmt.Sprintf("%s%d", prefix, counter)
+	result, err := s.db.ExecContext(ctx,
+		`INSERT INTO app_config(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING`,
+		key, "1", now.UnixMilli())
+	if err != nil {
+		return false
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows != 1 {
+		return false
+	}
+	_, _ = s.db.ExecContext(ctx,
+		`DELETE FROM app_config WHERE key LIKE ? AND CAST(SUBSTR(key, ?) AS INTEGER) < ?`,
+		prefix+"%", len(prefix)+1, now.Unix()/30-1)
+	return true
+}
+
 // InvalidateConfigSnapshot 显式失效强类型配置快照缓存。
 func (s *Service) InvalidateConfigSnapshot() {
 	if s == nil {
@@ -313,6 +383,33 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 	backupKeepCount, backupKeepCountSet := parseIntConfigured(values["dbBackupKeepCount"], 7, 1, 365)
 	updateEnabled, updateEnabledSet := parseBoolConfigured(values["updateCheckEnabled"], true)
 	updateInterval, updateIntervalSet := parseIntConfigured(values["updateCheckIntervalHours"], 12, 1, 168)
+	webLoginThrottle, webLoginThrottleSet := parseBoolConfigured(values["webLoginThrottleEnabled"], true)
+	webLoginMaxFail, webLoginMaxFailSet := parseIntConfigured(values["webLoginMaxFailures"], 8, 1, 100)
+	webLoginWinSec, webLoginWinSecSet := parseIntConfigured(values["webLoginFailureWindowSec"], 600, 30, 86400)
+	webLoginLockSec, webLoginLockSecSet := parseIntConfigured(values["webLoginLockSec"], 900, 30, 86400)
+	webAccountMaxFail, webAccountMaxFailSet := parseIntConfigured(values["webAccountMaxFailures"], 16, 0, 500)
+	adminLoginMaxFail, adminLoginMaxFailSet := parseIntConfigured(values["adminLoginMaxFailures"], 5, 1, 100)
+	adminLoginWinSec, adminLoginWinSecSet := parseIntConfigured(values["adminLoginFailureWindowSec"], 600, 30, 86400)
+	adminLoginLockSec, adminLoginLockSecSet := parseIntConfigured(values["adminLoginLockSec"], 1800, 30, 86400)
+	adminGlobalMaxFail, adminGlobalMaxFailSet := parseIntConfigured(values["adminGlobalMaxFailures"], 20, 0, 500)
+	verifyMaxFail, verifyMaxFailSet := parseIntConfigured(values["verifyMaxFailures"], 5, 1, 50)
+	verifyTTLSec, verifyTTLSecSet := parseIntConfigured(values["verifyCodeTTLSec"], 600, 60, 3600)
+	mailCooldownSec, mailCooldownSecSet := parseIntConfigured(values["mailSendCooldownSec"], 60, 0, 3600)
+	rlAuthBurst, rlAuthBurstSet := parseIntConfigured(values["rateLimitAuthBurst"], 20, 1, 1000)
+	rlMailBurst, rlMailBurstSet := parseIntConfigured(values["rateLimitMailBurst"], 10, 1, 1000)
+	rlUploadBurst, rlUploadBurstSet := parseIntConfigured(values["rateLimitUploadBurst"], 6, 1, 1000)
+	rlWindowSec, rlWindowSecSet := parseIntConfigured(values["rateLimitWindowSec"], 60, 10, 3600)
+	minPwdLen, minPwdLenSet := parseIntConfigured(values["minPasswordLength"], 6, 4, 72)
+	maxSessPerUser, maxSessPerUserSet := parseIntConfigured(values["maxSessionsPerUser"], 5, 1, 100)
+	hideLoginEnum, hideLoginEnumSet := parseBoolConfigured(values["hideLoginUserEnumeration"], true)
+	hideVerifyEnum, hideVerifyEnumSet := parseBoolConfigured(values["hideVerificationEnumeration"], true)
+	allowPrivateWebhook, allowPrivateWebhookSet := parseBoolConfigured(values["allowPrivateAlertWebhook"], false)
+	allowLegacyQuery, allowLegacyQuerySet := parseBoolConfigured(values["allowLegacyQuerySession"], false)
+	allowLegacyGet, allowLegacyGetSet := parseBoolConfigured(values["allowLegacyGetApi"], false)
+	portWebhookAuth, portWebhookAuthSet := parseBoolConfigured(values["portWebhookAuthEnabled"], true)
+	ipBlacklist := parseCIDRListBestEffort(values["ipBlacklist"])
+	ipWhitelist := parseCIDRListBestEffort(values["ipWhitelist"])
+
 	snap := ConfigSnapshot{
 		Version:   ver,
 		LoadedAt:  time.Now(),
@@ -346,11 +443,56 @@ func (s *Service) LoadConfigSnapshot(ctx context.Context) (ConfigSnapshot, error
 			IntervalHoursConfigured: updateIntervalSet,
 		},
 		Security: SecurityConfigSnapshot{
-			WebLoginThrottleEnabled:  parseBoolDefault(values["webLoginThrottleEnabled"], true),
-			HideLoginUserEnumeration: parseBoolDefault(values["hideLoginUserEnumeration"], true),
-			AllowLegacyQuerySession:  parseBoolDefault(values["allowLegacyQuerySession"], false),
-			AllowLegacyGetAPI:        parseBoolDefault(values["allowLegacyGetApi"], false),
-			PortWebhookAuthEnabled:   parseBoolDefault(values["portWebhookAuthEnabled"], true),
+			WebLoginThrottleEnabled:               webLoginThrottle,
+			WebLoginThrottleEnabledConfigured:     webLoginThrottleSet,
+			WebLoginMaxFailures:                   webLoginMaxFail,
+			WebLoginMaxFailuresConfigured:         webLoginMaxFailSet,
+			WebLoginFailureWindowSec:              webLoginWinSec,
+			WebLoginFailureWindowSecConfigured:    webLoginWinSecSet,
+			WebLoginLockSec:                       webLoginLockSec,
+			WebLoginLockSecConfigured:             webLoginLockSecSet,
+			WebAccountMaxFailures:                 webAccountMaxFail,
+			WebAccountMaxFailuresConfigured:       webAccountMaxFailSet,
+			AdminLoginMaxFailures:                 adminLoginMaxFail,
+			AdminLoginMaxFailuresConfigured:       adminLoginMaxFailSet,
+			AdminLoginFailureWindowSec:            adminLoginWinSec,
+			AdminLoginFailureWindowSecConfigured:  adminLoginWinSecSet,
+			AdminLoginLockSec:                     adminLoginLockSec,
+			AdminLoginLockSecConfigured:           adminLoginLockSecSet,
+			AdminGlobalMaxFailures:                adminGlobalMaxFail,
+			AdminGlobalMaxFailuresConfigured:      adminGlobalMaxFailSet,
+			VerifyMaxFailures:                     verifyMaxFail,
+			VerifyMaxFailuresConfigured:           verifyMaxFailSet,
+			VerifyCodeTTLSec:                      verifyTTLSec,
+			VerifyCodeTTLSecConfigured:            verifyTTLSecSet,
+			MailSendCooldownSec:                   mailCooldownSec,
+			MailSendCooldownSecConfigured:         mailCooldownSecSet,
+			RateLimitAuthBurst:                    rlAuthBurst,
+			RateLimitAuthBurstConfigured:          rlAuthBurstSet,
+			RateLimitMailBurst:                    rlMailBurst,
+			RateLimitMailBurstConfigured:          rlMailBurstSet,
+			RateLimitUploadBurst:                  rlUploadBurst,
+			RateLimitUploadBurstConfigured:        rlUploadBurstSet,
+			RateLimitWindowSec:                    rlWindowSec,
+			RateLimitWindowSecConfigured:          rlWindowSecSet,
+			MinPasswordLength:                     minPwdLen,
+			MinPasswordLengthConfigured:           minPwdLenSet,
+			MaxSessionsPerUser:                    maxSessPerUser,
+			MaxSessionsPerUserConfigured:          maxSessPerUserSet,
+			HideLoginUserEnumeration:              hideLoginEnum,
+			HideLoginUserEnumerationConfigured:    hideLoginEnumSet,
+			HideVerificationEnumeration:           hideVerifyEnum,
+			HideVerificationEnumerationConfigured: hideVerifyEnumSet,
+			AllowPrivateAlertWebhook:              allowPrivateWebhook,
+			AllowPrivateAlertWebhookConfigured:    allowPrivateWebhookSet,
+			AllowLegacyQuerySession:               allowLegacyQuery,
+			AllowLegacyQuerySessionConfigured:     allowLegacyQuerySet,
+			AllowLegacyGetAPI:                     allowLegacyGet,
+			AllowLegacyGetAPIConfigured:           allowLegacyGetSet,
+			PortWebhookAuthEnabled:                portWebhookAuth,
+			PortWebhookAuthEnabledConfigured:      portWebhookAuthSet,
+			IPBlacklist:                           ipBlacklist,
+			IPWhitelist:                           ipWhitelist,
 		},
 	}
 
@@ -397,4 +539,34 @@ func parseIntConfigured(raw string, fallback, min, max int) (int, bool) {
 		return fallback, false
 	}
 	return n, true
+}
+
+func parseCIDRListBestEffort(raw string) []netip.Prefix {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parts := strings.Split(trimmed, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if strings.Contains(token, "/") {
+			prefix, err := netip.ParsePrefix(token)
+			if err != nil {
+				return nil
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.Trim(token, "[]"))
+		if err != nil {
+			return nil
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes
 }

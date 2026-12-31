@@ -626,6 +626,36 @@ func (s *Service) History(ctx context.Context, key string, now time.Time) (Histo
 	return summary, nil
 }
 
+// UpdatePortOverride 在单事务内写入端口 Webhook 覆盖记录，并在提交后失效聚合响应缓存。
+func (s *Service) UpdatePortOverride(ctx context.Context, name, host string, port int, updateHostKey bool) error {
+	if s == nil || s.db == nil {
+		return errors.New("status service 未初始化")
+	}
+	now := s.now().UnixMilli()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO ports(key,port,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET port=excluded.port,updated_at=excluded.updated_at",
+		name, port, now); err != nil {
+		return err
+	}
+	if updateHostKey {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO ports(key,port,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET port=excluded.port,updated_at=excluded.updated_at",
+			host, port, now); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.InvalidateResponseCache()
+	return nil
+}
+
 // CloneMap 浅拷贝状态结果 map，避免调用方修改缓存内容。
 func CloneMap(src map[string]any) map[string]any {
 	if src == nil {

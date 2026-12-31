@@ -300,3 +300,43 @@ func TestRedeemCouponAtConcurrentDoesNotMutateClock(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestShopRepairLegacyImagesAtomicallyAndInvalidatesCache(t *testing.T) {
+	db, readDB := openTestShopDB(t)
+	svc := shop.NewService(db, readDB)
+	ctx := context.Background()
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shop_items(id,name,item_id,amount,points,stock,image,description,server_id,created_at)
+		VALUES('legacy-1','旧图商品','minecraft:diamond',1,10,5,'https://old.example/items/a.png','desc','default','2026-01-01'),
+		      ('ok-1','正常商品','minecraft:iron_ingot',1,5,5,'/items/b.png','desc','default','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	// 先预热缓存
+	if _, err := svc.ListItemsJSON(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RepairLegacyImages(ctx, func(raw string) (string, bool) {
+		if raw == "https://old.example/items/a.png" {
+			return "/items/a.png", true
+		}
+		return raw, true
+	}); err != nil {
+		t.Fatalf("RepairLegacyImages 失败: %v", err)
+	}
+	raw, err := svc.ListItemsJSON(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []shop.Item
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, it := range items {
+		got[it.ID] = it.Image
+	}
+	if got["legacy-1"] != "/items/a.png" || got["ok-1"] != "/items/b.png" {
+		t.Fatalf("修复后的商品图片不符合预期: %+v", got)
+	}
+}

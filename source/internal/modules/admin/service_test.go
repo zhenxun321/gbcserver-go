@@ -126,3 +126,72 @@ func TestAdminTypedConfigSnapshotUpdatesWithConfigVersion(t *testing.T) {
 		t.Fatalf("配置写入后应标记快照字段已配置: %+v", snap2)
 	}
 }
+
+func TestAdminConsumeTOTPCounterAntiReplayAndPruning(t *testing.T) {
+	db, readDB := openTestAdminDB(t)
+	adminSvc := admin.NewService(db, readDB, nil)
+	ctx := context.Background()
+
+	now := time.Unix(1700000100, 0)
+	curCounter := uint64(now.Unix() / 30)
+	oldCounter := curCounter - 5
+
+	if !adminSvc.ConsumeTOTPCounter(ctx, "deadbeef", oldCounter, now.Add(-150*time.Second)) {
+		t.Fatal("首次消费旧时间步应成功")
+	}
+	if !adminSvc.ConsumeTOTPCounter(ctx, "deadbeef", curCounter, now) {
+		t.Fatal("首次消费当前时间步应成功")
+	}
+	if adminSvc.ConsumeTOTPCounter(ctx, "deadbeef", curCounter, now) {
+		t.Fatal("重复消费同一时间步必须被防重放拦截")
+	}
+	var remaining int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_config WHERE key LIKE 'adminTOTPUsed:deadbeef:%'`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("旧时间步应已自动清理，剩余记录数应为 1，实际=%d", remaining)
+	}
+}
+
+func TestAdminConfigSnapshotSecurityPolicyAndCIDRs(t *testing.T) {
+	db, readDB := openTestAdminDB(t)
+	adminSvc := admin.NewService(db, readDB, nil)
+	cfgStore := store.NewConfigStore(db, readDB)
+	ctx := context.Background()
+
+	updates := map[string]string{
+		"webLoginMaxFailures":         "12",
+		"webLoginLockSec":             "1200",
+		"adminLoginMaxFailures":       "4",
+		"minPasswordLength":           "10",
+		"maxSessionsPerUser":          "3",
+		"hideVerificationEnumeration": "false",
+		"allowPrivateAlertWebhook":    "true",
+		"ipBlacklist":                 "203.0.113.5, 198.51.100.0/24",
+		"ipWhitelist":                 "192.0.2.10",
+	}
+	for k, v := range updates {
+		if err := cfgStore.Set(ctx, k, v); err != nil {
+			t.Fatalf("写入配置 %s 失败: %v", k, err)
+		}
+	}
+
+	snap, err := adminSvc.LoadConfigSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("LoadConfigSnapshot 失败: %v", err)
+	}
+	sec := snap.Security
+	if !sec.WebLoginMaxFailuresConfigured || sec.WebLoginMaxFailures != 12 ||
+		!sec.WebLoginLockSecConfigured || sec.WebLoginLockSec != 1200 ||
+		!sec.AdminLoginMaxFailuresConfigured || sec.AdminLoginMaxFailures != 4 ||
+		!sec.MinPasswordLengthConfigured || sec.MinPasswordLength != 10 ||
+		!sec.MaxSessionsPerUserConfigured || sec.MaxSessionsPerUser != 3 ||
+		!sec.HideVerificationEnumerationConfigured || sec.HideVerificationEnumeration ||
+		!sec.AllowPrivateAlertWebhookConfigured || !sec.AllowPrivateAlertWebhook {
+		t.Fatalf("SecurityConfigSnapshot 解析结果不符合预期: %+v", sec)
+	}
+	if len(sec.IPBlacklist) != 2 || len(sec.IPWhitelist) != 1 {
+		t.Fatalf("IP 黑白名单 CIDR 解析异常: blacklist=%v whitelist=%v", sec.IPBlacklist, sec.IPWhitelist)
+	}
+}

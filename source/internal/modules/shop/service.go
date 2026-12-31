@@ -938,6 +938,64 @@ func redeemDenied(message string) RedeemResult {
 	return RedeemResult{Accepted: false, Message: message, Items: []CouponReward{}}
 }
 
+// RepairLegacyImages 启动时在单事务内批量修复仍保留旧外链的商品图片路径，并在提交后失效商品缓存。
+func (s *Service) RepairLegacyImages(ctx context.Context, normalize func(string) (string, bool)) error {
+	if s == nil || s.db == nil {
+		return ErrServiceNotInitialized
+	}
+	if normalize == nil {
+		return nil
+	}
+	var tableExists int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shop_items'").Scan(&tableExists); err != nil {
+		return err
+	}
+	if tableExists == 0 {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id,image FROM shop_items")
+	if err != nil {
+		return err
+	}
+	type repair struct{ id, image string }
+	var repairs []repair
+	for rows.Next() {
+		var item repair
+		if err := rows.Scan(&item.id, &item.image); err != nil {
+			rows.Close()
+			return err
+		}
+		if normalized, ok := normalize(item.image); ok && normalized != item.image {
+			repairs = append(repairs, repair{id: item.id, image: normalized})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(repairs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range repairs {
+		if _, err := tx.ExecContext(ctx, "UPDATE shop_items SET image=? WHERE id=?", item.image, item.id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.InvalidateItemsCache()
+	return nil
+}
+
 func couponPayloadHash(username, code string) string {
 	canonical := strings.ToLower(strings.TrimSpace(username)) + "\x00" + strings.ToUpper(strings.TrimSpace(code))
 	hash := sha256.Sum256([]byte(canonical))

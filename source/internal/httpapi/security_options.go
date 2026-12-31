@@ -11,10 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -63,23 +60,6 @@ type securityPolicy struct {
 	IPWhitelist                 []netip.Prefix
 }
 
-var (
-	dummyPasswordHashOnce sync.Once
-	dummyPasswordHashVal  []byte
-)
-
-func dummyBcryptCompare(password string) {
-	dummyPasswordHashOnce.Do(func() {
-		hash, err := bcrypt.GenerateFromPassword([]byte("gbc-dummy-timing-guard-v110"), bcrypt.DefaultCost)
-		if err == nil {
-			dummyPasswordHashVal = hash
-		}
-	})
-	if len(dummyPasswordHashVal) > 0 {
-		_ = bcrypt.CompareHashAndPassword(dummyPasswordHashVal, []byte(password))
-	}
-}
-
 func isPrivateOrLocalIP(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return true
@@ -98,40 +78,7 @@ func isPrivateOrLocalIP(addr netip.Addr) bool {
 	return false
 }
 
-func parseIntConfigInRange(values map[string]string, key string, fallback, minVal, maxVal int) int {
-	raw, ok := values[key]
-	if !ok {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || parsed < minVal || parsed > maxVal {
-		return fallback
-	}
-	return parsed
-}
-
-func parseBoolConfigFallback(values map[string]string, key string, fallback bool) bool {
-	raw, ok := values[key]
-	if !ok || strings.TrimSpace(raw) == "" {
-		return fallback
-	}
-	parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
-	if err != nil {
-		return fallback
-	}
-	return parsed
-}
-
 func (s *Server) securityPolicy(ctx context.Context) securityPolicy {
-	ver := s.configStore.Version()
-	s.securityPolicyMu.RLock()
-	if s.securityPolicyInit && s.securityPolicyVer == ver {
-		cached := s.securityPolicyCache
-		s.securityPolicyMu.RUnlock()
-		return cached
-	}
-	s.securityPolicyMu.RUnlock()
-
 	authBurst := s.Config.AuthRateLimitBurst
 	if authBurst <= 0 {
 		authBurst = defaultAuthRateLimitBurst
@@ -174,55 +121,78 @@ func (s *Server) securityPolicy(ctx context.Context) securityPolicy {
 		pol.HideLoginUserEnumeration = s.Config.HideLoginUserEnumeration
 	}
 
-	if s.DB != nil {
-		if all, err := s.configStore.GetAll(ctx); err == nil {
-			pol.WebLoginThrottleEnabled = parseBoolConfigFallback(all, "webLoginThrottleEnabled", pol.WebLoginThrottleEnabled)
-			pol.WebLoginMaxFailures = parseIntConfigInRange(all, "webLoginMaxFailures", pol.WebLoginMaxFailures, 1, 100)
-			pol.WebLoginFailureWindow = time.Duration(parseIntConfigInRange(all, "webLoginFailureWindowSec", int(pol.WebLoginFailureWindow/time.Second), 30, 86400)) * time.Second
-			pol.WebLoginLockDuration = time.Duration(parseIntConfigInRange(all, "webLoginLockSec", int(pol.WebLoginLockDuration/time.Second), 30, 86400)) * time.Second
-			pol.WebAccountMaxFailures = parseIntConfigInRange(all, "webAccountMaxFailures", pol.WebAccountMaxFailures, 0, 500)
-
-			pol.AdminLoginMaxFailures = parseIntConfigInRange(all, "adminLoginMaxFailures", pol.AdminLoginMaxFailures, 1, 100)
-			pol.AdminLoginFailureWindow = time.Duration(parseIntConfigInRange(all, "adminLoginFailureWindowSec", int(pol.AdminLoginFailureWindow/time.Second), 30, 86400)) * time.Second
-			pol.AdminLoginLockDuration = time.Duration(parseIntConfigInRange(all, "adminLoginLockSec", int(pol.AdminLoginLockDuration/time.Second), 30, 86400)) * time.Second
-			pol.AdminGlobalMaxFailures = parseIntConfigInRange(all, "adminGlobalMaxFailures", pol.AdminGlobalMaxFailures, 0, 500)
-
-			pol.VerifyMaxFailures = parseIntConfigInRange(all, "verifyMaxFailures", pol.VerifyMaxFailures, 1, 50)
-			pol.VerifyCodeTTL = time.Duration(parseIntConfigInRange(all, "verifyCodeTTLSec", int(pol.VerifyCodeTTL/time.Second), 60, 3600)) * time.Second
-			pol.MailSendCooldown = time.Duration(parseIntConfigInRange(all, "mailSendCooldownSec", int(pol.MailSendCooldown/time.Second), 0, 3600)) * time.Second
-
-			pol.RateLimitAuthBurst = parseIntConfigInRange(all, "rateLimitAuthBurst", pol.RateLimitAuthBurst, 1, 1000)
-			pol.RateLimitMailBurst = parseIntConfigInRange(all, "rateLimitMailBurst", pol.RateLimitMailBurst, 1, 1000)
-			pol.RateLimitUploadBurst = parseIntConfigInRange(all, "rateLimitUploadBurst", pol.RateLimitUploadBurst, 1, 1000)
-			pol.RateLimitWindow = time.Duration(parseIntConfigInRange(all, "rateLimitWindowSec", int(pol.RateLimitWindow/time.Second), 10, 3600)) * time.Second
-
-			pol.MinPasswordLength = parseIntConfigInRange(all, "minPasswordLength", pol.MinPasswordLength, 4, 72)
-			pol.MaxSessionsPerUser = parseIntConfigInRange(all, "maxSessionsPerUser", pol.MaxSessionsPerUser, 1, 100)
-
-			pol.HideLoginUserEnumeration = parseBoolConfigFallback(all, "hideLoginUserEnumeration", pol.HideLoginUserEnumeration)
-			pol.HideVerificationEnumeration = parseBoolConfigFallback(all, "hideVerificationEnumeration", pol.HideVerificationEnumeration)
-			pol.AllowPrivateAlertWebhook = parseBoolConfigFallback(all, "allowPrivateAlertWebhook", pol.AllowPrivateAlertWebhook)
-
-			if rawBL := strings.TrimSpace(all["ipBlacklist"]); rawBL != "" {
-				if parsed, parseErr := ParseCIDRList(rawBL); parseErr == nil {
-					pol.IPBlacklist = parsed
-				}
-			}
-			if rawWL := strings.TrimSpace(all["ipWhitelist"]); rawWL != "" {
-				if parsed, parseErr := ParseCIDRList(rawWL); parseErr == nil {
-					pol.IPWhitelist = parsed
-				}
-			}
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok {
+		sec := snapshot.Security
+		if sec.WebLoginThrottleEnabledConfigured {
+			pol.WebLoginThrottleEnabled = sec.WebLoginThrottleEnabled
+		}
+		if sec.WebLoginMaxFailuresConfigured {
+			pol.WebLoginMaxFailures = sec.WebLoginMaxFailures
+		}
+		if sec.WebLoginFailureWindowSecConfigured {
+			pol.WebLoginFailureWindow = time.Duration(sec.WebLoginFailureWindowSec) * time.Second
+		}
+		if sec.WebLoginLockSecConfigured {
+			pol.WebLoginLockDuration = time.Duration(sec.WebLoginLockSec) * time.Second
+		}
+		if sec.WebAccountMaxFailuresConfigured {
+			pol.WebAccountMaxFailures = sec.WebAccountMaxFailures
+		}
+		if sec.AdminLoginMaxFailuresConfigured {
+			pol.AdminLoginMaxFailures = sec.AdminLoginMaxFailures
+		}
+		if sec.AdminLoginFailureWindowSecConfigured {
+			pol.AdminLoginFailureWindow = time.Duration(sec.AdminLoginFailureWindowSec) * time.Second
+		}
+		if sec.AdminLoginLockSecConfigured {
+			pol.AdminLoginLockDuration = time.Duration(sec.AdminLoginLockSec) * time.Second
+		}
+		if sec.AdminGlobalMaxFailuresConfigured {
+			pol.AdminGlobalMaxFailures = sec.AdminGlobalMaxFailures
+		}
+		if sec.VerifyMaxFailuresConfigured {
+			pol.VerifyMaxFailures = sec.VerifyMaxFailures
+		}
+		if sec.VerifyCodeTTLSecConfigured {
+			pol.VerifyCodeTTL = time.Duration(sec.VerifyCodeTTLSec) * time.Second
+		}
+		if sec.MailSendCooldownSecConfigured {
+			pol.MailSendCooldown = time.Duration(sec.MailSendCooldownSec) * time.Second
+		}
+		if sec.RateLimitAuthBurstConfigured {
+			pol.RateLimitAuthBurst = sec.RateLimitAuthBurst
+		}
+		if sec.RateLimitMailBurstConfigured {
+			pol.RateLimitMailBurst = sec.RateLimitMailBurst
+		}
+		if sec.RateLimitUploadBurstConfigured {
+			pol.RateLimitUploadBurst = sec.RateLimitUploadBurst
+		}
+		if sec.RateLimitWindowSecConfigured {
+			pol.RateLimitWindow = time.Duration(sec.RateLimitWindowSec) * time.Second
+		}
+		if sec.MinPasswordLengthConfigured {
+			pol.MinPasswordLength = sec.MinPasswordLength
+		}
+		if sec.MaxSessionsPerUserConfigured {
+			pol.MaxSessionsPerUser = sec.MaxSessionsPerUser
+		}
+		if sec.HideLoginUserEnumerationConfigured {
+			pol.HideLoginUserEnumeration = sec.HideLoginUserEnumeration
+		}
+		if sec.HideVerificationEnumerationConfigured {
+			pol.HideVerificationEnumeration = sec.HideVerificationEnumeration
+		}
+		if sec.AllowPrivateAlertWebhookConfigured {
+			pol.AllowPrivateAlertWebhook = sec.AllowPrivateAlertWebhook
+		}
+		if len(sec.IPBlacklist) > 0 {
+			pol.IPBlacklist = sec.IPBlacklist
+		}
+		if len(sec.IPWhitelist) > 0 {
+			pol.IPWhitelist = sec.IPWhitelist
 		}
 	}
-
-	s.securityPolicyMu.Lock()
-	if !s.securityPolicyInit || ver >= s.securityPolicyVer {
-		s.securityPolicyVer = ver
-		s.securityPolicyCache = pol
-		s.securityPolicyInit = true
-	}
-	s.securityPolicyMu.Unlock()
 	return pol
 }
 
@@ -260,10 +230,16 @@ func (s *Server) isBoolConfigEnabled(ctx context.Context, key string, configVal,
 }
 
 func (s *Server) allowLegacyQuerySession(ctx context.Context) bool {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Security.AllowLegacyQuerySessionConfigured {
+		return snapshot.Security.AllowLegacyQuerySession
+	}
 	return s.isBoolConfigEnabled(ctx, "allowLegacyQuerySession", s.Config.AllowLegacyQuerySession, s.Config.AllowLegacyQuerySessionExplicit, false)
 }
 
 func (s *Server) allowLegacyGetAPI(ctx context.Context) bool {
+	if snapshot, ok := s.runtimeConfigSnapshot(ctx); ok && snapshot.Security.AllowLegacyGetAPIConfigured {
+		return snapshot.Security.AllowLegacyGetAPI
+	}
 	return s.isBoolConfigEnabled(ctx, "allowLegacyGetApi", s.Config.AllowLegacyGetAPI, s.Config.AllowLegacyGetAPIExplicit, false)
 }
 

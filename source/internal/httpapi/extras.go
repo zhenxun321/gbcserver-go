@@ -424,24 +424,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writePlain(w, 403, "Unknown server name")
 		return
 	}
-	now := time.Now().UnixMilli()
-	tx, err := s.DB.BeginTx(r.Context(), nil)
-	if err == nil {
-		_, err = tx.ExecContext(r.Context(), "INSERT INTO ports(key,port,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET port=excluded.port,updated_at=excluded.updated_at", name, port, now)
-	}
-	if err == nil && sameHostTargets == 1 {
-		_, err = tx.ExecContext(r.Context(), "INSERT INTO ports(key,port,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET port=excluded.port,updated_at=excluded.updated_at", host, port, now)
-	}
-	if err == nil {
-		err = tx.Commit()
-	} else if tx != nil {
-		_ = tx.Rollback()
-	}
-	if err != nil {
+	if err := s.status.UpdatePortOverride(r.Context(), name, host, port, sameHostTargets == 1); err != nil {
 		writePlain(w, 500, "Internal Server Error")
 		return
 	}
-	s.invalidateServerStatusResponse()
 	w.WriteHeader(http.StatusOK)
 }
 

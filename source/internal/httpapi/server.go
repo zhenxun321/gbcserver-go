@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/modules/account"
 	adminmod "gbcserver/source/internal/modules/admin"
@@ -219,10 +220,6 @@ type Server struct {
 	trustedProxyVer          uint64
 	trustedProxyInit         bool
 	trustedProxyCache        []netip.Prefix
-	securityPolicyMu         sync.RWMutex
-	securityPolicyVer        uint64
-	securityPolicyInit       bool
-	securityPolicyCache      securityPolicy
 	mailCooldownMu           sync.Mutex
 	mailCooldowns            map[string]time.Time
 	verificationMu           sync.Mutex
@@ -235,23 +232,11 @@ type Server struct {
 	account                  *account.Service
 	admin                    *adminmod.Service
 	shop                     *shop.Service
-	cleanupMu                sync.Mutex
-	cleanupStarted           bool
-	cleanupCancel            context.CancelFunc
-	cleanupDone              chan struct{}
+	cleanupWorker            *app.CleanupWorker
+	updateWorker             *app.UpdateCheckerWorker
+	backupWorker             *app.BackupSchedulerWorker
 	updateMu                 sync.Mutex
 	updateStatus             UpdateCheckStatus
-	updateCheckerStarted     bool
-	updateCancel             context.CancelFunc
-	updateDone               chan struct{}
-	backupMu                 sync.Mutex
-	backupOpMu               sync.Mutex
-	backupStarted            bool
-	backupCancel             context.CancelFunc
-	backupDone               chan struct{}
-	backupLastRunAt          int64
-	backupLastFile           string
-	backupLastError          string
 	minecraftItemsBaseURL    string
 	minecraftItemsHTTPClient *http.Client
 }
@@ -386,6 +371,9 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		checkin:          checkinSvc,
 		account:          accountSvc,
 		admin:            adminSvc,
+		cleanupWorker:    app.NewCleanupWorker(),
+		updateWorker:     app.NewUpdateCheckerWorker(),
+		backupWorker:     app.NewBackupSchedulerWorker(),
 		adminFailures:    make(map[string]adminFailure),
 		webLoginFailures: make(map[string]adminFailure),
 		mailCooldowns:    make(map[string]time.Time),
@@ -393,7 +381,7 @@ func New(db *sql.DB, staticDir, avatarDir string, config Config) (*Server, error
 		status:           statusmod.NewService(db, config.ReadDB, config.StatusCacheTTL, &http.Client{Transport: statusTransport}),
 		configStore:      store.NewConfigStore(db, config.ReadDB),
 	}
-	if err := repairLegacyShopImages(context.Background(), db); err != nil {
+	if err := server.shop.RepairLegacyImages(context.Background(), normalizeLegacyShopImage); err != nil {
 		return nil, fmt.Errorf("修复旧商品图片引用失败: %w", err)
 	}
 	server.lastAdminLockoutResetAt = server.readAdminLockoutResetAt(context.Background())

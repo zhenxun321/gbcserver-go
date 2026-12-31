@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"gbcserver/source/internal/app"
 	"gbcserver/source/internal/store"
 )
 
@@ -16,70 +17,27 @@ const (
 // StartBackgroundCleanup 按配置间隔后台清理过期会话、验证码、登录失败计数、TOTP 绑定态、状态缓存、排行榜/商城缓存与限流桶，
 // 并定期执行 SQLite PASSIVE WAL checkpoint 与 PRAGMA optimize。
 func (s *Server) StartBackgroundCleanup(ctx context.Context) {
-	s.cleanupMu.Lock()
-	if s.cleanupStarted {
-		s.cleanupMu.Unlock()
+	if s == nil || s.cleanupWorker == nil {
 		return
 	}
-	workerCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	s.cleanupStarted = true
-	s.cleanupCancel = cancel
-	s.cleanupDone = done
-	s.cleanupMu.Unlock()
-
 	interval := s.Config.CleanupInterval
 	if interval <= 0 {
 		interval = defaultCleanupInterval
 	}
-	go func() {
-		defer func() {
-			close(done)
-			s.cleanupMu.Lock()
-			if s.cleanupDone == done {
-				s.cleanupStarted = false
-				s.cleanupCancel = nil
-				s.cleanupDone = nil
-			}
-			s.cleanupMu.Unlock()
-		}()
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		lastMaintenance := time.Now()
-		for {
-			select {
-			case <-workerCtx.Done():
-				return
-			case now := <-ticker.C:
-				s.PruneExpiredState(now)
-				if now.Sub(lastMaintenance) >= defaultDBMaintenanceInterval {
-					_ = s.RunDBMaintenance(workerCtx)
-					lastMaintenance = now
-				}
-			}
-		}
-	}()
+	s.cleanupWorker.Start(ctx, app.CleanupOptions{
+		Interval:            interval,
+		MaintenanceInterval: defaultDBMaintenanceInterval,
+		Prune:               s.PruneExpiredState,
+		Maintain:            s.RunDBMaintenance,
+	})
 }
 
 // StopBackgroundCleanup 优雅停止后台状态清理 Worker 并等待其退出。
 func (s *Server) StopBackgroundCleanup(ctx context.Context) error {
-	if s == nil {
+	if s == nil || s.cleanupWorker == nil {
 		return nil
 	}
-	s.cleanupMu.Lock()
-	cancel := s.cleanupCancel
-	done := s.cleanupDone
-	s.cleanupMu.Unlock()
-	if cancel == nil || done == nil {
-		return nil
-	}
-	cancel()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.cleanupWorker.Stop(ctx)
 }
 
 // RunDBMaintenance 对主库执行非阻塞 PASSIVE WAL checkpoint 与 PRAGMA optimize，
