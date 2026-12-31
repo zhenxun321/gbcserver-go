@@ -20,6 +20,7 @@ import org.spongepowered.api.entity.EntityTypes;
 import org.spongepowered.api.entity.living.player.Player;
 import org.spongepowered.api.event.Listener;
 import org.spongepowered.api.event.Order;
+import org.spongepowered.api.event.command.SendCommandEvent;
 import org.spongepowered.api.event.game.state.GameStartedServerEvent;
 import org.spongepowered.api.event.game.state.GameStoppingServerEvent;
 import org.spongepowered.api.event.network.ClientConnectionEvent;
@@ -49,12 +50,12 @@ import java.util.concurrent.TimeUnit;
 @Plugin(
         id = "gbcplugin",
         name = "GBCPlugin",
-        version = "1.1.0",
+        version = "1.1.1",
         description = "SpongeAPI 7 (MC 1.12.2) plugin for GBC whitelist sync and coupon redemption.",
         authors = {"GBC_Team"}
 )
 public final class GBCSponge7Plugin implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.0";
+    private static final String PLUGIN_VERSION = "1.1.1";
 
     @Inject
     private Logger logger;
@@ -152,6 +153,22 @@ public final class GBCSponge7Plugin implements GBCPlatform {
         if (!decision.allowed) {
             event.setMessage(Text.of(decision.denyMessage));
             event.setCancelled(true);
+        }
+    }
+
+    @Listener(order = Order.FIRST)
+    public void onSendCommand(SendCommandEvent event) {
+        if (!enabled || engine == null) {
+            return;
+        }
+        String commandLine = event.getCommand();
+        if (event.getArguments() != null && !event.getArguments().isEmpty()) {
+            commandLine = commandLine + " " + event.getArguments();
+        }
+        if (engine.isManagedVanillaWhitelistCommand(commandLine)) {
+            event.setCancelled(true);
+            event.getCause().first(CommandSource.class)
+                    .ifPresent(src -> src.sendMessage(Text.of(GBCEngine.WHITELIST_TAKEOVER_COMMAND_MESSAGE)));
         }
     }
 
@@ -283,6 +300,15 @@ public final class GBCSponge7Plugin implements GBCPlatform {
             }
         }
         return new ArrayList<>(items);
+    }
+
+    @Override
+    public boolean disableVanillaWhitelist() {
+        if (!Sponge.getServer().hasWhitelist()) {
+            return false;
+        }
+        Sponge.getServer().setHasWhitelist(false);
+        return true;
     }
 
     @Override

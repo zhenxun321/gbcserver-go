@@ -1,5 +1,5 @@
 name: GBCPlugin
-version: 1.1.0
+version: 1.1.1
 main: com.gbc.plugin.GBCPlugin
 author: GBC_Team
 description: Legacy Bukkit/Spigot/Paper (MC 1.8.8-1.12.2) plugin for GBC whitelist sync and coupon redemption.

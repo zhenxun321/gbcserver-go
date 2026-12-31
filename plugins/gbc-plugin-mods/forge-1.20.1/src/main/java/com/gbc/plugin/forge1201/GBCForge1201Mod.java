@@ -18,6 +18,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.CommandEvent;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.player.PlayerNegotiationEvent;
@@ -55,7 +56,7 @@ import java.util.concurrent.TimeUnit;
  */
 @Mod("gbcplugin")
 public final class GBCForge1201Mod implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.0";
+    private static final String PLUGIN_VERSION = "1.1.1";
     private static final Logger LOGGER = LoggerFactory.getLogger("GBCPlugin");
 
     private final Path configDir = FMLPaths.CONFIGDIR.get().resolve("gbcplugin");
@@ -147,6 +148,20 @@ public final class GBCForge1201Mod implements GBCPlatform {
                             ctx.getSource().sendSuccess(() -> Component.literal(result), false);
                             return 1;
                         })));
+    }
+
+    @SubscribeEvent
+    public void onCommand(CommandEvent event) {
+        GBCEngine current = this.engine;
+        if (!enabled || current == null) {
+            return;
+        }
+        String input = event.getParseResults().getReader().getString();
+        if (current.isManagedVanillaWhitelistCommand(input)) {
+            event.setCanceled(true);
+            event.getParseResults().getContext().getSource().sendFailure(
+                    Component.literal(GBCEngine.WHITELIST_TAKEOVER_COMMAND_MESSAGE));
+        }
     }
 
     @SubscribeEvent
@@ -322,6 +337,22 @@ public final class GBCForge1201Mod implements GBCPlatform {
             }
         }
         return new ArrayList<>(items);
+    }
+
+    @Override
+    public boolean disableVanillaWhitelist() {
+        MinecraftServer currentServer = this.server;
+        if (currentServer == null) {
+            return false;
+        }
+        boolean wasUsing = currentServer.getPlayerList().isUsingWhitelist();
+        boolean wasEnforced = currentServer.isEnforceWhitelist();
+        if (!wasUsing && !wasEnforced) {
+            return false;
+        }
+        currentServer.getPlayerList().setUsingWhiteList(false);
+        currentServer.setEnforceWhitelist(false);
+        return true;
     }
 
     @Override

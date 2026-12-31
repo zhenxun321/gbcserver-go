@@ -3,6 +3,7 @@
   "package": "com.gbc.plugin.fabric1211.mixin",
   "compatibilityLevel": "JAVA_21",
   "server": [
+    "CommandsMixin",
     "ServerLoginPacketListenerImplAccessor"
   ],
   "injectors": {

@@ -1,5 +1,5 @@
 name: GBCPlugin
-version: 1.1.0
+version: 1.1.1
 main: com.gbc.plugin.GBCPlugin
 api-version: '1.13'
 folia-supported: true

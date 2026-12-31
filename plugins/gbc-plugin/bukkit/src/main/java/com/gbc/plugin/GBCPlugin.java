@@ -17,8 +17,11 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -41,7 +44,7 @@ import java.util.logging.Level;
  */
 public final class GBCPlugin extends JavaPlugin implements Listener, GBCPlatform {
     private GBCEngine engine;
-    private String pluginVersion = "1.1.0";
+    private String pluginVersion = "1.1.1";
 
     // Folia 兼容反射缓存（普通 Bukkit/Spigot/Paper 下为 false）
     private volatile boolean foliaChecked = false;
@@ -101,6 +104,31 @@ public final class GBCPlugin extends JavaPlugin implements Listener, GBCPlatform
         GBCModels.PreLoginDecision decision = engine.onPreLogin(event.getUniqueId(), event.getName(), event.isAsynchronous());
         if (!decision.allowed) {
             event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, decision.denyMessage);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerLogin(PlayerLoginEvent event) {
+        if (engine != null
+                && event.getResult() == PlayerLoginEvent.Result.KICK_WHITELIST
+                && engine.hasValidPendingLogin(event.getPlayer().getUniqueId())) {
+            event.allow();
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPlayerCommandPreprocess(PlayerCommandPreprocessEvent event) {
+        if (engine != null && engine.isManagedVanillaWhitelistCommand(event.getMessage())) {
+            event.setCancelled(true);
+            event.getPlayer().sendMessage(GBCEngine.WHITELIST_TAKEOVER_COMMAND_MESSAGE);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onServerCommand(ServerCommandEvent event) {
+        if (engine != null && engine.isManagedVanillaWhitelistCommand(event.getCommand())) {
+            event.setCancelled(true);
+            event.getSender().sendMessage(GBCEngine.WHITELIST_TAKEOVER_COMMAND_MESSAGE);
         }
     }
 
@@ -268,6 +296,15 @@ public final class GBCPlugin extends JavaPlugin implements Listener, GBCPlatform
         if (!GBCUrlValidator.isBlank(itemId)) {
             items.add(itemId);
         }
+    }
+
+    @Override
+    public boolean disableVanillaWhitelist() {
+        if (!Bukkit.hasWhitelist()) {
+            return false;
+        }
+        Bukkit.setWhitelist(false);
+        return true;
     }
 
     @Override

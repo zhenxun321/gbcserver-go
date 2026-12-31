@@ -35,10 +35,10 @@ $gradleExe = Resolve-GradleExecutable
 Write-Host "使用 Gradle: $gradleExe"
 
 $moduleOutputs = @{
-    'fabric-1.20.1'   = 'GBCPlugin-1.1.0-fabric-1.20.1.jar'
-    'fabric-1.21.1'   = 'GBCPlugin-1.1.0-fabric-1.21.1.jar'
-    'forge-1.20.1'    = 'GBCPlugin-1.1.0-forge-1.20.1.jar'
-    'neoforge-1.21.1' = 'GBCPlugin-1.1.0-neoforge-1.21.1.jar'
+    'fabric-1.20.1'   = 'GBCPlugin-1.1.1-fabric-1.20.1.jar'
+    'fabric-1.21.1'   = 'GBCPlugin-1.1.1-fabric-1.21.1.jar'
+    'forge-1.20.1'    = 'GBCPlugin-1.1.1-forge-1.20.1.jar'
+    'neoforge-1.21.1' = 'GBCPlugin-1.1.1-neoforge-1.21.1.jar'
 }
 
 foreach ($mod in $Modules) {

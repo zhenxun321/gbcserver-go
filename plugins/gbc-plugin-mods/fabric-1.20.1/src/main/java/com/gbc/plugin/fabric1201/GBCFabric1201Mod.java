@@ -48,8 +48,18 @@ import java.util.concurrent.TimeUnit;
  * GBCPlugin Fabric 1.20.1 独立发行版（Java 17）。
  */
 public final class GBCFabric1201Mod implements DedicatedServerModInitializer, GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.0";
+    private static final String PLUGIN_VERSION = "1.1.1";
     private static final Logger LOGGER = LoggerFactory.getLogger("GBCPlugin");
+    private static volatile GBCFabric1201Mod activeInstance;
+
+    public static boolean shouldBlockVanillaWhitelistCommand(String rawCommand) {
+        GBCFabric1201Mod instance = activeInstance;
+        if (instance == null || !instance.enabled) {
+            return false;
+        }
+        GBCEngine current = instance.engine;
+        return current != null && current.isManagedVanillaWhitelistCommand(rawCommand);
+    }
 
     private final Path configDir = FabricLoader.getInstance().getConfigDir().resolve("gbcplugin");
     private final ExecutorService asyncExecutor = Executors.newCachedThreadPool(r -> {
@@ -91,10 +101,14 @@ public final class GBCFabric1201Mod implements DedicatedServerModInitializer, GB
         }
         this.engine = nextEngine;
         this.enabled = true;
+        activeInstance = this;
     }
 
     private void onServerStopping(MinecraftServer minecraftServer) {
         this.enabled = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         GBCEngine current = this.engine;
         if (current != null) {
             current.stop();
@@ -313,6 +327,22 @@ public final class GBCFabric1201Mod implements DedicatedServerModInitializer, GB
             }
         }
         return new ArrayList<>(items);
+    }
+
+    @Override
+    public boolean disableVanillaWhitelist() {
+        MinecraftServer currentServer = this.server;
+        if (currentServer == null) {
+            return false;
+        }
+        boolean wasUsing = currentServer.getPlayerList().isUsingWhitelist();
+        boolean wasEnforced = currentServer.isEnforceWhitelist();
+        if (!wasUsing && !wasEnforced) {
+            return false;
+        }
+        currentServer.getPlayerList().setUsingWhiteList(false);
+        currentServer.setEnforceWhitelist(false);
+        return true;
     }
 
     @Override

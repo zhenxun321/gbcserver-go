@@ -120,7 +120,7 @@ public class ProtocolContractsTest {
             GBCPlatform stubPlatform = new GBCPlatform() {
                 @Override
                 public String getPluginVersion() {
-                    return "1.1.0-test";
+                    return "1.1.1-test";
                 }
 
                 @Override
@@ -203,6 +203,11 @@ public class ProtocolContractsTest {
                 }
 
                 @Override
+                public boolean disableVanillaWhitelist() {
+                    return false;
+                }
+
+                @Override
                 public boolean deliverItemRewards(UUID pid, List<GBCModels.ItemReward> rewards) {
                     delivered.addAll(rewards);
                     return true;
@@ -235,7 +240,7 @@ public class ProtocolContractsTest {
                     if (expectedEp.endsWith("/") ? req.path.startsWith(expectedEp) : expectedEp.equals(req.path)) {
                         matched = true;
                         assertEquals("Endpoint " + req.path + " must send " + versionHeader,
-                                "1.1.0-test", req.headers.getFirst(versionHeader));
+                                "1.1.1-test", req.headers.getFirst(versionHeader));
                     }
                 }
                 assertTrue("Expected contract endpoint not hit by GBCEngine: " + expectedEp, matched);

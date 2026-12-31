@@ -332,7 +332,7 @@ body.admin-page {
 
 .status-list-row {
     display: grid;
-    grid-template-columns: minmax(110px, 0.75fr) minmax(138px, 0.78fr) minmax(160px, 1.3fr) minmax(110px, 0.55fr) auto;
+    grid-template-columns: minmax(100px, 0.85fr) minmax(110px, 0.85fr) minmax(132px, 0.9fr) minmax(140px, 1.25fr) minmax(88px, 0.55fr) auto;
     align-items: end;
     gap: 10px;
     padding: 10px;
@@ -418,6 +418,12 @@ body.admin-page {
     clip-path: inset(50%);
     white-space: nowrap;
     border: 0;
+}
+
+@media (max-width: 1080px) {
+    .status-list-row.status-server-row {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
 }
 
 @media (max-width: 700px) {

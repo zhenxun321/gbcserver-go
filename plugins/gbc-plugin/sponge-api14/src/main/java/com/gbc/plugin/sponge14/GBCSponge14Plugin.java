@@ -24,6 +24,7 @@ import org.spongepowered.api.entity.Item;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.Listener;
 import org.spongepowered.api.event.Order;
+import org.spongepowered.api.event.command.ExecuteCommandEvent;
 import org.spongepowered.api.event.lifecycle.RegisterCommandEvent;
 import org.spongepowered.api.event.lifecycle.StartedEngineEvent;
 import org.spongepowered.api.event.lifecycle.StoppingEngineEvent;
@@ -57,7 +58,7 @@ import java.util.UUID;
  */
 @Plugin("gbcplugin")
 public final class GBCSponge14Plugin implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.0";
+    private static final String PLUGIN_VERSION = "1.1.1";
 
     private final PluginContainer pluginContainer;
     private final Logger logger;
@@ -118,6 +119,17 @@ public final class GBCSponge14Plugin implements GBCPlatform {
         if (!decision.allowed) {
             event.setMessage(Component.text(decision.denyMessage));
             event.setCancelled(true);
+        }
+    }
+
+    @Listener(order = Order.FIRST)
+    public void onExecuteCommand(ExecuteCommandEvent.Pre event) {
+        if (!enabled || engine == null) {
+            return;
+        }
+        if (engine.isManagedVanillaWhitelistCommand(event.command())) {
+            event.setCancelled(true);
+            event.commandCause().audience().sendMessage(Component.text(GBCEngine.WHITELIST_TAKEOVER_COMMAND_MESSAGE));
         }
     }
 
@@ -337,6 +349,15 @@ public final class GBCSponge14Plugin implements GBCPlatform {
             }
         });
         return new ArrayList<>(items);
+    }
+
+    @Override
+    public boolean disableVanillaWhitelist() {
+        if (!Sponge.server().isWhitelistEnabled()) {
+            return false;
+        }
+        Sponge.server().setHasWhitelist(false);
+        return true;
     }
 
     @Override

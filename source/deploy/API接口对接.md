@@ -173,7 +173,7 @@ curl -sS -X POST 'https://gbc.example.com/api/uploadItemImage' \
 Authorization: Bearer <all-scope-token>
 Content-Type: application/json
 X-GBC-Plugin-Name: GBCPlugin
-X-GBC-Plugin-Version: 1.1.0
+X-GBC-Plugin-Version: 1.1.1
 X-GBC-Plugin-Protocol: 2
 ```
 
@@ -204,7 +204,7 @@ Authorization: Bearer <all-scope-token>
 Content-Type: application/json
 X-Request-ID: <稳定且唯一的请求ID>
 X-GBC-Plugin-Name: GBCPlugin
-X-GBC-Plugin-Version: 1.1.0
+X-GBC-Plugin-Version: 1.1.1
 X-GBC-Plugin-Protocol: 2
 ```
 

@@ -111,4 +111,81 @@ public class GBCCoreTest {
         assertTrue(reloaded.finalizeDeliveredReceipt(pid, r1.requestId, r1.redemptionKey));
         assertFalse(reloaded.hasPendingDeliveries(pid));
     }
+
+    @Test
+    public void testWhitelistTakeoverLifecycleAndCommandFilter() throws Exception {
+        Path dir = tempFolder.newFolder("takeover").toPath();
+        final java.util.concurrent.atomic.AtomicInteger disableCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean vanillaWhitelistOn = new java.util.concurrent.atomic.AtomicBoolean(true);
+        final java.util.concurrent.atomic.AtomicReference<GBCModels.ConfigValues> currentConfig =
+                new java.util.concurrent.atomic.AtomicReference<>(new GBCModels.ConfigValues(
+                        true, false, "http://127.0.0.1:18094", "CHANGE_ME", 3L, 2304, 30L));
+        final java.util.List<Runnable> scheduledTimers = new java.util.ArrayList<>();
+
+        GBCPlatform stub = new GBCPlatform() {
+            @Override public String getPluginVersion() { return "1.1.1"; }
+            @Override public String getServerVersion() { return "Test 1.21.1"; }
+            @Override public Path getDataDir() { return dir; }
+            @Override public GBCModels.ConfigValues loadConfig() { return currentConfig.get(); }
+            @Override public void logInfo(String message) {}
+            @Override public void logWarning(String message) {}
+            @Override public void logSevere(String message, Throwable error) {}
+            @Override public void runAsync(Runnable task) {}
+            @Override public void runSync(Runnable task) { task.run(); }
+            @Override public void runPlayerTask(UUID playerId, Runnable task) { task.run(); }
+            @Override public Runnable runSyncTimer(Runnable task, long delaySeconds, long periodSeconds) {
+                scheduledTimers.add(task);
+                return () -> {};
+            }
+            @Override public boolean isPlayerOnline(UUID playerId) { return false; }
+            @Override public List<GBCModels.OnlinePlayer> getOnlinePlayers() { return Collections.emptyList(); }
+            @Override public void sendPlayerMessage(UUID playerId, String message) {}
+            @Override public void kickPlayer(UUID playerId, String reason) {}
+            @Override public List<String> collectServerItemIds() { return Collections.emptyList(); }
+            @Override public boolean disableVanillaWhitelist() {
+                disableCalls.incrementAndGet();
+                return vanillaWhitelistOn.getAndSet(false);
+            }
+            @Override public boolean deliverItemRewards(UUID playerId, List<GBCModels.ItemReward> rewards) { return true; }
+        };
+
+        GBCEngine engine = new GBCEngine(stub);
+
+        // 1. 占位令牌启动失败时，绝不能关闭原版白名单（避免裸奔）
+        assertNotNull(engine.start());
+        assertEquals(0, disableCalls.get());
+        assertTrue(vanillaWhitelistOn.get());
+
+        // 2. 配置有效令牌且启用白名单模块后，启动即强制关闭原版白名单
+        currentConfig.set(new GBCModels.ConfigValues(
+                true, true, "http://127.0.0.1:18094", "tok_valid_123", 3L, 2304, 30L));
+        assertNull(engine.start());
+        assertEquals(1, disableCalls.get());
+        assertFalse(vanillaWhitelistOn.get());
+
+        // 命令拦截判断
+        assertTrue(engine.isManagedVanillaWhitelistCommand("/whitelist on"));
+        assertTrue(engine.isManagedVanillaWhitelistCommand("whitelist add Steve"));
+        assertTrue(engine.isManagedVanillaWhitelistCommand("/MINECRAFT:WHITELIST reload"));
+        assertTrue(engine.isManagedVanillaWhitelistCommand("  /whitelist "));
+        assertFalse(engine.isManagedVanillaWhitelistCommand("/whitelist2 on"));
+        assertFalse(engine.isManagedVanillaWhitelistCommand("/coupon ABC123"));
+
+        // 3. 心跳巡检发现原版白名单被外部重新开启时，自动再次关闭
+        vanillaWhitelistOn.set(true);
+        assertFalse(scheduledTimers.isEmpty());
+        scheduledTimers.get(scheduledTimers.size() - 1).run();
+        assertEquals(2, disableCalls.get());
+        assertFalse(vanillaWhitelistOn.get());
+
+        // 4. 关闭白名单模块重载后，不再接管原版白名单，也不再拦截 /whitelist 命令
+        vanillaWhitelistOn.set(true);
+        currentConfig.set(new GBCModels.ConfigValues(
+                false, true, "http://127.0.0.1:18094", "tok_valid_123", 3L, 2304, 30L));
+        engine.reload();
+        assertEquals(2, disableCalls.get());
+        assertTrue(vanillaWhitelistOn.get());
+        assertFalse(engine.isManagedVanillaWhitelistCommand("/whitelist on"));
+        assertFalse(engine.isManagedVanillaWhitelistCommand("minecraft:whitelist list"));
+    }
 }

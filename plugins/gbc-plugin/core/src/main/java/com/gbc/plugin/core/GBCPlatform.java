@@ -44,6 +44,12 @@ public interface GBCPlatform {
     List<String> collectServerItemIds();
 
     /**
+     * 强制关闭 Minecraft 原版白名单，交由 GBCPlugin 统一接管。
+     * 返回 true 表示原版白名单原本处于开启状态且已成功关闭；返回 false 表示原本未开启或无需变更。
+     */
+    boolean disableVanillaWhitelist();
+
+    /**
      * 将奖励列表发放到玩家背包（溢出掉落并保存玩家数据）。
      * 全部校验通过并成功发放返回 true；遇到无效物品返回 false（保留账本待修复后重试）。
      */

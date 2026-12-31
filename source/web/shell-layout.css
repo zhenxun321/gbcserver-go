@@ -370,15 +370,18 @@ html[data-theme="dark"] .nav-item.active {
 .admin-page #shop .shop-controls,
 .admin-page #shop .coupon-controls {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
     margin: 0;
+}
+
+.admin-page #shop .shop-controls {
+    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(140px, 1fr));
 }
 
 .admin-page #shop .coupon-controls {
     width: 100%;
     max-width: none;
-    grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+    grid-template-columns: minmax(0, 1.7fr) minmax(150px, 1fr) minmax(170px, 1fr);
 }
 
 .admin-page #shop .shop-filter {
@@ -518,26 +521,42 @@ html[data-theme="dark"] .nav-item.active {
 
 .admin-page #shop .coupon-table-wrap table {
     width: 100%;
-    min-width: 760px;
+    min-width: 900px;
     table-layout: fixed;
     margin: 0;
 }
 
-.admin-page #shop .coupon-table-wrap th:nth-child(1) { width: 20%; }
-.admin-page #shop .coupon-table-wrap th:nth-child(2) { width: 24%; }
-.admin-page #shop .coupon-table-wrap th:nth-child(3) { width: 15%; }
-.admin-page #shop .coupon-table-wrap th:nth-child(4) { width: 15%; }
-.admin-page #shop .coupon-table-wrap th:nth-child(5) { width: 13%; }
-.admin-page #shop .coupon-table-wrap th:nth-child(6) { width: 13%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(1) { width: 16%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(2) { width: 21%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(3) { width: 13%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(4) { width: 12%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(5) { width: 11%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(6) { width: 11%; }
+.admin-page #shop .coupon-table-wrap th:nth-child(7) { width: 16%; }
 
-.admin-page #shop .coupon-table-wrap th:nth-child(5),
-.admin-page #shop .coupon-table-wrap td:nth-child(5) {
+.admin-page #shop .coupon-table-wrap th:nth-child(6),
+.admin-page #shop .coupon-table-wrap td:nth-child(6) {
     text-align: center;
     vertical-align: middle;
 }
 
 .admin-page #shop .coupon-table-wrap td {
     overflow-wrap: anywhere;
+}
+
+.admin-page #shop .coupon-table-wrap td:nth-child(5),
+.admin-page #shop .coupon-table-wrap td:nth-child(6),
+.admin-page #shop .coupon-table-wrap td:nth-child(7) {
+    overflow-wrap: normal;
+}
+
+.admin-page #shop .coupon-table-wrap .coupon-actions {
+    flex-wrap: nowrap;
+    align-items: center;
+}
+
+.admin-page #shop .coupon-table-wrap .coupon-actions .server-button {
+    white-space: nowrap;
 }
 
 .admin-page .admin-create-user-form {
@@ -723,6 +742,10 @@ html .system-page .login-container {
     .admin-page #shop .shop-controls,
     .admin-page #shop .coupon-controls {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .admin-page #shop .coupon-controls > .shop-filter:first-child {
+        grid-column: 1 / -1;
     }
 }
 

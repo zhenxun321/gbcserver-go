@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class GBCEngine {
     public static final String PLUGIN_ID = "GBCPlugin";
     public static final int PLUGIN_PROTOCOL_VERSION = 2;
+    public static final String WHITELIST_TAKEOVER_COMMAND_MESSAGE =
+            "白名单已由 GBCPlugin 强制接管，请在 GBC 管理台或网页端管理；如需恢复原版白名单，请先将 config.yml 中 modules.whitelist.enabled 设为 false 并执行 /gbc reload。";
 
     private static final String HEADER_PLUGIN_NAME = "X-GBC-Plugin-Name";
     private static final String HEADER_PLUGIN_VERSION = "X-GBC-Plugin-Version";
@@ -111,6 +113,7 @@ public final class GBCEngine {
         if (configError != null) {
             return configError;
         }
+        enforceWhitelistTakeover("启动");
         restartBackgroundTasks();
         platform.logInfo("GBCPlugin v" + platform.getPluginVersion()
                 + " (protocol " + PLUGIN_PROTOCOL_VERSION + ") 已启用"
@@ -134,11 +137,56 @@ public final class GBCEngine {
             platform.logWarning("执行 /gbc reload 失败（已保留旧配置）：" + configError);
             return "GBCPlugin reload failed (kept previous config): " + configError;
         }
+        enforceWhitelistTakeover("重载");
         restartBackgroundTasks();
         platform.logInfo("已通过 /gbc reload 重载配置并重建后台任务。");
         return "GBCPlugin configuration reloaded [whitelist=" + whitelistEnabled
                 + ", coupon=" + couponEnabled
                 + ", heartbeat=" + heartbeatIntervalSeconds + "s].";
+    }
+
+    public boolean isManagedVanillaWhitelistCommand(String rawCommand) {
+        if (!whitelistEnabled || rawCommand == null) {
+            return false;
+        }
+        String trimmed = rawCommand.trim();
+        while (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        int spaceIndex = -1;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.isWhitespace(trimmed.charAt(i))) {
+                spaceIndex = i;
+                break;
+            }
+        }
+        String label = (spaceIndex >= 0 ? trimmed.substring(0, spaceIndex) : trimmed).toLowerCase(java.util.Locale.ROOT);
+        return "whitelist".equals(label) || "minecraft:whitelist".equals(label);
+    }
+
+    public boolean hasValidPendingLogin(UUID playerId) {
+        if (!whitelistEnabled || playerId == null) {
+            return false;
+        }
+        PendingLogin pending = pendingLoginAttempts.get(playerId);
+        return pending != null && pending.expiresAt > System.currentTimeMillis();
+    }
+
+    private void enforceWhitelistTakeover(String trigger) {
+        if (!whitelistEnabled) {
+            return;
+        }
+        try {
+            if (platform.disableVanillaWhitelist()) {
+                platform.logInfo("GBCPlugin 白名单模块已启用（" + trigger
+                        + "），已强制关闭游戏原版白名单并由 GBCPlugin 接管（包括 OP 在内均需通过网页授权）。");
+            }
+        } catch (Throwable error) {
+            platform.logWarning("尝试关闭游戏原版白名单时出现异常（" + trigger + "）: " + error.getMessage());
+        }
     }
 
     public String applyLoadedConfig(GBCModels.ConfigValues cfg, boolean isReload) {
@@ -416,6 +464,7 @@ public final class GBCEngine {
     }
 
     private void scheduleHeartbeat() {
+        enforceWhitelistTakeover("心跳巡检");
         final List<GBCModels.OnlinePlayer> online = platform.getOnlinePlayers();
         final String serverVersion = platform.getServerVersion();
         platform.runAsync(() -> sendHeartbeat(online, serverVersion));
