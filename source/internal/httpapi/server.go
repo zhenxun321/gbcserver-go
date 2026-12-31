@@ -81,6 +81,7 @@ type Config struct {
 	AdminSessionTTL                  time.Duration
 	AdminPath                        string
 	AdminControl                     func(string) error
+	ServiceControlStatusProvider     func() ServiceControlStatus
 	AccessLogFunc                    func(AccessLogEntry)
 	CleanupInterval                  time.Duration
 	RateLimitDisabled                bool

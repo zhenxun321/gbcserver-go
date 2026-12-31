@@ -7,6 +7,28 @@ import (
 	"strings"
 )
 
+type ServiceControlStatus struct {
+	Available          bool `json:"available"`
+	AutostartSupported bool `json:"autostartSupported"`
+	AutostartInstalled bool `json:"autostartInstalled"`
+	SystemdManaged     bool `json:"systemdManaged,omitempty"`
+}
+
+func (s *Server) serviceControlStatus() ServiceControlStatus {
+	if s.Config.AdminControl == nil {
+		return ServiceControlStatus{Available: false}
+	}
+	if s.Config.ServiceControlStatusProvider != nil {
+		status := s.Config.ServiceControlStatusProvider()
+		status.Available = true
+		return status
+	}
+	return ServiceControlStatus{
+		Available:          true,
+		AutostartSupported: true,
+	}
+}
+
 func (s *Server) handleAdminControl(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -42,7 +64,11 @@ func (s *Server) handleAdminControl(w http.ResponseWriter, r *http.Request) {
 		if input.Action == "uninstall-autostart" {
 			message = "已移除当前用户开机自启"
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": message})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":        true,
+			"message":        message,
+			"serviceControl": s.serviceControlStatus(),
+		})
 		return
 	}
 	message := "重新加载请求已发送"

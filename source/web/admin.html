@@ -484,8 +484,8 @@
           <div class="admin-field"><label for="signTimezoneOffset">登录/签到时区偏移</label><input id="signTimezoneOffset" data-key="signTimezoneOffset" type="number" min="-12" max="14"></div>
           <div class="admin-field"><label for="maxOnlineTime">最长授权时长</label><input id="maxOnlineTime" data-key="maxOnlineTime" type="text" placeholder="例如 1h"></div>
           <div class="admin-field"><label for="onlineMode">正版 UUID 查询</label><select id="onlineMode" data-key="onlineMode"><option value="false">停用</option><option value="true">开启</option></select></div>
-          <div class="admin-field"><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" type="text" placeholder="例如 5s"></div>
-          <div class="admin-field wide"><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
+          <div class="admin-field" data-toggle-body="onlineMode" hidden><label for="mojangTimeout">Mojang 超时</label><input id="mojangTimeout" data-key="mojangTimeout" type="text" placeholder="例如 5s"></div>
+          <div class="admin-field wide" data-toggle-body="onlineMode" hidden><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
         </fieldset>
 
         <fieldset class="admin-config-group security-center-group" id="security-center-section">
@@ -504,7 +504,7 @@
                 <div class="admin-field"><label for="adminCurrentPassword">当前管理员密码（修改账户或密码时必填）</label><input id="adminCurrentPassword" type="password" autocomplete="current-password" placeholder="修改管理员账户或密码时需二次验证"></div>
                 <div class="admin-field"><label for="adminCurrentTotpCode">当前双重验证码（已启用 TOTP 且修改凭据时必填）</label><input id="adminCurrentTotpCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 位动态验证码"></div>
                 <div class="admin-field"><label for="httpRedirectHTTPS">HTTP 强制跳转 HTTPS</label><select id="httpRedirectHTTPS" data-key="httpRedirectHTTPS"><option value="false">停用</option><option value="true">开启（308 跳转）</option></select></div>
-                <div class="admin-field"><label for="httpsRedirectHost">HTTPS 规范跳转主机（可选）</label><input id="httpsRedirectHost" data-key="httpsRedirectHost" type="text" placeholder="留空校验请求 Host；推荐填固定域名如 mc.example.com"></div>
+                <div class="admin-field" data-toggle-body="httpRedirectHTTPS" hidden><label for="httpsRedirectHost">HTTPS 规范跳转主机（可选）</label><input id="httpsRedirectHost" data-key="httpsRedirectHost" type="text" placeholder="留空校验请求 Host；推荐填固定域名如 mc.example.com"></div>
                 <div class="admin-field"><label for="bodyLimitBytes">请求体上限（字节）</label><input id="bodyLimitBytes" data-key="bodyLimitBytes" type="number" min="1024"></div>
               </div>
               <fieldset class="admin-field wide totp-settings">
@@ -542,10 +542,10 @@
             <div class="security-subpanel-body">
               <div class="feature-toggle-grid">
                 <div class="admin-field"><label for="webLoginThrottleEnabled">玩家登录防爆破锁定</label><select id="webLoginThrottleEnabled" data-key="webLoginThrottleEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
-                <div class="admin-field"><label for="webLoginMaxFailures">玩家单 IP+账号最大错误次数</label><input id="webLoginMaxFailures" data-key="webLoginMaxFailures" type="number" min="1" max="100" placeholder="8"></div>
-                <div class="admin-field"><label for="webAccountMaxFailures">玩家单账号跨 IP 最大错误次数（0 关闭）</label><input id="webAccountMaxFailures" data-key="webAccountMaxFailures" type="number" min="0" max="500" placeholder="16"></div>
-                <div class="admin-field"><label for="webLoginFailureWindowSec">玩家错误统计窗口（秒）</label><input id="webLoginFailureWindowSec" data-key="webLoginFailureWindowSec" type="number" min="30" max="86400" placeholder="600"></div>
-                <div class="admin-field"><label for="webLoginLockSec">玩家触发后锁定时长（秒）</label><input id="webLoginLockSec" data-key="webLoginLockSec" type="number" min="30" max="86400" placeholder="900"></div>
+                <div class="admin-field" data-toggle-body="webLoginThrottleEnabled"><label for="webLoginMaxFailures">玩家单 IP+账号最大错误次数</label><input id="webLoginMaxFailures" data-key="webLoginMaxFailures" type="number" min="1" max="100" placeholder="8"></div>
+                <div class="admin-field" data-toggle-body="webLoginThrottleEnabled"><label for="webAccountMaxFailures">玩家单账号跨 IP 最大错误次数（0 关闭）</label><input id="webAccountMaxFailures" data-key="webAccountMaxFailures" type="number" min="0" max="500" placeholder="16"></div>
+                <div class="admin-field" data-toggle-body="webLoginThrottleEnabled"><label for="webLoginFailureWindowSec">玩家错误统计窗口（秒）</label><input id="webLoginFailureWindowSec" data-key="webLoginFailureWindowSec" type="number" min="30" max="86400" placeholder="600"></div>
+                <div class="admin-field" data-toggle-body="webLoginThrottleEnabled"><label for="webLoginLockSec">玩家触发后锁定时长（秒）</label><input id="webLoginLockSec" data-key="webLoginLockSec" type="number" min="30" max="86400" placeholder="900"></div>
                 <div class="admin-field"><label for="adminLoginMaxFailures">管理员单 IP 最大错误次数</label><input id="adminLoginMaxFailures" data-key="adminLoginMaxFailures" type="number" min="1" max="100" placeholder="5"></div>
                 <div class="admin-field"><label for="adminGlobalMaxFailures">管理员全局最大错误次数（0 关闭）</label><input id="adminGlobalMaxFailures" data-key="adminGlobalMaxFailures" type="number" min="0" max="500" placeholder="20"></div>
                 <div class="admin-field"><label for="adminLoginFailureWindowSec">管理员错误统计窗口（秒）</label><input id="adminLoginFailureWindowSec" data-key="adminLoginFailureWindowSec" type="number" min="30" max="86400" placeholder="600"></div>
@@ -589,13 +589,13 @@
                 <div class="admin-field wide"><label for="trustedProxies">可信反向代理 IP/CIDR</label><input id="trustedProxies" data-key="trustedProxies" type="text" placeholder="留空不信任代理转发头；多个用逗号分隔，例如 127.0.0.1,10.0.0.0/8"></div>
                 <div class="admin-field wide"><label for="pluginAllowedCIDRs">插件源 IP 白名单（CIDR）</label><input id="pluginAllowedCIDRs" data-key="pluginAllowedCIDRs" type="text" placeholder="留空允许全部私网；多个用逗号分隔，例如 127.0.0.1,10.20.0.0/24"></div>
                 <div class="admin-field"><label for="pluginPublicAccessEnabled">启用远程公网插件统一入口</label><select id="pluginPublicAccessEnabled" data-key="pluginPublicAccessEnabled"><option value="false">关闭（仅私网端口监听，推荐）</option><option value="true">开启（支持跨公网 HTTPS 接入）</option></select></div>
-                <div class="admin-field"><label for="pluginPublicPath">公网插件入口路径前缀</label><input id="pluginPublicPath" data-key="pluginPublicPath" type="text" placeholder="/plugin-api"></div>
-                <div class="admin-field"><label for="pluginPublicRequireHTTPS">公网插件入口强制 HTTPS</label><select id="pluginPublicRequireHTTPS" data-key="pluginPublicRequireHTTPS"><option value="true">强制 HTTPS（推荐）</option><option value="false">允许 HTTP（仅限内网调试）</option></select></div>
+                <div class="admin-field" data-toggle-body="pluginPublicAccessEnabled" hidden><label for="pluginPublicPath">公网插件入口路径前缀</label><input id="pluginPublicPath" data-key="pluginPublicPath" type="text" placeholder="/plugin-api"></div>
+                <div class="admin-field" data-toggle-body="pluginPublicAccessEnabled" hidden><label for="pluginPublicRequireHTTPS">公网插件入口强制 HTTPS</label><select id="pluginPublicRequireHTTPS" data-key="pluginPublicRequireHTTPS"><option value="true">强制 HTTPS（推荐）</option><option value="false">允许 HTTP（仅限内网调试）</option></select></div>
                 <div class="admin-field"><label for="pluginAuthMaxFailures">插件鉴权最大错误次数</label><input id="pluginAuthMaxFailures" data-key="pluginAuthMaxFailures" type="number" min="1" max="200" placeholder="15"></div>
                 <div class="admin-field"><label for="pluginAuthFailureWindowSec">插件鉴权错误统计窗口（秒）</label><input id="pluginAuthFailureWindowSec" data-key="pluginAuthFailureWindowSec" type="number" min="30" max="86400" placeholder="600"></div>
                 <div class="admin-field"><label for="pluginAuthLockSec">插件鉴权触发后锁定时长（秒）</label><input id="pluginAuthLockSec" data-key="pluginAuthLockSec" type="number" min="30" max="86400" placeholder="900"></div>
                 <div class="admin-field"><label for="adminApiKeyEnabled">启用第三方管理员 API 密钥调用</label><select id="adminApiKeyEnabled" data-key="adminApiKeyEnabled"><option value="false">关闭（仅允许网页管理员会话，推荐）</option><option value="true">开启（允许第三方通过 API 密钥调用）</option></select></div>
-                <div class="admin-field"><label for="adminApiKeyRequireHTTPS">非本机 API 密钥调用强制 HTTPS</label><select id="adminApiKeyRequireHTTPS" data-key="adminApiKeyRequireHTTPS"><option value="true">强制 HTTPS（本机回环除外，推荐）</option><option value="false">允许 HTTP（仅限内网调试）</option></select></div>
+                <div class="admin-field" data-toggle-body="adminApiKeyEnabled" hidden><label for="adminApiKeyRequireHTTPS">非本机 API 密钥调用强制 HTTPS</label><select id="adminApiKeyRequireHTTPS" data-key="adminApiKeyRequireHTTPS"><option value="true">强制 HTTPS（本机回环除外，推荐）</option><option value="false">允许 HTTP（仅限内网调试）</option></select></div>
               </div>
             </div>
           </div>
@@ -697,7 +697,7 @@
                     <option value="true">开启（推荐）</option>
                   </select>
                 </div>
-                <div class="admin-field wide">
+                <div class="admin-field wide" data-toggle-body="portWebhookAuthEnabled" hidden>
                   <label for="portWebhookSecret">Webhook 共享密钥（请求头 X-Webhook-Secret 或 Authorization: Bearer）</label>
                   <div class="mail-test-row">
                     <input id="portWebhookSecret" data-key="portWebhookSecret" type="password" autocomplete="new-password" placeholder="留空表示不修改">
@@ -996,14 +996,14 @@
             </div>
           </div>
           <div class="admin-field"><label for="updateCheckEnabled">自动检测 GitHub 更新</label><select id="updateCheckEnabled" data-key="updateCheckEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
-          <div class="admin-field"><label for="updateCheckIntervalHours">自动检测间隔（小时）</label><input id="updateCheckIntervalHours" data-key="updateCheckIntervalHours" type="number" min="1" max="168" placeholder="12"></div>
+          <div class="admin-field" data-toggle-body="updateCheckEnabled"><label for="updateCheckIntervalHours">自动检测间隔（小时）</label><input id="updateCheckIntervalHours" data-key="updateCheckIntervalHours" type="number" min="1" max="168" placeholder="12"></div>
           <div class="admin-field wide"><label for="updateCheckAPIBase">GitHub API 代理/镜像地址（可选）</label><input id="updateCheckAPIBase" data-key="updateCheckAPIBase" type="text" placeholder="留空默认 https://api.github.com；可填自建代理前缀"></div>
         </fieldset>
 
         <fieldset class="admin-config-group">
           <legend>完整数据备份与导入导出</legend>
           <div class="admin-field"><label for="dbBackupEnabled">定时自动备份（完整 ZIP 压缩）</label><select id="dbBackupEnabled" data-key="dbBackupEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
-          <div class="admin-field"><label for="dbBackupIntervalHours">自动备份间隔（小时）</label><input id="dbBackupIntervalHours" data-key="dbBackupIntervalHours" type="number" min="1" max="720" placeholder="24"></div>
+          <div class="admin-field" data-toggle-body="dbBackupEnabled"><label for="dbBackupIntervalHours">自动备份间隔（小时）</label><input id="dbBackupIntervalHours" data-key="dbBackupIntervalHours" type="number" min="1" max="720" placeholder="24"></div>
           <div class="admin-field"><label for="dbBackupKeepCount">保留最近备份份数</label><input id="dbBackupKeepCount" data-key="dbBackupKeepCount" type="number" min="1" max="365" placeholder="7"></div>
           <div class="admin-field wide"><label for="dbBackupDir">备份存放目录（可选，限数据目录内）</label><input id="dbBackupDir" data-key="dbBackupDir" type="text" placeholder="留空默认 backups/，仅允许数据目录内子目录（不可越界或使用外部符号链接）"></div>
           <div class="admin-field wide">
@@ -1044,7 +1044,7 @@
           <button id="reloadServiceButton" class="admin-button warning" type="button">重新加载服务</button>
           <button id="stopServiceButton" class="admin-button danger" type="button">停止服务</button>
           <button id="installAutostartButton" class="admin-button secondary" type="button">安装开机自启</button>
-          <button id="uninstallAutostartButton" class="admin-button danger" type="button">移除开机自启</button>
+          <button id="uninstallAutostartButton" class="admin-button danger" type="button" hidden>移除开机自启</button>
           <button id="logoutButton" class="admin-button ghost" type="button">退出登录</button>
         </div>
       </form>

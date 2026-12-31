@@ -1183,5 +1183,6 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		"reloadRequired":  reloadRequired,
 		"updatedAt":       time.Now().UnixMilli(),
 		"pluginListeners": s.pluginStatuses(),
+		"serviceControl":  s.serviceControlStatus(),
 	})
 }

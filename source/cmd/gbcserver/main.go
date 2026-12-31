@@ -896,6 +896,19 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		pluginNodeTracker = pluginBridge.NodeTracker()
 		onLogConfigChange = pluginBridge.OnLogConfigChange()
 	}
+	var serviceControlStatusProvider func() httpapi.ServiceControlStatus
+	if adminControl != nil {
+		targetDataDir := *dataDir
+		serviceControlStatusProvider = func() httpapi.ServiceControlStatus {
+			supported, installed, systemdManaged := autostartStatusPlatform(targetDataDir)
+			return httpapi.ServiceControlStatus{
+				Available:          true,
+				AutostartSupported: supported,
+				AutostartInstalled: installed,
+				SystemdManaged:     systemdManaged,
+			}
+		}
+	}
 	handler, err := httpapi.New(db, *staticDir, *avatarDir, httpapi.Config{
 		StaticFS:       embeddedStaticFS(),
 		BodyLimitBytes: *bodyLimit, ServerID: *serverID,
@@ -906,7 +919,7 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 		SignTimezoneOffset: *signTimezone, MaxOnlineTime: *maxOnlineTime,
 		SignTimezoneExplicit: true,
 		AdminUsername:        *adminUsername, AdminPasswordHash: *adminPasswordHash, AdminTOTPSecret: *adminTOTPSecret,
-		AdminPath: *adminPath, AdminControl: adminControl,
+		AdminPath: *adminPath, AdminControl: adminControl, ServiceControlStatusProvider: serviceControlStatusProvider,
 		StrictLocalAdminSetup: *strictLocalAdminSetup, StrictLocalAdminSetupExplicit: true,
 		MailSender: mailSender, StatusMonitorEnabled: statusMonitorEnabled, StatusMonitorEnabledExplicit: true, StatusServers: parsedStatusServers, StatusAPIs: parsedStatusAPIs, StatusTimeout: *statusTimeout, StatusCacheTTL: *statusCacheTTL,
 		StatusMonitorInterval: statusMonitorInterval, StatusAlertAfter: statusAlertAfter,
@@ -1542,7 +1555,7 @@ func runPluginToken(args []string) int {
 			cliFprintln(os.Stderr, "请使用 gbcserver help plugin-token issue 或 revoke")
 			return 2
 		}
-		cliFprintln(os.Stdout, "用法：gbcserver plugin-token issue|revoke [选项]\n  issue  --db <SQLite> --server-id <标识> --scope <whitelist|coupon.redeem> [--expires-at <RFC3339>]\n  revoke --db <SQLite> --token-id <token_id>\n使用 issue --help 或 revoke --help 查看具体选项。令牌明文只在签发时输出一次。")
+		cliFprintln(os.Stdout, "用法：gbcserver plugin-token issue|revoke [选项]\n  issue  --db <SQLite> --server-id <标识> --scope <all|whitelist|coupon.redeem> [--expires-at <RFC3339>]\n  revoke --db <SQLite> --token-id <token_id>\n使用 issue --help 或 revoke --help 查看具体选项。令牌明文只在签发时输出一次。")
 		return 0
 	case "issue":
 		return issuePluginToken(args[1:])
@@ -1551,6 +1564,9 @@ func runPluginToken(args []string) int {
 	case "--data-dir":
 		return runInteractivePluginToken(args)
 	default:
+		if strings.HasPrefix(args[0], "--data-dir=") {
+			return runInteractivePluginToken(args)
+		}
 		cliFprintln(os.Stderr, "未知令牌命令；请使用 gbcserver plugin-token --help")
 		return 2
 	}
@@ -1829,17 +1845,23 @@ func issuePluginToken(args []string) int {
 }
 
 func validatePluginTokenServerID(ctx context.Context, db *sql.DB, requested string) error {
+	requested = strings.TrimSpace(requested)
+	if _, err := store.ValidateServerID(requested); err != nil {
+		return err
+	}
+	if _, exists, err := store.NewServerStore(db, nil).Get(ctx, requested); err == nil && exists {
+		return nil
+	}
 	configured, exists, err := (store.ConfigStore{DB: db}).Get(ctx, "serverID")
 	if err != nil {
 		return fmt.Errorf("读取数据库 serverID 配置失败: %w", err)
 	}
-	requested = strings.TrimSpace(requested)
 	configured = strings.TrimSpace(configured)
 	if !exists || configured == "" {
 		configured = "default"
 	}
 	if requested != configured {
-		return fmt.Errorf("--server-id %q 必须与数据库 serverID 配置 %q 一致；白名单和兑换令牌共用服务 ID，但必须分别签发", requested, configured)
+		return fmt.Errorf("--server-id %q 必须与已注册服务器节点或数据库默认 serverID 配置 %q 一致", requested, configured)
 	}
 	return nil
 }

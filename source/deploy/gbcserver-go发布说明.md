@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.2.2
+# Gbcserver-Go v1.2.3
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,19 +6,19 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [架构] **安全策略缓存并入强类型配置快照**：将原 `httpapi.Server` 独立维护的 `securityPolicyCache`（登录限流、密码策略、会话 TTL、防枚举与可信代理 CIDR）合并进 `admin.ConfigSnapshot`，按配置版本号增量刷新，并清理未使用的死代码（`dummyBcryptCompare` 等）。
-- [架构] **剩余直写 SQL 收口至领域服务**：将商城旧图路径修复（`shop.Service.RepairLegacyImages`）、管理员 TOTP 防重放计数器消费与过期清理（`admin.Service.ConsumeTOTPCounter`）以及服务器监控端口覆写（`status.Service.UpdatePortOverride`）统一收口到对应领域服务单事务写入并联动缓存失效，补充回归单测。
-- [架构] **后台 Worker 独立抽离**：将 `cleanup`、`update-checker` 与 `db-backup` 三个后台任务从 `httpapi.Server` 抽离为 `internal/app` 下的独立 Worker（`CleanupWorker`、`UpdateCheckerWorker`、`BackupSchedulerWorker`），支持独立生命周期与并发单测，同时保持 CLI `Coordinator` 顺序启停与失败回滚不变。
-- [契约] **补齐 Java 插件端共享协议契约闭环**：在 `plugins/gbc-plugin/core` 新增轻量 JUnit 测试 `ProtocolContractsTest`，直接读取 `contracts/protocol_vectors.json` 驱动真实 `GBCEngine` 验证全部 7 个统一插件端点、请求头与 `request_id_conflict` 契约，并更新 `.github/workflows/ci.yml` 在修改契约向量时自动触发 Maven 测试。
-- [工程] **模组构建与文档同步**：固定 `plugins/gbc-plugin-mods` 构建脚本的 Gradle 版本为 `8.10.2`；同步 `CONTRIBUTING.md`、`contracts/README.md` 与 `README*.md` 中的 Cloudflare 独立仓库指引。
+- [管理后台] **开机自启按钮按实时状态动态显隐**：新增跨平台开机自启状态探测（Windows 检查当前用户 `Run` 注册表项、Linux 检查用户级 systemd 单元与系统级 systemd 托管状态），通过 `/api/admin/config` 与 `/api/admin/control` 返回 `serviceControl` 状态；已安装开机自启、已由系统级 systemd 托管或当前环境不支持时自动隐藏“安装开机自启”按钮，避免误操作混淆。
+- [管理后台] **开关配置子项与跨模块联动显隐**：为所有带开关的配置项（正版 UUID 查询、HTTP 强制跳转 HTTPS、玩家防爆破锁定、公网插件入口、管理员 API 密钥、线路端口 Webhook 鉴权、自动检测更新间隔、定时自动备份间隔）补齐关闭时自动隐藏下属子项，并联动隐藏跨模块依赖项（关闭 SMTP 邮件时隐藏邮件告警卡片；关闭监控/邮件告警/恢复通知时隐藏对应邮件模板场景选项卡；所有告警渠道关闭时隐藏恢复通知开关），同时保留积分商城左侧管理入口及手动检查/备份所需配置项。
+- [管理后台] **界面反馈与 I18N 修复**：修复首次初始化管理员提交后成功提示写入隐藏容器导致界面无反馈的问题；清理 `admin-legacy.js` 商城渲染中引用未定义函数的死代码分支；补齐管理后台版本号提示相关的英文翻译。
+- [更新器] **版本检测重定向与镜像缓存修复**：允许 `CheckForUpdate` 跟随最多 5 次仅限 HTTPS 的重定向，并在修改 `updateCheckAPIBase` 镜像地址后自动失效旧的 Release/Asset 缓存链接；移除管理后台残留的旧版 `v1.1.9` 默认占位文案。
+- [CLI] **命令行参数与多服令牌修复**：修复 `plugin-token` 子命令不支持 `--data-dir=<dir>` 等号写法的缺陷；`plugin-token issue --server-id` 支持校验已注册在 `servers` 表中的多服节点 ID；补齐 `plugin-token --help` 中 `--scope all` 说明，以及 `backup` / `update` 子命令遗漏的 `--lang en` 英文输出本地化。
 
 ## Changelog
 
-- [Architecture] **Security Policy Merged into Typed Config Snapshot**: Consolidated `securityPolicyCache` (throttling, rate limits, password rules, session TTLs, anti-enumeration, and trusted proxy CIDRs) from `httpapi.Server` into version-tracked `admin.ConfigSnapshot`, and removed unused dead code (`dummyBcryptCompare` and legacy helpers).
-- [Architecture] **Remaining Direct SQL Writes Consolidated into Domain Services**: Moved legacy shop image path repair (`shop.Service.RepairLegacyImages`), admin TOTP anti-replay counter consumption (`admin.Service.ConsumeTOTPCounter`), and status monitor port override (`status.Service.UpdatePortOverride`) into single-transaction domain service methods with cache invalidation and unit tests.
-- [Architecture] **Standalone Background Workers**: Extracted `cleanup`, `update-checker`, and `db-backup` workers out of `httpapi.Server` into standalone `internal/app` worker types (`CleanupWorker`, `UpdateCheckerWorker`, `BackupSchedulerWorker`) with independent lifecycle unit tests while keeping CLI `Coordinator` orchestration intact.
-- [Contracts] **Java Plugin Protocol Contract Loop**: Added lightweight JUnit test `ProtocolContractsTest` in `plugins/gbc-plugin/core` reading `contracts/protocol_vectors.json` to verify all 7 unified plugin endpoints, required headers, and `request_id_conflict` behavior against the real `GBCEngine`, and wired `contracts/protocol_vectors.json` into the Maven CI trigger in `.github/workflows/ci.yml`.
-- [Engineering] **Mod Build & Documentation Updates**: Pinned Gradle `8.10.2` in `plugins/gbc-plugin-mods` build scripts and updated `CONTRIBUTING.md`, `contracts/README.md`, and `README*.md` to point to the standalone `gbcserver-cloudflare` repository.
+- [Admin UI] **Dynamic Autostart Button Visibility**: Added cross-platform autostart status detection (Windows HKCU `Run` registry key, Linux user systemd unit and system-level systemd management detection) returned via `serviceControl` in `/api/admin/config` and `/api/admin/control`. Automatically hides the "Install startup task" button when autostart is already installed, managed by system systemd, or unsupported to prevent confusion.
+- [Admin UI] **Conditional Config Fields & Cross-Module Tab Visibility**: Automatically hides dependent sub-fields when their parent toggles are disabled (online UUID lookup, HTTPS redirect, player login throttling, public plugin access, admin API keys, port webhook auth, auto-update interval, auto-backup interval) and links cross-module visibility (hiding the email alert card when SMTP mail is off, hiding outage/recovery mail template tabs when monitor/email/recovery alerts are off, and hiding the recovery alert switch when all alert channels are off) while preserving the Shop sidebar tab and manual update/backup fields.
+- [Admin UI] **Feedback & I18N Fixes**: Fixed initial admin setup form writing its completion message only into a hidden container; removed dead code in `admin-legacy.js` referencing an undefined shop purchase handler; added missing English translations for admin version labels.
+- [Updater] **HTTPS Redirects & Mirror Cache Invalidation**: Allowed up to 5 HTTPS-only redirects in `CheckForUpdate`, invalidated cached Release/Asset URLs when `updateCheckAPIBase` changes, and removed legacy `v1.1.9` fallback text in the admin UI.
+- [CLI] **Argument Parsing, Multi-Server Token & Localization Fixes**: Fixed `plugin-token` to accept `--data-dir=<dir>`; updated `plugin-token issue --server-id` to allow registered multi-server node IDs from the `servers` table; documented `--scope all` in `plugin-token --help`; localized previously unlocalized `backup` and `update` CLI messages under `--lang en`.
 
 ## 安装与启动
 

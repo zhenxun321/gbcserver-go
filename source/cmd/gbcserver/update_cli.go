@@ -170,7 +170,7 @@ func runUpdateCommand(args []string) int {
 	}
 
 	if !*assumeYes {
-		fmt.Fprintf(os.Stdout, "确认下载 %s（%d bytes）并校验 SHA-256 后替换当前程序？[y/N]: ", match.AssetName, match.AssetSize)
+		cliFprintf(os.Stdout, "确认下载 %s（%d bytes）并校验 SHA-256 后替换当前程序？[y/N]: ", match.AssetName, match.AssetSize)
 		reader := bufio.NewReader(os.Stdin)
 		answer, _ := reader.ReadString('\n')
 		answer = strings.ToLower(strings.TrimSpace(answer))

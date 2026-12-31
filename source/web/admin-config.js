@@ -124,6 +124,26 @@
     return responseJSON(response, '服务操作失败');
   }
 
+  function syncServiceControlButtons(control) {
+    if (!control || typeof control !== 'object') return;
+    const available = Boolean(control.available);
+    const autostartSupported = Boolean(control.autostartSupported);
+    const autostartInstalled = Boolean(control.autostartInstalled);
+    const systemdManaged = Boolean(control.systemdManaged);
+    const reloadBtn = document.querySelector('#reloadServiceButton');
+    const stopBtn = document.querySelector('#stopServiceButton');
+    const installBtn = document.querySelector('#installAutostartButton');
+    const uninstallBtn = document.querySelector('#uninstallAutostartButton');
+    if (reloadBtn) reloadBtn.hidden = !available;
+    if (stopBtn) stopBtn.hidden = !available;
+    if (installBtn) {
+      installBtn.hidden = !available || !autostartSupported || autostartInstalled || systemdManaged;
+    }
+    if (uninstallBtn) {
+      uninstallBtn.hidden = !available || !autostartSupported || !autostartInstalled;
+    }
+  }
+
   function translate(text) {
     return window.GBCI18N?.t(text) || text;
   }
@@ -819,22 +839,61 @@
     syncFeatureToggles();
   }
 
+  function isConfigToggleEnabled(key) {
+    const toggle = form?.querySelector(`[data-key="${key}"]`);
+    if (!toggle) return false;
+    if (toggle.type === 'checkbox') return Boolean(toggle.checked);
+    return String(toggle.value || '').trim().toLowerCase() === 'true';
+  }
+
   function syncFeatureToggles() {
     form?.querySelectorAll('[data-feature-card]').forEach(card => {
       const key = card.dataset.featureCard;
-      const toggle = form.querySelector(`[data-key="${key}"]`);
-      card.classList.toggle('is-enabled', Boolean(toggle?.checked));
+      card.classList.toggle('is-enabled', isConfigToggleEnabled(key));
     });
     form?.querySelectorAll('[data-toggle-body]').forEach(body => {
       const key = body.dataset.toggleBody;
-      const toggle = form.querySelector(`[data-key="${key}"]`);
-      const enabled = Boolean(toggle?.checked);
+      const enabled = isConfigToggleEnabled(key);
       const wasHidden = body.hidden;
       body.hidden = !enabled;
       if (key === 'mailEnabled' && enabled && wasHidden) {
         scheduleMailPreview(true);
       }
     });
+
+    // 跨模块联动：SMTP 邮件服务、服务器状态告警与邮件模板场景选项卡
+    const mailEnabled = isConfigToggleEnabled('mailEnabled');
+    const statusMonitorEnabled = isConfigToggleEnabled('statusMonitorEnabled');
+    const statusAlertEmailEnabled = isConfigToggleEnabled('statusAlertEmailEnabled');
+    const statusAlertWebhookEnabled = isConfigToggleEnabled('statusAlertWebhookEnabled');
+    const statusAlertRecoveryEnabled = isConfigToggleEnabled('statusAlertRecoveryEnabled');
+
+    const emailAlertCard = form?.querySelector('#statusAlertSettings');
+    if (emailAlertCard) {
+      emailAlertCard.hidden = !mailEnabled;
+    }
+
+    const effectiveEmailAlert = mailEnabled && statusAlertEmailEnabled;
+    const recoveryCard = form?.querySelector('[data-feature-card="statusAlertRecoveryEnabled"]');
+    if (recoveryCard) {
+      recoveryCard.hidden = !(effectiveEmailAlert || statusAlertWebhookEnabled);
+    }
+
+    const showStatusOutageTab = mailEnabled && statusMonitorEnabled && statusAlertEmailEnabled;
+    const showStatusRecoveryTab = showStatusOutageTab && statusAlertRecoveryEnabled;
+    const outageTab = form?.querySelector('[data-mail-scene="statusOutage"]');
+    const recoveryTab = form?.querySelector('[data-mail-scene="statusRecovery"]');
+    if (outageTab) outageTab.hidden = !showStatusOutageTab;
+    if (recoveryTab) recoveryTab.hidden = !showStatusRecoveryTab;
+    if ((activeMailScene === 'statusOutage' && !showStatusOutageTab)
+      || (activeMailScene === 'statusRecovery' && !showStatusRecoveryTab)) {
+      readMailEditorIntoState();
+      activeMailScene = 'register';
+      renderMailTemplateEditor();
+      if (mailEnabled) {
+        scheduleMailPreview(true);
+      }
+    }
   }
 
   function formatPluginTimestamp(ms) {
@@ -944,6 +1003,7 @@
   async function loadConfig() {
     const result = await requestConfig('GET');
     fillConfig(result.config || {});
+    syncServiceControlButtons(result.serviceControl);
     window.renderPluginListenerStatuses?.(document.querySelector('#config-plugin-listener-status'), result.pluginListeners);
     await refreshTOTPState();
     try {
@@ -1023,6 +1083,7 @@
     try {
       const result = await requestConfig('PUT', values, extra);
       fillConfig(result.config || {});
+      syncServiceControlButtons(result.serviceControl);
       setMessage(result.reloadRequired
         ? '配置已保存。监听和插件设置需重新加载服务后生效。'
         : '配置已保存。');
@@ -1599,6 +1660,7 @@
     button.disabled = true;
     try {
       const result = await requestServiceControl('install-autostart');
+      syncServiceControlButtons(result.serviceControl || { available: true, autostartSupported: true, autostartInstalled: true });
       setMessage(result.message || '已安装当前用户开机自启。');
     } catch (error) {
       setMessage(error.message);
@@ -1606,7 +1668,7 @@
       button.disabled = false;
     }
   });
-  form?.querySelectorAll('.admin-toggle input[type="checkbox"]').forEach(input => {
+  form?.querySelectorAll('.admin-toggle input[type="checkbox"], select[data-key]').forEach(input => {
     input.addEventListener('change', syncFeatureToggles);
   });
 
@@ -1634,6 +1696,7 @@
     button.disabled = true;
     try {
       const result = await requestServiceControl('uninstall-autostart');
+      syncServiceControlButtons(result.serviceControl || { available: true, autostartSupported: true, autostartInstalled: false });
       setMessage(result.message || '已移除当前用户开机自启。');
     } catch (error) {
       setMessage(error.message);
@@ -1812,6 +1875,8 @@
       document.querySelector('#login-page .login-card').style.display = '';
       document.querySelector('#login-username').value = document.querySelector('#setup-username').value;
       if (notice) notice.textContent = '初始化完成，请登录。';
+      const loginStatus = document.querySelector('#admin-login-status');
+      if (loginStatus) loginStatus.textContent = '初始化完成，请登录。';
     } catch (error) {
       if (notice) notice.textContent = error.message;
     } finally {

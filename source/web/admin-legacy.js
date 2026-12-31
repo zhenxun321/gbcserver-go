@@ -1369,19 +1369,6 @@
 
                         actions.appendChild(editBtn);
                         actions.appendChild(delBtn);
-                    } else {
-                        const buyBtn = document.createElement('button');
-                        buyBtn.type = 'button';
-                        buyBtn.className = 'server-button primary';
-                        const stockNum = unlimited ? null : parseInt(item.stock, 10);
-                        const disabled = (stockNum !== null && (!Number.isFinite(stockNum) || stockNum <= 0));
-                        if (disabled) {
-                            buyBtn.classList.add('disabled');
-                            buyBtn.disabled = true;
-                        }
-                        safeSetText(buyBtn, '兑换');
-                        buyBtn.addEventListener('click', () => purchaseItem(String(item.id)));
-                        actions.appendChild(buyBtn);
                     }
 
                     details.appendChild(name);

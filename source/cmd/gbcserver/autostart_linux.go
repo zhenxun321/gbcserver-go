@@ -10,6 +10,24 @@ import (
 	"strings"
 )
 
+func autostartStatusPlatform(_ string) (supported bool, installed bool, systemdManaged bool) {
+	home, err := os.UserHomeDir()
+	if err == nil {
+		unitPath := filepath.Join(home, ".config", "systemd", "user", "gbcserver.service")
+		if info, statErr := os.Stat(unitPath); statErr == nil && !info.IsDir() {
+			installed = true
+		}
+	}
+	if !installed && isManagedBySystemd() {
+		systemdManaged = true
+	} else if !installed {
+		if info, statErr := os.Stat("/etc/systemd/system/gbcserver.service"); statErr == nil && !info.IsDir() {
+			systemdManaged = true
+		}
+	}
+	return true, installed, systemdManaged
+}
+
 func configureAutostartPlatform(dataDir string, install bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {

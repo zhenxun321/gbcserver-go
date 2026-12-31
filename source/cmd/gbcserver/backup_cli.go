@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,7 +194,7 @@ func runBackupImport(args []string) int {
 		return 1
 	}
 	_ = os.RemoveAll(staged.StageDir)
-	fmt.Fprintf(os.Stdout, "备份导入完成（schema=%s, avatars=%d, shopItems=%d）。\n",
+	cliFprintf(os.Stdout, "备份导入完成（schema=%s, avatars=%d, shopItems=%d）。\n",
 		staged.MigratedToSchema, staged.AvatarCount, staged.ShopItemCount)
 	return 0
 }

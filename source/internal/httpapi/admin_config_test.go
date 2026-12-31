@@ -230,3 +230,77 @@ func TestAdminConfigLogRotationSettingsAndLiveCallback(t *testing.T) {
 		t.Fatalf("OnLogConfigChange 未按预期实时触发: called=%v cfg=%+v", called, applied)
 	}
 }
+
+func TestAdminControlReturnsAutostartStatus(t *testing.T) {
+	server, _ := testServer(t)
+	session := "admin-autostart-session"
+	server.adminSessions.Put(session, "admin", time.Now().Add(time.Hour))
+
+	// 1. 未注入 AdminControl 时，serviceControl.available 必须为 false
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Session", session)
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get config status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		ServiceControl ServiceControlStatus `json:"serviceControl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode config response: %v", err)
+	}
+	if resp.ServiceControl.Available {
+		t.Fatalf("expected serviceControl.available=false when AdminControl is nil, got %+v", resp.ServiceControl)
+	}
+
+	// 2. 注入 AdminControl 与状态回调后，安装/移除开机自启应动态更新 autostartInstalled
+	installed := false
+	server.Config.AdminControl = func(action string) error {
+		switch action {
+		case "install-autostart":
+			installed = true
+		case "uninstall-autostart":
+			installed = false
+		}
+		return nil
+	}
+	server.Config.ServiceControlStatusProvider = func() ServiceControlStatus {
+		return ServiceControlStatus{
+			Available:          true,
+			AutostartSupported: true,
+			AutostartInstalled: installed,
+		}
+	}
+
+	installReq := httptest.NewRequest(http.MethodPost, "/api/admin/control", strings.NewReader(`{"action":"install-autostart"}`))
+	installReq.Header.Set("Content-Type", "application/json")
+	installReq.Header.Set("X-Admin-Session", session)
+	installRec := httptest.NewRecorder()
+	server.ServeHTTP(installRec, installReq)
+	if installRec.Code != http.StatusOK {
+		t.Fatalf("install-autostart status=%d body=%s", installRec.Code, installRec.Body.String())
+	}
+	if err := json.Unmarshal(installRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode install-autostart response: %v", err)
+	}
+	if !resp.ServiceControl.Available || !resp.ServiceControl.AutostartSupported || !resp.ServiceControl.AutostartInstalled {
+		t.Fatalf("expected autostartInstalled=true after install, got %+v", resp.ServiceControl)
+	}
+
+	uninstallReq := httptest.NewRequest(http.MethodPost, "/api/admin/control", strings.NewReader(`{"action":"uninstall-autostart"}`))
+	uninstallReq.Header.Set("Content-Type", "application/json")
+	uninstallReq.Header.Set("X-Admin-Session", session)
+	uninstallRec := httptest.NewRecorder()
+	server.ServeHTTP(uninstallRec, uninstallReq)
+	if uninstallRec.Code != http.StatusOK {
+		t.Fatalf("uninstall-autostart status=%d body=%s", uninstallRec.Code, uninstallRec.Body.String())
+	}
+	if err := json.Unmarshal(uninstallRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode uninstall-autostart response: %v", err)
+	}
+	if !resp.ServiceControl.Available || !resp.ServiceControl.AutostartSupported || resp.ServiceControl.AutostartInstalled {
+		t.Fatalf("expected autostartInstalled=false after uninstall, got %+v", resp.ServiceControl)
+	}
+}
