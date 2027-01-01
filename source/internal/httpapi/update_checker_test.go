@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"gbcserver/source/internal/plugin"
 	"gbcserver/source/internal/updater"
 )
 
@@ -116,5 +117,44 @@ func TestAdminUpdateCheckMirrorRewriteAndUpToDateApply(t *testing.T) {
 	refreshed := s.CheckForUpdate(context.Background())
 	if refreshed.checkedAPIBase != prefixBase || refreshed.AssetURL != wantAsset {
 		t.Fatalf("expected refreshed status with new apiBase %q and asset %q, got %+v", prefixBase, wantAsset, refreshed)
+	}
+}
+
+func TestUpdateStatusEnrichesConnectedPluginVersionAndUpgradeHint(t *testing.T) {
+	s, _ := testServer(t)
+
+	s.Config.PluginStatusProvider = func() []plugin.EndpointStatus {
+		return []plugin.EndpointStatus{
+			{
+				Key:           "unified",
+				Name:          "GBCPlugin",
+				Ready:         true,
+				PluginVersion: "1.1.1",
+				ServerVersion: "Paper 1.21.4",
+			},
+		}
+	}
+	st := s.GetUpdateStatus(context.Background())
+	if !st.HasPluginUpdate {
+		t.Fatalf("expected HasPluginUpdate=true when connected plugin 1.1.1 < bundled %s, got %+v", st.BundledPluginVersion, st)
+	}
+	if len(st.ConnectedPlugins) != 1 || st.ConnectedPlugins[0].PluginVersion != "1.1.1" || !st.ConnectedPlugins[0].NeedsUpgrade {
+		t.Fatalf("unexpected ConnectedPlugins: %+v", st.ConnectedPlugins)
+	}
+
+	s.Config.PluginStatusProvider = func() []plugin.EndpointStatus {
+		return []plugin.EndpointStatus{
+			{
+				Key:           "unified",
+				Name:          "GBCPlugin",
+				Ready:         true,
+				PluginVersion: st.BundledPluginVersion,
+				ServerVersion: "Paper 1.21.4",
+			},
+		}
+	}
+	stUpToDate := s.GetUpdateStatus(context.Background())
+	if stUpToDate.HasPluginUpdate {
+		t.Fatalf("expected HasPluginUpdate=false when connected plugin matches bundled %s, got %+v", stUpToDate.BundledPluginVersion, stUpToDate)
 	}
 }

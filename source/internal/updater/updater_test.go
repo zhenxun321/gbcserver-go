@@ -266,3 +266,20 @@ func TestDownloadAndApplyUpdateWithProgressAndStagingCleanup(t *testing.T) {
 		t.Fatalf("expected .old binary to be removed, err=%v", statErr)
 	}
 }
+
+func TestMatchReleaseAssetsParsesPluginArchiveAndRawMirrorRewrite(t *testing.T) {
+	assets := []ReleaseAsset{
+		{Name: "GBCPlugin-v1.1.1.zip", BrowserDownloadURL: "https://github.com/zhenxun321/gbcserver-go/releases/download/v1.2.6/GBCPlugin-v1.1.1.zip", Size: 100},
+		{Name: "GBCPlugin-v1.1.2.zip", BrowserDownloadURL: "https://github.com/zhenxun321/gbcserver-go/releases/download/v1.2.6/GBCPlugin-v1.1.2.zip", Size: 200},
+	}
+	match := MatchReleaseAssets(assets, CurrentPlatformTarget())
+	if match.PluginVersion != "1.1.2" || match.PluginAssetName != "GBCPlugin-v1.1.2.zip" || match.PluginAssetSize != 200 {
+		t.Fatalf("unexpected plugin archive match: %+v", match)
+	}
+
+	rawURL := "https://raw.githubusercontent.com/PrismarineJS/minecraft-data/master/data/dataPaths.json"
+	want := "https://mirror.example.com/" + rawURL
+	if got := RewriteMirrorDownloadURL(rawURL, "https://mirror.example.com/https://api.github.com"); got != want {
+		t.Fatalf("expected raw mirror rewrite %q, got %q", want, got)
+	}
+}

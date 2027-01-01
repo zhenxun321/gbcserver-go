@@ -323,8 +323,9 @@ func startManagedRuntime(processContext context.Context, dataDir string, webArgs
 	go func() {
 		defer close(runtime.pluginDone)
 		runPluginServeManaged(pluginArgs, serviceContext, sharedDB, sharedReadDB, bridge.NodeTracker(), plugin.ManagedOptions{
-			OnStatusChange: bridge.SetStatuses,
-			OnAlert:        bridge.DispatchAlert,
+			OnStatusChange:      bridge.SetStatuses,
+			OnAlert:             bridge.DispatchAlert,
+			OnItemCatalogSynced: bridge.NotifyItemCatalogSynced,
 		})
 	}()
 	return runtime, nil

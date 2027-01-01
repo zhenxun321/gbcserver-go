@@ -58,7 +58,7 @@ import java.util.UUID;
  */
 @Plugin("gbcplugin")
 public final class GBCSponge14Plugin implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.1";
+    private static final String PLUGIN_VERSION = "1.1.2";
 
     private final PluginContainer pluginContainer;
     private final Logger logger;

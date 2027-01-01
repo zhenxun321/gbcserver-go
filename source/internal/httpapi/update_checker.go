@@ -23,33 +23,49 @@ const (
 	maxUpdateReleaseBodyLen = 2000
 )
 
+// ConnectedPluginInfo 描述当前已连接 MC 插件的版本与升级状态。
+type ConnectedPluginInfo struct {
+	ServerID      string `json:"serverId"`
+	ServerVersion string `json:"serverVersion,omitempty"`
+	PluginVersion string `json:"pluginVersion,omitempty"`
+	Ready         bool   `json:"ready"`
+	NeedsUpgrade  bool   `json:"needsUpgrade"`
+}
+
 // UpdateCheckStatus 描述 GitHub 最新版本检测结果及手动更新可用性。
 type UpdateCheckStatus struct {
-	CurrentVersion  string  `json:"currentVersion"`
-	LatestVersion   string  `json:"latestVersion"`
-	LatestTag       string  `json:"latestTag"`
-	ReleaseName     string  `json:"releaseName"`
-	ReleaseURL      string  `json:"releaseUrl"`
-	PublishedAt     string  `json:"publishedAt"`
-	ReleaseNotes    string  `json:"releaseNotes"`
-	HasUpdate       bool    `json:"hasUpdate"`
-	Enabled         bool    `json:"enabled"`
-	CheckedAt       int64   `json:"checkedAt"`
-	Error           string  `json:"error,omitempty"`
-	PlatformTarget  string  `json:"platformTarget,omitempty"`
-	AssetName       string  `json:"assetName,omitempty"`
-	AssetURL        string  `json:"assetUrl,omitempty"`
-	AssetSize       int64   `json:"assetSize,omitempty"`
-	ChecksumURL     string  `json:"checksumUrl,omitempty"`
-	CanSelfUpdate   bool    `json:"canSelfUpdate"`
-	Updating        bool    `json:"updating,omitempty"`
-	UpdateStage     string  `json:"updateStage,omitempty"`
-	DownloadedBytes int64   `json:"downloadedBytes,omitempty"`
-	TotalBytes      int64   `json:"totalBytes,omitempty"`
-	ProgressPercent float64 `json:"progressPercent,omitempty"`
-	BytesPerSecond  int64   `json:"bytesPerSecond,omitempty"`
-	UpdateMessage   string  `json:"updateMessage,omitempty"`
-	checkedAPIBase  string
+	CurrentVersion       string                `json:"currentVersion"`
+	LatestVersion        string                `json:"latestVersion"`
+	LatestTag            string                `json:"latestTag"`
+	ReleaseName          string                `json:"releaseName"`
+	ReleaseURL           string                `json:"releaseUrl"`
+	PublishedAt          string                `json:"publishedAt"`
+	ReleaseNotes         string                `json:"releaseNotes"`
+	HasUpdate            bool                  `json:"hasUpdate"`
+	Enabled              bool                  `json:"enabled"`
+	CheckedAt            int64                 `json:"checkedAt"`
+	Error                string                `json:"error,omitempty"`
+	PlatformTarget       string                `json:"platformTarget,omitempty"`
+	AssetName            string                `json:"assetName,omitempty"`
+	AssetURL             string                `json:"assetUrl,omitempty"`
+	AssetSize            int64                 `json:"assetSize,omitempty"`
+	ChecksumURL          string                `json:"checksumUrl,omitempty"`
+	CanSelfUpdate        bool                  `json:"canSelfUpdate"`
+	Updating             bool                  `json:"updating,omitempty"`
+	UpdateStage          string                `json:"updateStage,omitempty"`
+	DownloadedBytes      int64                 `json:"downloadedBytes,omitempty"`
+	TotalBytes           int64                 `json:"totalBytes,omitempty"`
+	ProgressPercent      float64               `json:"progressPercent,omitempty"`
+	BytesPerSecond       int64                 `json:"bytesPerSecond,omitempty"`
+	UpdateMessage        string                `json:"updateMessage,omitempty"`
+	BundledPluginVersion string                `json:"bundledPluginVersion,omitempty"`
+	LatestPluginVersion  string                `json:"latestPluginVersion,omitempty"`
+	PluginAssetName      string                `json:"pluginAssetName,omitempty"`
+	PluginAssetURL       string                `json:"pluginAssetUrl,omitempty"`
+	PluginAssetSize      int64                 `json:"pluginAssetSize,omitempty"`
+	ConnectedPlugins     []ConnectedPluginInfo `json:"connectedPlugins,omitempty"`
+	HasPluginUpdate      bool                  `json:"hasPluginUpdate"`
+	checkedAPIBase       string
 }
 
 type githubLatestRelease struct {
@@ -144,6 +160,77 @@ func (s *Server) resolveUpdateCheckURL(ctx context.Context) string {
 	return base + "/repos/" + repo + "/releases/latest"
 }
 
+// targetPluginVersion 返回当前已知的最高推荐 GBCPlugin 版本（取 GitHub 最新 Release 插件包版本与内置配套版本中的较高者）。
+func (s *Server) targetPluginVersion(latestPluginVersion string) string {
+	target := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(version.BundledPluginVersion), "v"), "V")
+	remote := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(latestPluginVersion), "v"), "V")
+	if remote != "" && (target == "" || CompareSemver(remote, target) > 0) {
+		target = remote
+	}
+	return target
+}
+
+func (s *Server) enrichPluginUpdateStatus(status *UpdateCheckStatus) {
+	if status == nil {
+		return
+	}
+	status.BundledPluginVersion = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(version.BundledPluginVersion), "v"), "V")
+	targetVer := s.targetPluginVersion(status.LatestPluginVersion)
+	if status.LatestPluginVersion == "" && targetVer != "" {
+		status.LatestPluginVersion = targetVer
+	}
+
+	nodes := s.PluginNodes()
+	connected := make([]ConnectedPluginInfo, 0, len(nodes))
+	seenServers := make(map[string]struct{}, len(nodes))
+	hasPluginUpdate := false
+	for _, n := range nodes {
+		if n.PluginVersion == "" && n.ServerVersion == "" && !n.Ready {
+			continue
+		}
+		needsUpgrade := n.PluginVersion != "" && targetVer != "" && CompareSemver(targetVer, n.PluginVersion) > 0
+		if needsUpgrade {
+			hasPluginUpdate = true
+		}
+		connected = append(connected, ConnectedPluginInfo{
+			ServerID:      n.ServerID,
+			ServerVersion: n.ServerVersion,
+			PluginVersion: n.PluginVersion,
+			Ready:         n.Ready,
+			NeedsUpgrade:  needsUpgrade,
+		})
+		seenServers[n.ServerID] = struct{}{}
+	}
+	if len(connected) == 0 {
+		for _, ep := range s.pluginStatuses() {
+			if ep.PluginVersion == "" && ep.ServerVersion == "" && !ep.Ready {
+				continue
+			}
+			sid := strings.TrimSpace(s.Config.ServerID)
+			if sid == "" {
+				sid = "default"
+			}
+			if _, exists := seenServers[sid]; exists {
+				continue
+			}
+			needsUpgrade := ep.PluginVersion != "" && targetVer != "" && CompareSemver(targetVer, ep.PluginVersion) > 0
+			if needsUpgrade {
+				hasPluginUpdate = true
+			}
+			connected = append(connected, ConnectedPluginInfo{
+				ServerID:      sid,
+				ServerVersion: ep.ServerVersion,
+				PluginVersion: ep.PluginVersion,
+				Ready:         ep.Ready,
+				NeedsUpgrade:  needsUpgrade,
+			})
+			seenServers[sid] = struct{}{}
+		}
+	}
+	status.ConnectedPlugins = connected
+	status.HasPluginUpdate = hasPluginUpdate
+}
+
 // GetUpdateStatus 返回当前缓存的更新检测状态（不主动发起外网请求）。
 func (s *Server) GetUpdateStatus(ctx context.Context) UpdateCheckStatus {
 	s.updateMu.Lock()
@@ -151,6 +238,7 @@ func (s *Server) GetUpdateStatus(ctx context.Context) UpdateCheckStatus {
 	s.updateMu.Unlock()
 	status.CurrentVersion = s.currentAppVersion()
 	status.Enabled = s.updateCheckEnabled(ctx)
+	s.enrichPluginUpdateStatus(&status)
 	return status
 }
 
@@ -248,27 +336,34 @@ func (s *Server) CheckForUpdate(ctx context.Context) UpdateCheckStatus {
 	apiBase := s.updateCheckAPIBase(ctx)
 	matched.AssetURL = updater.RewriteMirrorDownloadURL(matched.AssetURL, apiBase)
 	matched.ChecksumURL = updater.RewriteMirrorDownloadURL(matched.ChecksumURL, apiBase)
+	matched.PluginAssetURL = updater.RewriteMirrorDownloadURL(matched.PluginAssetURL, apiBase)
 	canSelfUpdate := hasUpdate && matched.AssetURL != "" && matched.ChecksumURL != "" && s.Config.AdminControl != nil && updater.CanReplaceExecutable("")
 
-	return s.storeUpdateStatus(UpdateCheckStatus{
-		CurrentVersion: current,
-		LatestVersion:  latestVer,
-		LatestTag:      latestTag,
-		ReleaseName:    strings.TrimSpace(release.Name),
-		ReleaseURL:     sanitizeReleaseURL(release.HTMLURL, s.Config.UpdateCheckRepo),
-		PublishedAt:    strings.TrimSpace(release.PublishedAt),
-		ReleaseNotes:   notes,
-		HasUpdate:      hasUpdate,
-		Enabled:        enabled,
-		CheckedAt:      time.Now().UnixMilli(),
-		PlatformTarget: matched.Target,
-		AssetName:      matched.AssetName,
-		AssetURL:       sanitizeAssetURL(matched.AssetURL),
-		AssetSize:      matched.AssetSize,
-		ChecksumURL:    sanitizeAssetURL(matched.ChecksumURL),
-		CanSelfUpdate:  canSelfUpdate,
-		checkedAPIBase: apiBase,
+	result := s.storeUpdateStatus(UpdateCheckStatus{
+		CurrentVersion:      current,
+		LatestVersion:       latestVer,
+		LatestTag:           latestTag,
+		ReleaseName:         strings.TrimSpace(release.Name),
+		ReleaseURL:          sanitizeReleaseURL(release.HTMLURL, s.Config.UpdateCheckRepo),
+		PublishedAt:         strings.TrimSpace(release.PublishedAt),
+		ReleaseNotes:        notes,
+		HasUpdate:           hasUpdate,
+		Enabled:             enabled,
+		CheckedAt:           time.Now().UnixMilli(),
+		PlatformTarget:      matched.Target,
+		AssetName:           matched.AssetName,
+		AssetURL:            sanitizeAssetURL(matched.AssetURL),
+		AssetSize:           matched.AssetSize,
+		ChecksumURL:         sanitizeAssetURL(matched.ChecksumURL),
+		CanSelfUpdate:       canSelfUpdate,
+		LatestPluginVersion: matched.PluginVersion,
+		PluginAssetName:     matched.PluginAssetName,
+		PluginAssetURL:      sanitizeAssetURL(matched.PluginAssetURL),
+		PluginAssetSize:     matched.PluginAssetSize,
+		checkedAPIBase:      apiBase,
 	})
+	s.enrichPluginUpdateStatus(&result)
+	return result
 }
 
 func sanitizeAssetURL(rawURL string) string {
@@ -304,6 +399,7 @@ func (s *Server) storeUpdateStatus(next UpdateCheckStatus) UpdateCheckStatus {
 	s.updateMu.Lock()
 	s.updateStatus = next
 	s.updateMu.Unlock()
+	s.enrichPluginUpdateStatus(&next)
 	return next
 }
 

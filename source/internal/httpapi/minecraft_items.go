@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gbcserver/source/internal/store"
+	"gbcserver/source/internal/updater"
 )
 
 const (
@@ -103,6 +104,11 @@ func (s *Server) loadBuiltinMinecraftItems() []string {
 		return nil
 	}
 	return normalizeMinecraftItemList(items)
+}
+
+// InvalidateMinecraftItemsCache 供插件上报物品库后立即清空 HTTP 侧内存缓存。
+func (s *Server) InvalidateMinecraftItemsCache() {
+	s.invalidateMinecraftItemsCache()
 }
 
 func (s *Server) invalidateMinecraftItemsCache() {
@@ -504,15 +510,22 @@ func (s *Server) handleAdminMinecraftItemsCustom(w http.ResponseWriter, r *http.
 
 func (s *Server) fetchOnlineMinecraftItems(ctx context.Context) ([]string, string, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(s.minecraftItemsBaseURL), "/")
+	useDefaultBase := false
 	if baseURL == "" {
 		baseURL = defaultPrismarineDataBaseURL
+		useDefaultBase = true
+	}
+	mirrorBase := ""
+	if useDefaultBase {
+		mirrorBase = s.updateCheckAPIBase(ctx)
 	}
 	client := s.minecraftItemsHTTPClient
 	if client == nil {
 		client = newSafeOutboundHTTPClient(12*time.Second, false, "物品库上游禁止指向本机或私网地址")
 	}
 
-	pathsBody, err := fetchLimitedJSON(ctx, client, baseURL+"/dataPaths.json", maxMinecraftItemsFetchBytes)
+	pathsURL := updater.RewriteMirrorDownloadURL(baseURL+"/dataPaths.json", mirrorBase)
+	pathsBody, err := fetchLimitedJSON(ctx, client, pathsURL, maxMinecraftItemsFetchBytes)
 	if err != nil {
 		return nil, "", err
 	}
@@ -527,7 +540,7 @@ func (s *Server) fetchOnlineMinecraftItems(ctx context.Context) ([]string, strin
 		return nil, "", errors.New("未找到可用的 Minecraft 物品版本路径")
 	}
 
-	itemsURL := baseURL + "/" + strings.TrimLeft(bestPath, "/") + "/items.json"
+	itemsURL := updater.RewriteMirrorDownloadURL(baseURL+"/"+strings.TrimLeft(bestPath, "/")+"/items.json", mirrorBase)
 	itemsBody, err := fetchLimitedJSON(ctx, client, itemsURL, maxMinecraftItemsFetchBytes)
 	if err != nil {
 		return nil, "", err

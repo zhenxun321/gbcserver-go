@@ -44,7 +44,7 @@ import java.util.logging.Level;
  */
 public final class GBCPlugin extends JavaPlugin implements Listener, GBCPlatform {
     private GBCEngine engine;
-    private String pluginVersion = "1.1.1";
+    private String pluginVersion = "1.1.2";
 
     // Folia 兼容反射缓存（普通 Bukkit/Spigot/Paper 下为 false）
     private volatile boolean foliaChecked = false;

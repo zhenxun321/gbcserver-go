@@ -50,12 +50,12 @@ import java.util.concurrent.TimeUnit;
 @Plugin(
         id = "gbcplugin",
         name = "GBCPlugin",
-        version = "1.1.1",
+        version = "1.1.2",
         description = "SpongeAPI 7 (MC 1.12.2) plugin for GBC whitelist sync and coupon redemption.",
         authors = {"GBC_Team"}
 )
 public final class GBCSponge7Plugin implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.1";
+    private static final String PLUGIN_VERSION = "1.1.2";
 
     @Inject
     private Logger logger;

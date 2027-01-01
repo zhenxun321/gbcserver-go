@@ -241,6 +241,9 @@
         const ver = [mcVersion, rt.pluginVersion ? `GBC ${rt.pluginVersion}` : ''].filter(Boolean).join(' · ');
         const liveParts = [tr(`在线 · ${rt.onlinePlayers ?? 0} 人`)];
         if (ver) liveParts.push(ver);
+        if (node.pluginUpdateAvailable && node.targetPluginVersion) {
+          liveParts.push(tr(`⚠ 插件可升级至 v${node.targetPluginVersion}`));
+        }
         const remoteIp = rt.lastRemoteIp || rt.remoteIp || '';
         if (remoteIp) liveParts.push(remoteIp);
         if (rt.multiIpConflict ?? rt.ipConflict) liveParts.push(tr('⚠多IP冲突'));

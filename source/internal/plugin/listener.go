@@ -32,6 +32,7 @@ type EndpointStatus struct {
 	LastHandshakeAt int64  `json:"lastHandshakeAt,omitempty"`
 	ReadyAt         int64  `json:"readyAt,omitempty"`
 	ServerVersion   string `json:"serverVersion,omitempty"`
+	PluginVersion   string `json:"pluginVersion,omitempty"`
 }
 
 // AlertEvent 描述单个内网插件端口持续未就绪告警或恢复事件。
@@ -44,11 +45,12 @@ type AlertEvent struct {
 
 // ManagedOptions 配置非阻塞托管模式下插件端口的后台重试、MC 握手超时与告警回调。
 type ManagedOptions struct {
-	RetryInterval    time.Duration
-	AlertAfter       time.Duration
-	HandshakeTimeout time.Duration
-	OnStatusChange   func([]EndpointStatus)
-	OnAlert          func(context.Context, AlertEvent)
+	RetryInterval       time.Duration
+	AlertAfter          time.Duration
+	HandshakeTimeout    time.Duration
+	OnStatusChange      func([]EndpointStatus)
+	OnAlert             func(context.Context, AlertEvent)
+	OnItemCatalogSynced func(serverID string, count int)
 }
 
 // ListenerConfig 配置仅供内网访问的白名单与兑换接口。
@@ -374,14 +376,15 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 			}
 		}
 		return &Handler{
-			Tokens:           tokens,
-			Whitelist:        service,
-			Coupons:          service,
-			Items:            service,
-			ExpectedServerID: strings.TrimSpace(config.ExpectedServerID),
-			ServerValidator:  validator,
-			AllowedPrefixes:  allowedPrefixes,
-			OnMCActivity:     combined,
+			Tokens:              tokens,
+			Whitelist:           service,
+			Coupons:             service,
+			Items:               service,
+			ExpectedServerID:    strings.TrimSpace(config.ExpectedServerID),
+			ServerValidator:     validator,
+			AllowedPrefixes:     allowedPrefixes,
+			OnMCActivity:        combined,
+			OnItemCatalogSynced: opts.OnItemCatalogSynced,
 		}
 	}
 
@@ -474,6 +477,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 			var lastHandshakeAt time.Time
 			var readyAt time.Time
 			var serverVersion string
+			var pluginVersion string
 			alertSent := false
 			isReady := false
 			lastLoggedErr := ""
@@ -517,6 +521,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 					LastHandshakeAt: lastHandshakeMs,
 					ReadyAt:         readyMs,
 					ServerVersion:   serverVersion,
+					PluginVersion:   pluginVersion,
 				})
 				if shouldAlert {
 					log.Printf("[plugin] %s (%s) 持续未就绪已达 %s，触发告警", ep.name, ep.address, alertAfter)
@@ -602,6 +607,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 					LastTriedAt:     now.UnixMilli(),
 					LastHandshakeAt: lastHandshakeMs,
 					ServerVersion:   serverVersion,
+					PluginVersion:   pluginVersion,
 				})
 				log.Printf("%s已开始监听：http://%s（等待 MC 插件握手后就绪）", ep.name, boundAddr)
 
@@ -698,6 +704,9 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 						if act.ServerVersion != "" {
 							serverVersion = act.ServerVersion
 						}
+						if act.PluginVersion != "" {
+							pluginVersion = act.PluginVersion
+						}
 						if act.HeartbeatIntervalSeconds > 0 {
 							currentHandshakeTimeout = effectiveHandshakeTimeout(baseHandshakeTimeout, act.HeartbeatIntervalSeconds)
 						}
@@ -718,6 +727,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 							LastHandshakeAt: lastHandshakeAt.UnixMilli(),
 							ReadyAt:         readyAt.UnixMilli(),
 							ServerVersion:   serverVersion,
+							PluginVersion:   pluginVersion,
 						})
 						if !wasReady {
 							log.Printf("%s已与 MC 插件完成握手并就绪（http://%s）", ep.name, boundAddr)
@@ -754,6 +764,7 @@ func ServeManaged(ctx context.Context, db *sql.DB, config ListenerConfig, opts M
 								LastHandshakeAt: lastHandshakeAt.UnixMilli(),
 								ReadyAt:         readyAt.UnixMilli(),
 								ServerVersion:   serverVersion,
+								PluginVersion:   pluginVersion,
 							})
 						}
 						if !isReady && !alertSent && !failedSince.IsZero() && now.Sub(failedSince) >= alertAfter {

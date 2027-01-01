@@ -14,6 +14,8 @@
             let latestMinecraftShopNameMap = new Map();
             let latestMinecraftCatalogMeta = { source: 'builtin', sourceDetail: '内置静态列表', updatedAt: '', count: 0 };
             let minecraftItemsPromise = null;
+            let latestMinecraftCatalogServerId = '';
+            let minecraftItemsPromiseServerId = '';
             let activeMcPickerInput = null;
             let activeMcPickerIndex = -1;
             let activeMcPickerOptions = [];
@@ -432,7 +434,7 @@
                 updateItemImagePreview(document.getElementById('item-image').value);
                 setItemImageUploadStatus(item ? '当前图片已保存，可选择新文件替换' : '未选择图片，保存时使用默认图片');
                 const selectedServerId = document.getElementById('item-server-id')?.value || '';
-                loadMinecraftItems({ force: Boolean(selectedServerId), serverId: selectedServerId });
+                loadMinecraftItems({ force: selectedServerId !== latestMinecraftCatalogServerId, serverId: selectedServerId });
                 attachMinecraftItemPicker(document.getElementById('item-id'));
 
                 openDialog('item-modal', '#item-name');
@@ -588,7 +590,8 @@
                 return normalized.startsWith('minecraft:') ? `${shortName} (${normalized})` : normalized;
             }
 
-            function applyMinecraftCatalogPayload(data) {
+            function applyMinecraftCatalogPayload(data, serverId = '') {
+                latestMinecraftCatalogServerId = String(serverId || '').trim();
                 const seen = new Set();
                 latestMinecraftItems = (Array.isArray(data?.items) ? data.items : [])
                     .map(normalizeCouponItemId)
@@ -657,11 +660,11 @@
 
             async function loadMinecraftItems({ force = false, serverId = '' } = {}) {
                 const normalizedServerId = String(serverId || '').trim();
-                if (!force && !normalizedServerId && latestMinecraftItems.length) {
+                if (!force && normalizedServerId === latestMinecraftCatalogServerId && latestMinecraftItems.length) {
                     updateMinecraftCatalogBars();
                     return latestMinecraftItems;
                 }
-                if (!force && !normalizedServerId && minecraftItemsPromise) return minecraftItemsPromise;
+                if (!force && minecraftItemsPromise && normalizedServerId === minecraftItemsPromiseServerId) return minecraftItemsPromise;
 
                 const session = getAdminSession();
                 const loader = (async () => {
@@ -677,7 +680,7 @@
                             if (response.ok) {
                                 const data = await response.json();
                                 if (data && data.success) {
-                                    return applyMinecraftCatalogPayload(data);
+                                    return applyMinecraftCatalogPayload(data, normalizedServerId);
                                 }
                             }
                         } catch (error) {
@@ -691,16 +694,20 @@
                         return applyMinecraftCatalogPayload({
                             items: fallbackItems,
                             meta: { source: 'builtin', sourceDetail: '内置静态列表' }
-                        });
+                        }, normalizedServerId);
                     } catch (error) {
                         console.warn('加载内置MC物品列表失败:', error);
-                        return applyMinecraftCatalogPayload({ items: [], meta: { source: 'builtin', sourceDetail: '加载失败' } });
+                        return applyMinecraftCatalogPayload({ items: [], meta: { source: 'builtin', sourceDetail: '加载失败' } }, normalizedServerId);
                     }
                 })().finally(() => {
-                    minecraftItemsPromise = null;
+                    if (minecraftItemsPromise === loader) {
+                        minecraftItemsPromise = null;
+                        minecraftItemsPromiseServerId = '';
+                    }
                 });
 
                 minecraftItemsPromise = loader;
+                minecraftItemsPromiseServerId = normalizedServerId;
                 return loader;
             }
 
@@ -709,6 +716,13 @@
                 if (!session) {
                     showNotification('管理员会话已过期，请重新登录', 'error');
                     return;
+                }
+                if (latestMinecraftCatalogMeta.source === 'plugin') {
+                    const confirmText = window.GBCI18N?.t('当前物品库来自 MC 插件实时同步，手动拉取在线原版列表将覆盖插件同步结果（不含 Mod 物品）。确定继续吗？')
+                        || '当前物品库来自 MC 插件实时同步，手动拉取在线原版列表将覆盖插件同步结果（不含 Mod 物品）。确定继续吗？';
+                    if (!window.confirm(confirmText)) {
+                        return;
+                    }
                 }
                 const buttons = Array.from(document.querySelectorAll('.mc-catalog-sync-btn'));
                 buttons.forEach(btn => {
@@ -728,7 +742,7 @@
                     });
                     const data = await response.json().catch(() => ({}));
                     if (response.ok && data.success) {
-                        applyMinecraftCatalogPayload(data);
+                        applyMinecraftCatalogPayload(data, modalServerId);
                         showNotification(data.message || `物品库已同步，共 ${latestMinecraftItems.length} 项`);
                     } else {
                         showNotification(data.message || '同步物品库失败', 'error');

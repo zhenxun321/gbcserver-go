@@ -943,6 +943,9 @@ func runWebServeWithOptions(args []string, ctx context.Context, ready chan<- str
 	if pluginBridge != nil {
 		pluginBridge.SetAlertHandler(handler.DispatchPluginAlert)
 		pluginBridge.SetUnlockAdminHandler(handler.ClearAllAdminFailures)
+		pluginBridge.SetItemCatalogSyncedHandler(func(string, int) {
+			handler.InvalidateMinecraftItemsCache()
+		})
 	}
 	workers := newWebWorkerCoordinator(handler)
 	if err := workers.Start(ctx); err != nil {

@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -65,6 +66,8 @@ public final class GBCEngine {
 
     private volatile GBCDeliveryLedger ledger;
     private volatile Runnable cancelHeartbeatTask;
+    private volatile boolean itemCatalogSynced = false;
+    private final AtomicBoolean itemCatalogSyncInFlight = new AtomicBoolean(false);
 
     private static final class PendingLogin {
         final String playerName;
@@ -242,6 +245,7 @@ public final class GBCEngine {
 
     public void restartBackgroundTasks() {
         cancelHeartbeat();
+        itemCatalogSynced = false;
         long periodSeconds = heartbeatIntervalSeconds;
         if (whitelistEnabled) {
             cancelHeartbeatTask = platform.runSyncTimer(this::scheduleHeartbeat, periodSeconds, periodSeconds);
@@ -417,6 +421,9 @@ public final class GBCEngine {
                                 ? "已恢复与 Gbcserver-Go 的插件握手。"
                                 : "已与 Gbcserver-Go 完成插件握手。");
                     }
+                    if (!itemCatalogSynced) {
+                        syncItemCatalogAsync();
+                    }
                 } else {
                     serverHandshaked = false;
                     platform.logWarning("插件握手未获服务确认，HTTP " + response.statusCode + "。");
@@ -429,9 +436,13 @@ public final class GBCEngine {
     }
 
     private void syncItemCatalogAsync() {
+        if (!itemCatalogSyncInFlight.compareAndSet(false, true)) {
+            return;
+        }
         final String serverVersion = platform.getServerVersion();
         final List<String> itemList = platform.collectServerItemIds();
         if (itemList == null || itemList.isEmpty()) {
+            itemCatalogSyncInFlight.set(false);
             return;
         }
         platform.runAsync(() -> {
@@ -453,12 +464,15 @@ public final class GBCEngine {
                 HttpResult response = postJson(endpoint, null, null, payload,
                         Math.max(requestTimeoutMillis, 5000), MAX_WHITELIST_RESPONSE_BYTES);
                 if (response.statusCode == 200) {
+                    itemCatalogSynced = true;
                     platform.logInfo("已向 Gbcserver-Go 同步服务端物品库，共 " + items.length() + " 项。");
                 } else {
                     platform.logWarning("同步服务端物品库未获确认，HTTP " + response.statusCode + "。");
                 }
             } catch (Exception exception) {
                 platform.logWarning("同步服务端物品库失败（不影响插件运行）: " + exception.getMessage());
+            } finally {
+                itemCatalogSyncInFlight.set(false);
             }
         });
     }
@@ -491,6 +505,9 @@ public final class GBCEngine {
             if (!serverHandshaked) {
                 serverHandshaked = true;
                 platform.logInfo("已恢复与 Gbcserver-Go 的插件通信。");
+            }
+            if (!itemCatalogSynced) {
+                syncItemCatalogAsync();
             }
             JSONArray rejected = new JSONObject(response.body).optJSONArray("rejectedPlayers");
             if (rejected == null || rejected.length() == 0) {

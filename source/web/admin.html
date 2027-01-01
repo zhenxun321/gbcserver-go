@@ -996,6 +996,13 @@
               </div>
             </div>
           </div>
+          <div class="admin-field wide">
+            <label>MC 插件版本与升级提示（GBCPlugin）</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <span id="pluginVersionStatus" class="admin-muted">MC 插件版本：等待检测...</span>
+              <a id="pluginDownloadLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>下载插件包</a>
+            </div>
+          </div>
           <div class="admin-field"><label for="updateCheckEnabled">自动检测 GitHub 更新</label><select id="updateCheckEnabled" data-key="updateCheckEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
           <div class="admin-field" data-toggle-body="updateCheckEnabled"><label for="updateCheckIntervalHours">自动检测间隔（小时）</label><input id="updateCheckIntervalHours" data-key="updateCheckIntervalHours" type="number" min="1" max="168" placeholder="12"></div>
           <div class="admin-field wide"><label for="updateCheckAPIBase">GitHub API 代理/镜像地址（可选）</label><input id="updateCheckAPIBase" data-key="updateCheckAPIBase" type="text" placeholder="留空默认 https://api.github.com；可填自建代理前缀"></div>

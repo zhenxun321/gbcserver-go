@@ -1069,5 +1069,16 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '正在校验 ${tag} SHA-256...': 'Verifying SHA-256 for ${tag}...',
   '正在解压 ${tag} 主程序...': 'Extracting ${tag} binary...',
   '正在替换主程序至 ${tag}...': 'Replacing binary with ${tag}...',
-  '已替换至 ${tag}，正在重启服务...': 'Replaced with ${tag}, restarting service...'
+  '已替换至 ${tag}，正在重启服务...': 'Replaced with ${tag}, restarting service...',
+  'MC 插件版本与升级提示（GBCPlugin）': 'MC Plugin Version & Upgrade Notice (GBCPlugin)',
+  'MC 插件版本：等待检测...': 'MC Plugin Version: Pending check...',
+  '下载插件包': 'Download Plugin Package',
+  '未知版本': 'Unknown version',
+  '暂未检测到在线 MC 插件（推荐插件版本：v${target}）': 'No online MC plugin detected (Recommended plugin version: v${target})',
+  '暂未检测到在线 MC 插件': 'No online MC plugin detected',
+  '发现 MC 插件新版本：v${target}（当前在线：${connectedText} · 建议下载升级）': 'New MC plugin version available: v${target} (Online: ${connectedText} · Upgrade recommended)',
+  '当前在线 MC 插件：${connectedText}（已是最新 v${target}）': 'Online MC plugin: ${connectedText} (Up to date v${target})',
+  '当前在线 MC 插件：${connectedText}': 'Online MC plugin: ${connectedText}',
+  '当前物品库来自 MC 插件实时同步，手动拉取在线原版列表将覆盖插件同步结果（不含 Mod 物品）。确定继续吗？': 'The current item catalog was synced live from the MC plugin. Fetching the online vanilla list will overwrite it (excluding modded items). Continue?',
+  '⚠ 插件可升级至 v${node.targetPluginVersion}': '⚠ Plugin update available: v${node.targetPluginVersion}'
 };

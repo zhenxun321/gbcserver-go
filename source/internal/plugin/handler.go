@@ -106,6 +106,7 @@ type Handler struct {
 	CurrentProtocol       int
 	MinCompatibleProtocol int
 	OnMCActivity          func(MCActivity)
+	OnItemCatalogSynced   func(serverID string, count int)
 	rateMu                sync.Mutex
 	rateWindows           map[string]couponRateWindow
 	versionWarnMu         sync.Mutex
@@ -625,6 +626,9 @@ func (h *Handler) handleItemsSync(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "reason": "service_unavailable"})
 		return
+	}
+	if h.OnItemCatalogSynced != nil {
+		h.OnItemCatalogSynced(principal.ServerID, count)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": count})
 }

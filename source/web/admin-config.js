@@ -141,6 +141,45 @@
     detailEl.textContent = parts.join(' · ');
   }
 
+  function renderPluginUpdateStatus(update) {
+    const statusEl = document.querySelector('#pluginVersionStatus');
+    const linkEl = document.querySelector('#pluginDownloadLink');
+    if (!statusEl || !update) return;
+    const connected = Array.isArray(update.connectedPlugins) ? update.connectedPlugins : [];
+    const target = String(update.latestPluginVersion || update.bundledPluginVersion || '').trim();
+    const safeURL = sanitizeExternalHTTPSURL(update.pluginAssetUrl || update.releaseUrl);
+    if (linkEl) {
+      if (update.hasPluginUpdate && safeURL) {
+        linkEl.href = safeURL;
+        linkEl.hidden = false;
+      } else {
+        linkEl.removeAttribute('href');
+        linkEl.hidden = true;
+      }
+    }
+    const connectedText = connected.map((item) => {
+      const label = item.serverName || item.serverId || 'MC';
+      const ver = item.pluginVersion ? `v${item.pluginVersion}` : '未知版本';
+      return `${label} ${ver}`;
+    }).join(' / ');
+    if (!connected.length) {
+      statusEl.style.color = '';
+      statusEl.textContent = target
+        ? `暂未检测到在线 MC 插件（推荐插件版本：v${target}）`
+        : '暂未检测到在线 MC 插件';
+      return;
+    }
+    if (update.hasPluginUpdate && target) {
+      statusEl.style.color = 'var(--warning, #f59e0b)';
+      statusEl.textContent = `发现 MC 插件新版本：v${target}（当前在线：${connectedText} · 建议下载升级）`;
+      return;
+    }
+    statusEl.style.color = '';
+    statusEl.textContent = target
+      ? `当前在线 MC 插件：${connectedText}（已是最新 v${target}）`
+      : `当前在线 MC 插件：${connectedText}`;
+  }
+
   function renderUpdateStatus(update) {
     latestUpdateInfo = update || null;
     const statusEl = document.querySelector('#updateCheckStatus');
@@ -148,6 +187,7 @@
     const applyBtn = document.querySelector('#applyUpdateNowButton');
     if (!statusEl || !update) return;
     renderUpdateProgress(update);
+    renderPluginUpdateStatus(update);
     const current = update.currentVersion ? `v${update.currentVersion}` : '当前版本';
     if (linkEl) {
       const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
@@ -1376,6 +1416,7 @@
       const metaParts = [addrText];
       if (timeText) metaParts.push(timeText);
       if (item.serverVersion) metaParts.push(item.serverVersion);
+      if (item.pluginVersion) metaParts.push(`GBCPlugin v${item.pluginVersion}`);
       metaParts.forEach((part, idx) => {
         if (idx > 0) meta.append(document.createTextNode(' · '));
         const span = document.createElement('span');

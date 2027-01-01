@@ -58,7 +58,7 @@ import java.util.function.Consumer;
  */
 @Mod("gbcplugin")
 public final class GBCNeoForge1211Mod implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.1";
+    private static final String PLUGIN_VERSION = "1.1.2";
     private static final Logger LOGGER = LoggerFactory.getLogger("GBCPlugin");
     private static final ConfigurationTask.Type WHITELIST_TASK_TYPE =
             new ConfigurationTask.Type(ResourceLocation.fromNamespaceAndPath("gbcplugin", "whitelist_check"));

@@ -19,18 +19,20 @@ func (s *Server) serverStore() store.ServerStore {
 }
 
 type adminServerView struct {
-	ServerID       string             `json:"serverId"`
-	Name           string             `json:"name"`
-	Description    string             `json:"description"`
-	Enabled        bool               `json:"enabled"`
-	SortOrder      int                `json:"sortOrder"`
-	IsDefault      bool               `json:"isDefault"`
-	AllowedCIDRs   string             `json:"allowedCidrs"`
-	CreatedAt      int64              `json:"createdAt"`
-	UpdatedAt      int64              `json:"updatedAt"`
-	TokenCount     int                `json:"tokenCount"`
-	HasItemCatalog bool               `json:"hasItemCatalog"`
-	Node           *plugin.NodeStatus `json:"node,omitempty"`
+	ServerID              string             `json:"serverId"`
+	Name                  string             `json:"name"`
+	Description           string             `json:"description"`
+	Enabled               bool               `json:"enabled"`
+	SortOrder             int                `json:"sortOrder"`
+	IsDefault             bool               `json:"isDefault"`
+	AllowedCIDRs          string             `json:"allowedCidrs"`
+	CreatedAt             int64              `json:"createdAt"`
+	UpdatedAt             int64              `json:"updatedAt"`
+	TokenCount            int                `json:"tokenCount"`
+	HasItemCatalog        bool               `json:"hasItemCatalog"`
+	Node                  *plugin.NodeStatus `json:"node,omitempty"`
+	PluginUpdateAvailable bool               `json:"pluginUpdateAvailable,omitempty"`
+	TargetPluginVersion   string             `json:"targetPluginVersion,omitempty"`
 }
 
 func (s *Server) listAdminServerViews(ctx context.Context) ([]adminServerView, string, error) {
@@ -72,24 +74,33 @@ func (s *Server) listAdminServerViews(ctx context.Context) ([]adminServerView, s
 		nodeByID[n.ServerID] = n
 	}
 
+	s.updateMu.Lock()
+	cachedLatestPluginVer := s.updateStatus.LatestPluginVersion
+	s.updateMu.Unlock()
+	targetPluginVer := s.targetPluginVersion(cachedLatestPluginVer)
+
 	views := make([]adminServerView, 0, len(records))
 	for _, rec := range records {
 		view := adminServerView{
-			ServerID:       rec.ServerID,
-			Name:           rec.Name,
-			Description:    rec.Description,
-			Enabled:        rec.Enabled,
-			SortOrder:      rec.SortOrder,
-			IsDefault:      rec.ServerID == defaultID,
-			AllowedCIDRs:   rec.AllowedCIDRs,
-			CreatedAt:      rec.CreatedAt,
-			UpdatedAt:      rec.UpdatedAt,
-			TokenCount:     tokenCounts[rec.ServerID],
-			HasItemCatalog: catalogSet[rec.ServerID],
+			ServerID:            rec.ServerID,
+			Name:                rec.Name,
+			Description:         rec.Description,
+			Enabled:             rec.Enabled,
+			SortOrder:           rec.SortOrder,
+			IsDefault:           rec.ServerID == defaultID,
+			AllowedCIDRs:        rec.AllowedCIDRs,
+			CreatedAt:           rec.CreatedAt,
+			UpdatedAt:           rec.UpdatedAt,
+			TokenCount:          tokenCounts[rec.ServerID],
+			HasItemCatalog:      catalogSet[rec.ServerID],
+			TargetPluginVersion: targetPluginVer,
 		}
 		if n, ok := nodeByID[rec.ServerID]; ok {
 			copied := n
 			view.Node = &copied
+			if n.PluginVersion != "" && targetPluginVer != "" && CompareSemver(targetPluginVer, n.PluginVersion) > 0 {
+				view.PluginUpdateAvailable = true
+			}
 		}
 		views = append(views, view)
 	}

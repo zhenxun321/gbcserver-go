@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit;
  * GBCPlugin Fabric 1.21.1 独立发行版（Java 21）。
  */
 public final class GBCFabric1211Mod implements DedicatedServerModInitializer, GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.1";
+    private static final String PLUGIN_VERSION = "1.1.2";
     private static final Logger LOGGER = LoggerFactory.getLogger("GBCPlugin");
     private static volatile GBCFabric1211Mod activeInstance;
 

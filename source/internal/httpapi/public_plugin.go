@@ -77,6 +77,9 @@ func (s *Server) initPublicPluginHandler() {
 				s.pluginNodes.Record(activity)
 			}
 		},
+		OnItemCatalogSynced: func(string, int) {
+			s.InvalidateMinecraftItemsCache()
+		},
 	}
 }
 

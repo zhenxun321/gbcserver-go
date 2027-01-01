@@ -123,12 +123,13 @@ func (c *Coordinator) Running() bool {
 
 // RuntimeBridge 负责在 Web 服务、插件监听服务与 CLI 控制面之间安全传递运行时状态与回调。
 type RuntimeBridge struct {
-	mu                sync.RWMutex
-	statuses          []plugin.EndpointStatus
-	alertFn           func(context.Context, plugin.AlertEvent)
-	onLogConfigChange func(logging.Config)
-	nodeTracker       *plugin.NodeTracker
-	unlockAdminFn     func() int
+	mu                  sync.RWMutex
+	statuses            []plugin.EndpointStatus
+	alertFn             func(context.Context, plugin.AlertEvent)
+	onLogConfigChange   func(logging.Config)
+	nodeTracker         *plugin.NodeTracker
+	unlockAdminFn       func() int
+	itemCatalogSyncedFn func(string, int)
 }
 
 // NewRuntimeBridge 创建一个带节点跟踪器与日志热更新回调的运行时桥接器。
@@ -227,4 +228,27 @@ func (b *RuntimeBridge) UnlockAdmin() int {
 		return 0
 	}
 	return fn()
+}
+
+// SetItemCatalogSyncedHandler 注册插件上报物品库成功后的缓存失效回调。
+func (b *RuntimeBridge) SetItemCatalogSyncedHandler(fn func(string, int)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.itemCatalogSyncedFn = fn
+	b.mu.Unlock()
+}
+
+// NotifyItemCatalogSynced 通知 Web 层立即刷新物品库缓存。
+func (b *RuntimeBridge) NotifyItemCatalogSynced(serverID string, count int) {
+	if b == nil {
+		return
+	}
+	b.mu.RLock()
+	fn := b.itemCatalogSyncedFn
+	b.mu.RUnlock()
+	if fn != nil {
+		fn(serverID, count)
+	}
 }

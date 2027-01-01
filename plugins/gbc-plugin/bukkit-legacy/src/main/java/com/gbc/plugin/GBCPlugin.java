@@ -40,7 +40,7 @@ import java.util.logging.Level;
  */
 public final class GBCPlugin extends JavaPlugin implements Listener, GBCPlatform {
     private GBCEngine engine;
-    private String pluginVersion = "1.1.1";
+    private String pluginVersion = "1.1.2";
 
     @Override
     public void onEnable() {

@@ -34,13 +34,17 @@ type ReleaseAsset struct {
 	Size               int64  `json:"size"`
 }
 
-// MatchResult 描述当前运行平台匹配到的 Release 资产信息。
+// MatchResult 描述当前运行平台匹配到的 Release 资产信息及独立插件包信息。
 type MatchResult struct {
-	Target      string
-	AssetName   string
-	AssetURL    string
-	AssetSize   int64
-	ChecksumURL string
+	Target          string
+	AssetName       string
+	AssetURL        string
+	AssetSize       int64
+	ChecksumURL     string
+	PluginVersion   string
+	PluginAssetName string
+	PluginAssetURL  string
+	PluginAssetSize int64
 }
 
 // ApplyResult 描述一次手动更新落地的结果。
@@ -113,7 +117,7 @@ func ExpectedBinaryName(goos string) string {
 	return "gbcserver"
 }
 
-// MatchReleaseAssets 从 GitHub Release 资产列表中匹配当前平台 ZIP 与 SHA256SUMS.txt。
+// MatchReleaseAssets 从 GitHub Release 资产列表中匹配当前平台 ZIP、SHA256SUMS.txt 与独立 GBCPlugin 插件包。
 func MatchReleaseAssets(assets []ReleaseAsset, target string) MatchResult {
 	if strings.TrimSpace(target) == "" {
 		target = CurrentPlatformTarget()
@@ -131,13 +135,58 @@ func MatchReleaseAssets(assets []ReleaseAsset, target string) MatchResult {
 			res.AssetSize = asset.Size
 		} else if name == ChecksumAssetName && dlURL != "" {
 			res.ChecksumURL = dlURL
+		} else if ver := parsePluginArchiveVersion(name); ver != "" && dlURL != "" && (res.PluginAssetURL == "" || comparePluginSemver(ver, res.PluginVersion) > 0) {
+			res.PluginVersion = ver
+			res.PluginAssetName = name
+			res.PluginAssetURL = dlURL
+			res.PluginAssetSize = asset.Size
 		}
 	}
 	return res
 }
 
+func comparePluginSemver(a, b string) int {
+	pa := strings.Split(strings.TrimPrefix(strings.TrimSpace(a), "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(strings.TrimSpace(b), "v"), ".")
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		var va, vb int
+		if i < len(pa) {
+			_, _ = fmt.Sscanf(pa[i], "%d", &va)
+		}
+		if i < len(pb) {
+			_, _ = fmt.Sscanf(pb[i], "%d", &vb)
+		}
+		if va != vb {
+			if va > vb {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
+func parsePluginArchiveVersion(assetName string) string {
+	const (
+		prefix = "GBCPlugin-v"
+		suffix = ".zip"
+	)
+	if !strings.HasPrefix(assetName, prefix) || !strings.HasSuffix(assetName, suffix) {
+		return ""
+	}
+	ver := strings.TrimSpace(assetName[len(prefix) : len(assetName)-len(suffix)])
+	if ver == "" || strings.ContainsAny(ver, " /\\\t\r\n") {
+		return ""
+	}
+	return ver
+}
+
 // RewriteMirrorDownloadURL 当用户配置了前缀型 GitHub 代理（如 https://mirror.example.com/https://api.github.com）
-// 时，为 GitHub Release 资产与校验文件链接自动补齐相同的代理前缀；普通直连或仅反代 API 域名的配置保持原样。
+// 时，为 GitHub Release 资产、校验文件与 raw.githubusercontent.com 链接自动补齐相同的代理前缀；普通直连或仅反代 API 域名的配置保持原样。
 func RewriteMirrorDownloadURL(rawURL, apiBase string) string {
 	trimmedURL := strings.TrimSpace(rawURL)
 	trimmedBase := strings.TrimSpace(apiBase)
@@ -162,7 +211,10 @@ func RewriteMirrorDownloadURL(rawURL, apiBase string) string {
 	if strings.HasPrefix(lowerURL, strings.ToLower(prefix)) {
 		return trimmedURL
 	}
-	if strings.HasPrefix(lowerURL, "https://github.com/") || strings.HasPrefix(lowerURL, "http://github.com/") {
+	if strings.HasPrefix(lowerURL, "https://github.com/") ||
+		strings.HasPrefix(lowerURL, "http://github.com/") ||
+		strings.HasPrefix(lowerURL, "https://raw.githubusercontent.com/") ||
+		strings.HasPrefix(lowerURL, "http://raw.githubusercontent.com/") {
 		return prefix + trimmedURL
 	}
 	return trimmedURL

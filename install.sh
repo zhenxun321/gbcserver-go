@@ -115,7 +115,7 @@ GBC Server (gbcserver-go) 交互式与无人值守安装脚本
   -y, --yes             无人值守模式；直接使用默认值或已传入参数，不弹出交互提示。
   --non-interactive     同 --yes。
   --lang <zh|en>        指定安装提示语言（默认自动检测系统语言环境）。
-  --version <tag>       安装指定发布版本（如 v1.2.5）。默认安装最新正式版。
+  --version <tag>       安装指定发布版本（如 v1.2.6）。默认安装最新正式版。
   --mirror <url>        GitHub 下载代理前缀（如 https://gh-proxy.com/）。
   --install-dir <dir>   主程序、文档与 GBCPlugin 插件安装目录。
                         默认：root 为 /opt/gbcserver，普通用户为 $HOME/.local/share/gbcserver。
@@ -148,7 +148,7 @@ Options:
   -y, --yes             Non-interactive mode; accept defaults / passed flags without prompts.
   --non-interactive     Alias for --yes.
   --lang <zh|en>        Set installer prompt language (auto-detected from system locale by default).
-  --version <tag>       Install a specific release tag (e.g. v1.2.5). Default: latest release.
+  --version <tag>       Install a specific release tag (e.g. v1.2.6). Default: latest release.
   --mirror <url>        GitHub download proxy prefix (e.g. https://gh-proxy.com/).
   --install-dir <dir>   Directory for extracted binary, docs, and GBCPlugin JAR.
                         Default: /opt/gbcserver (root) or $HOME/.local/share/gbcserver (user).
@@ -475,7 +475,7 @@ run_interactive_wizard() {
 
     # 1. Release version
     _def_ver="${VERSION:-latest}"
-    prompt_input "$(t '安装版本（留空或输入 latest 获取最新正式版，例如 v1.2.5）' 'Release version (latest or tag like v1.2.5)')" "$_def_ver"
+    prompt_input "$(t '安装版本（留空或输入 latest 获取最新正式版，例如 v1.2.6）' 'Release version (latest or tag like v1.2.6)')" "$_def_ver"
     if [ "$PROMPT_RESULT" = "latest" ]; then
         VERSION=""
     else

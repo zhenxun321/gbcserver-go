@@ -2,7 +2,7 @@
 # Interactive (default in an interactive terminal):
 #   irm https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.ps1 | iex
 # Unattended (local script):
-#   .\install.ps1 -Yes -Version v1.2.5 -HttpPort 8080 -Start
+#   .\install.ps1 -Yes -Version v1.2.6 -HttpPort 8080 -Start
 # Unattended (via irm | iex using environment variables):
 #   $env:GBC_NONINTERACTIVE='1'; $env:GBC_HTTP_PORT='8080'; $env:GBC_START='1'; irm https://raw.githubusercontent.com/zhenxun321/gbcserver-go/main/install.ps1 | iex
 
@@ -122,7 +122,7 @@ GBC Server (gbcserver-go) Windows 交互式与无人值守安装脚本
   -Yes                无人值守模式；直接使用默认值或已传入参数，不弹出交互提示。
   -NonInteractive     同 -Yes。
   -Lang <zh|en>       指定安装提示语言（默认自动检测 Windows 系统语言）。
-  -Version <tag>      安装指定发布版本（如 v1.2.5）。默认安装最新正式版。
+  -Version <tag>      安装指定发布版本（如 v1.2.6）。默认安装最新正式版。
   -Mirror <url>       GitHub 下载代理前缀（如 https://gh-proxy.com/）。
   -InstallDir <dir>   程序安装目录。默认：%LOCALAPPDATA%\gbcserver
   -DataDir <dir>      自定义运行数据目录（用于 httpport/start/autostart）。
@@ -152,7 +152,7 @@ Options:
   -Yes                Non-interactive mode; accept defaults / passed options without prompts.
   -NonInteractive     Alias for -Yes.
   -Lang <zh|en>       Set installer prompt language (auto-detected from Windows locale by default).
-  -Version <tag>      Install a specific release tag (e.g. v1.2.5). Default: latest release.
+  -Version <tag>      Install a specific release tag (e.g. v1.2.6). Default: latest release.
   -Mirror <url>       GitHub download proxy prefix (e.g. https://gh-proxy.com/).
   -InstallDir <dir>   Target installation directory. Default: %LOCALAPPDATA%\gbcserver
   -DataDir <dir>      Custom runtime data directory (passed to httpport/start/autostart).
@@ -393,7 +393,7 @@ if (-not $Uninstall -and -not $NonInteractive -and (Test-InteractiveHost)) {
 
     if (-not $Uninstall) {
         $verDef = if ([string]::IsNullOrWhiteSpace($Version)) { 'latest' } else { $Version }
-        $verIn = Read-InputWithDefault -Prompt (T '安装版本（留空或输入 latest 获取最新正式版，例如 v1.2.5）' 'Release version (latest or tag like v1.2.5)') -DefaultValue $verDef
+        $verIn = Read-InputWithDefault -Prompt (T '安装版本（留空或输入 latest 获取最新正式版，例如 v1.2.6）' 'Release version (latest or tag like v1.2.6)') -DefaultValue $verDef
         $Version = if ($verIn -eq 'latest') { '' } else { $verIn }
 
         $mirrorDef = if ([string]::IsNullOrWhiteSpace($Mirror)) { 'none' } else { $Mirror }

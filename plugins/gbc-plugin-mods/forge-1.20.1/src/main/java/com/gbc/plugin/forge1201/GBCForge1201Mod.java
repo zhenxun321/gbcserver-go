@@ -56,7 +56,7 @@ import java.util.concurrent.TimeUnit;
  */
 @Mod("gbcplugin")
 public final class GBCForge1201Mod implements GBCPlatform {
-    private static final String PLUGIN_VERSION = "1.1.1";
+    private static final String PLUGIN_VERSION = "1.1.2";
     private static final Logger LOGGER = LoggerFactory.getLogger("GBCPlugin");
 
     private final Path configDir = FMLPaths.CONFIGDIR.get().resolve("gbcplugin");

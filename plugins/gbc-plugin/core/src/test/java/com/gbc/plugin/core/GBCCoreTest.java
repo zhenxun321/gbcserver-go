@@ -123,7 +123,7 @@ public class GBCCoreTest {
         final java.util.List<Runnable> scheduledTimers = new java.util.ArrayList<>();
 
         GBCPlatform stub = new GBCPlatform() {
-            @Override public String getPluginVersion() { return "1.1.1"; }
+            @Override public String getPluginVersion() { return "1.1.2"; }
             @Override public String getServerVersion() { return "Test 1.21.1"; }
             @Override public Path getDataDir() { return dir; }
             @Override public GBCModels.ConfigValues loadConfig() { return currentConfig.get(); }
@@ -187,5 +187,92 @@ public class GBCCoreTest {
         assertTrue(vanillaWhitelistOn.get());
         assertFalse(engine.isManagedVanillaWhitelistCommand("/whitelist on"));
         assertFalse(engine.isManagedVanillaWhitelistCommand("minecraft:whitelist list"));
+    }
+
+    @Test
+    public void testItemCatalogSyncRetriesOnHandshakeAndHeartbeatRecovery() throws Exception {
+        Path dir = tempFolder.newFolder("catalog-retry").toPath();
+        final java.util.concurrent.atomic.AtomicInteger syncAttempts = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean allowSyncSuccess = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.List<Runnable> scheduledTimers = new java.util.ArrayList<>();
+
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/handshake", exchange -> {
+            byte[] body = "{\"success\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (java.io.OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.createContext("/heartbeat", exchange -> {
+            byte[] body = "{\"success\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (java.io.OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.createContext("/items/sync", exchange -> {
+            syncAttempts.incrementAndGet();
+            int status = allowSyncSuccess.get() ? 200 : 503;
+            byte[] body = (status == 200 ? "{\"success\":true}" : "{\"success\":false}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            try (java.io.OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            GBCModels.ConfigValues cfg = new GBCModels.ConfigValues(
+                    false, true, baseUrl, "tok_retry_123", 3L, 2304, 30L);
+            GBCPlatform stub = new GBCPlatform() {
+                @Override public String getPluginVersion() { return "1.1.2"; }
+                @Override public String getServerVersion() { return "Test 1.21.1"; }
+                @Override public Path getDataDir() { return dir; }
+                @Override public GBCModels.ConfigValues loadConfig() { return cfg; }
+                @Override public void logInfo(String message) {}
+                @Override public void logWarning(String message) {}
+                @Override public void logSevere(String message, Throwable error) {}
+                @Override public void runAsync(Runnable task) { task.run(); }
+                @Override public void runSync(Runnable task) { task.run(); }
+                @Override public void runPlayerTask(UUID playerId, Runnable task) { task.run(); }
+                @Override public Runnable runSyncTimer(Runnable task, long delaySeconds, long periodSeconds) {
+                    scheduledTimers.add(task);
+                    return () -> {};
+                }
+                @Override public boolean isPlayerOnline(UUID playerId) { return false; }
+                @Override public List<GBCModels.OnlinePlayer> getOnlinePlayers() { return Collections.emptyList(); }
+                @Override public void sendPlayerMessage(UUID playerId, String message) {}
+                @Override public void kickPlayer(UUID playerId, String reason) {}
+                @Override public List<String> collectServerItemIds() {
+                    return java.util.Arrays.asList("minecraft:stone", "custom:ruby");
+                }
+                @Override public boolean disableVanillaWhitelist() { return false; }
+                @Override public boolean deliverItemRewards(UUID playerId, List<GBCModels.ItemReward> rewards) { return true; }
+            };
+
+            GBCEngine engine = new GBCEngine(stub);
+            assertNull(engine.start());
+            int afterStart = syncAttempts.get();
+            assertTrue("initial sync should be attempted", afterStart >= 1);
+
+            // Allow sync to succeed, then trigger heartbeat timer: should retry once and then stop retrying.
+            allowSyncSuccess.set(true);
+            assertFalse(scheduledTimers.isEmpty());
+            scheduledTimers.get(scheduledTimers.size() - 1).run();
+            int afterRecovery = syncAttempts.get();
+            assertEquals("heartbeat recovery should retry failed item sync", afterStart + 1, afterRecovery);
+
+            // Subsequent heartbeat should not re-sync once succeeded.
+            scheduledTimers.get(scheduledTimers.size() - 1).run();
+            assertEquals("already-synced catalog should not re-sync on subsequent heartbeats", afterRecovery, syncAttempts.get());
+        } finally {
+            server.stop(0);
+        }
     }
 }
