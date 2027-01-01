@@ -179,3 +179,90 @@ func TestCanReplaceExecutable(t *testing.T) {
 		t.Fatalf("expected non-existent directory to return false")
 	}
 }
+
+func TestDownloadAndApplyUpdateWithProgressAndStagingCleanup(t *testing.T) {
+	binName := ExpectedBinaryName(runtime.GOOS)
+	newBinContent := bytes.Repeat([]byte("GBCSERVER_V125_"), 2048)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w, err := zw.Create(binName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(newBinContent); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := zipBuf.Bytes()
+	sumBytes := sha256.Sum256(zipBytes)
+	validHash := hex.EncodeToString(sumBytes[:])
+
+	target := CurrentPlatformTarget()
+	assetName := ExpectedAssetName(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  %s\n", validHash, assetName)
+		case "/" + assetName:
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	fakeExe := filepath.Join(workDir, binName)
+	if err := os.WriteFile(fakeExe, []byte("OLD"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stagingDir := filepath.Join(workDir, ".update-staging")
+	staleDir := filepath.Join(stagingDir, ".gbcserver-update-stale")
+	if err := os.MkdirAll(staleDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "leftover.tmp"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	match := MatchReleaseAssets([]ReleaseAsset{
+		{Name: assetName, BrowserDownloadURL: srv.URL + "/" + assetName, Size: int64(len(zipBytes))},
+		{Name: ChecksumAssetName, BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt", Size: 128},
+	}, target)
+
+	var events []UpdateProgress
+	_, err = DownloadAndApplyUpdateWithProgress(context.Background(), srv.Client(), match, stagingDir, fakeExe, "test-agent", func(p UpdateProgress) {
+		events = append(events, p)
+	})
+	if err != nil {
+		t.Fatalf("DownloadAndApplyUpdateWithProgress failed: %v", err)
+	}
+	seen := map[string]bool{}
+	var maxDownloaded int64
+	for _, ev := range events {
+		seen[ev.Stage] = true
+		if ev.DownloadedBytes > maxDownloaded {
+			maxDownloaded = ev.DownloadedBytes
+		}
+	}
+	for _, stage := range []string{"checksum", "downloading", "verifying", "extracting", "replacing"} {
+		if !seen[stage] {
+			t.Fatalf("expected progress stage %q to be reported, events=%+v", stage, events)
+		}
+	}
+	if maxDownloaded != int64(len(zipBytes)) {
+		t.Fatalf("expected maxDownloaded=%d, got %d", len(zipBytes), maxDownloaded)
+	}
+	if _, statErr := os.Stat(stagingDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected empty stagingDir to be removed after update, err=%v", statErr)
+	}
+	if !cleanupFileWithRetry(fakeExe+".old", nil) {
+		t.Fatalf("expected cleanupFileWithRetry to remove .old binary")
+	}
+	if _, statErr := os.Stat(fakeExe + ".old"); !os.IsNotExist(statErr) {
+		t.Fatalf("expected .old binary to be removed, err=%v", statErr)
+	}
+}

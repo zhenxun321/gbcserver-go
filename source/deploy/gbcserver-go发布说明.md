@@ -1,4 +1,4 @@
-# Gbcserver-Go v1.2.4
+# Gbcserver-Go v1.2.5
 
 Gbcserver-Go 为 Minecraft Java 服务器提供玩家登录、签到、商城、状态监控、管理页面和插件接口。
 
@@ -6,13 +6,15 @@ Gbcserver-Go provides player login, daily check-ins, a shop, status monitoring, 
 
 ## 更新日志
 
-- [游戏插件 `GBCPlugin v1.1.1`] **白名单强制接管原版白名单**：当 `modules.whitelist.enabled: true` 且插件启动成功时，全 9 个发行版（Bukkit / Bukkit-Legacy / Folia / Sponge API 7·8·14 / Fabric 1.20.1·1.21.1 / Forge 1.20.1 / NeoForge 1.21.1）在启动、`/gbc reload` 与心跳巡检阶段自动关闭游戏自带白名单，并在运行期拦截玩家与控制台执行的 `/whitelist`（含 `/minecraft:whitelist`）命令，彻底消除与原版 `white-list=true` 双重拦截冲突；配置无效启动失败或关闭 `modules.whitelist.enabled` 时不触碰原版白名单。
-- [发布与打包] **插件与主程序部署包解耦**：23 个平台部署包 `gbcserver-<系统>-<架构>.zip` 不再重复内置游戏插件，仅保留主程序与服务端文档；统一插件 9 个发行版 JAR 与 `插件说明.md` 改为独立发布为 `GBCPlugin-v1.1.1.zip` 并统一纳入 `SHA256SUMS.txt` 校验清单，大幅缩减主程序部署包体积。
+- [玩家端公告升级] **多条自定义公告与可控显示范围**：公告系统由单条升级为支持最多 20 条自定义公告，支持逐条启用/停用、置顶优先排序、上下调序、公告级别（普通通知/更新喜讯/重要提醒/紧急公告）与定时生效窗口；默认仅在玩家登录后显示（`logged_in`），管理员可按单条公告自定义为全部页面显示（`all`，如紧急维护公告在未登录登录页同步展示），并支持逐条独立的已读状态追踪及旧版单条公告配置的自动兼容迁移。
+- [管理控制台重构] **大型配置模块独立侧边栏分页**：将原先集中在「运行配置」中的高频大模块拆分为独立侧边栏入口——**公告管理**、**邮件服务**、**状态与告警**、**安全中心**、**备份与运维**，原「运行配置」精简聚焦于基础服务参数、积分商城开关、线路端口 Webhook 与内网插件接口；各分页共享统一表单状态，切换不丢未保存修改，并补齐完整中英文 I18N 翻译。
+- [在线更新体验与清理修复] **实时下载进度与旧文件自动清理**：在线一键更新与 `gbcserver update` 命令行新增分阶段与实时字节/百分比/下载速度上报，管理端「备份与运维」新增可视化进度条并将轮询超时与后端 5 分钟下载窗口对齐；修复 Windows 自重启时旧进程短时占用导致 `.old` 旧主程序残留的问题（新进程启动后自动后台退避重试删除），并同步清理 `.update-staging` 历史残留与空目录。
 
 ## Changelog
 
-- [Minecraft Plugin `GBCPlugin v1.1.1`] **Mandatory Vanilla Whitelist Takeover**: When `modules.whitelist.enabled: true` and the plugin starts with valid configuration, all 9 editions (Bukkit / Bukkit-Legacy / Folia / Sponge API 7·8·14 / Fabric 1.20.1·1.21.1 / Forge 1.20.1 / NeoForge 1.21.1) automatically disable Minecraft's built-in whitelist on startup, `/gbc reload`, and periodic heartbeat checks, and block `/whitelist` (including `/minecraft:whitelist`) commands from players and console to eliminate double-whitelist conflicts. Vanilla whitelist remains untouched when startup validation fails or `modules.whitelist.enabled` is `false`.
-- [Packaging & Release] **Standalone Plugin Archive**: The 23 platform archives (`gbcserver-<system>-<architecture>.zip`) no longer bundle Minecraft plugin JARs and now contain only the main binary and server guides. All 9 `GBCPlugin` JAR editions and `插件说明.md` are packaged into a dedicated `GBCPlugin-v1.1.1.zip` archive and included in `SHA256SUMS.txt`.
+- [Player Announcements] **Multiple Custom Announcements & Configurable Display Scope**: Upgraded from a single popup announcement to up to 20 custom announcements with per-item enable/disable, pinning, manual ordering, severity levels (`info` / `success` / `warning` / `danger`), and scheduled start/end visibility windows. Announcements default to logged-in players only (`logged_in`), with per-item admin override to show on all pages including the login screen (`all`, e.g., urgent maintenance), per-item read tracking, and automatic read-only compatibility for legacy single-announcement settings.
+- [Admin Console] **Dedicated Sidebar Sections for Major Config Modules**: Split major configuration groups out of the monolithic Runtime Config page into dedicated sidebar entries—**Announcements**, **Mail Service**, **Status & Alerts**, **Security Center**, and **Backup & Ops**—leaving **Runtime Config** focused on core service parameters, Points Shop toggle, Route Port Webhook, and internal plugin settings. Tabs share unified form state so switching never discards unsaved edits, with full bilingual Chinese/English I18N coverage.
+- [Self-Updater Progress & Cleanup] **Live Download Progress & Reliable Old-File Cleanup**: Added staged progress reporting (downloaded bytes, total size, percentage, and speed) to both the web self-updater (with a live progress bar and aligned 6-minute polling timeout) and the `gbcserver update` CLI. Fixed Windows `.old` binary leftovers caused by parent-process exit race conditions via background backoff retries on startup, and automatically removes stale/empty `.update-staging` directories.
 
 ## 安装与启动
 

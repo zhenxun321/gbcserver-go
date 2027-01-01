@@ -5,7 +5,7 @@
     'statusAlertEmail', 'statusAlertWebhookOutageBody', 'statusAlertWebhookRecoveryBody',
     'statusServers', 'statusAPIs',
     'trustedProxies', 'pluginAllowedCIDRs', 'ipBlacklist', 'ipWhitelist', 'httpListenHost', 'httpsRedirectHost', 'updateCheckAPIBase', 'dbBackupDir',
-    'announcementTitle', 'announcementContent', 'announcementStartAt', 'announcementEndAt'
+    'announcements'
   ]);
   const readOnlyPathConfigKeys = new Set(['staticDir', 'avatarDir', 'tlsCertFile', 'tlsKeyFile']);
   let loadedAdminUsername = '';
@@ -68,6 +68,78 @@
   }
 
   let latestUpdateInfo = null;
+  let updateResumePollTimer = null;
+
+  function formatUpdateBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    if (n < 1024) return `${Math.round(n)} B`;
+    const units = ['KB', 'MB', 'GB'];
+    let value = n / 1024;
+    for (let i = 0; i < units.length; i += 1) {
+      if (value < 1024 || i === units.length - 1) {
+        return `${value.toFixed(1)} ${units[i]}`;
+      }
+      value /= 1024;
+    }
+    return `${n} B`;
+  }
+
+  function formatUpdateStageLabel(stage) {
+    const map = {
+      checksum: '正在获取校验文件',
+      downloading: '正在下载更新包',
+      verifying: '正在校验 SHA-256',
+      extracting: '正在解压主程序',
+      replacing: '正在替换主程序',
+      restarting: '正在重启服务',
+      failed: '更新失败'
+    };
+    return map[String(stage || '').toLowerCase()] || '处理中';
+  }
+
+  function renderUpdateProgress(update) {
+    const wrap = document.querySelector('#updateProgressWrap');
+    const track = document.querySelector('#updateProgressTrack');
+    const bar = document.querySelector('#updateProgressBar');
+    const stageEl = document.querySelector('#updateProgressStage');
+    const detailEl = document.querySelector('#updateProgressDetail');
+    if (!wrap || !track || !bar || !stageEl || !detailEl) return;
+    const stage = String(update?.updateStage || '').toLowerCase();
+    const active = Boolean(update?.updating || stage === 'restarting');
+    wrap.hidden = !active;
+    if (!active) return;
+
+    stageEl.textContent = formatUpdateStageLabel(stage);
+    const downloaded = Number(update?.downloadedBytes || 0);
+    const total = Number(update?.totalBytes || 0);
+    const speed = Number(update?.bytesPerSecond || 0);
+    const rawPercent = typeof update?.progressPercent === 'number' ? update.progressPercent : -1;
+    const indeterminate = stage === 'checksum' || (stage === 'downloading' && (total <= 0 || rawPercent < 0));
+
+    track.classList.toggle('is-indeterminate', indeterminate);
+    if (indeterminate) {
+      bar.style.width = '';
+      track.removeAttribute('aria-valuenow');
+      const parts = [];
+      if (downloaded > 0) parts.push(formatUpdateBytes(downloaded));
+      if (speed > 0) parts.push(`${formatUpdateBytes(speed)}/s`);
+      detailEl.textContent = parts.join(' · ') || '...';
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(rawPercent)));
+    bar.style.width = `${pct}%`;
+    track.setAttribute('aria-valuenow', String(pct));
+    const parts = [];
+    if (total > 0) {
+      parts.push(`${formatUpdateBytes(downloaded)} / ${formatUpdateBytes(total)}`);
+    }
+    parts.push(`${pct}%`);
+    if (stage === 'downloading' && speed > 0) {
+      parts.push(`${formatUpdateBytes(speed)}/s`);
+    }
+    detailEl.textContent = parts.join(' · ');
+  }
 
   function renderUpdateStatus(update) {
     latestUpdateInfo = update || null;
@@ -75,6 +147,7 @@
     const linkEl = document.querySelector('#updateReleaseLink');
     const applyBtn = document.querySelector('#applyUpdateNowButton');
     if (!statusEl || !update) return;
+    renderUpdateProgress(update);
     const current = update.currentVersion ? `v${update.currentVersion}` : '当前版本';
     if (linkEl) {
       const safeURL = sanitizeExternalHTTPSURL(update.releaseUrl);
@@ -779,6 +852,301 @@
     target.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  const MAX_ANNOUNCEMENTS = 20;
+  let announcementsState = [];
+
+  function formatDatetimeLocalInput(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return '';
+    const parsed = new Date(text);
+    if (Number.isNaN(parsed.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+  }
+
+  function parseDatetimeLocalToISO(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return '';
+    const parsed = new Date(text);
+    return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString();
+  }
+
+  function createAnnouncementID() {
+    return `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function normalizeAnnouncementEntry(item = {}, idx = 0) {
+    const level = ['info', 'success', 'warning', 'danger'].includes(String(item.level || '').toLowerCase())
+      ? String(item.level).toLowerCase()
+      : 'info';
+    const displayScope = ['logged_in', 'all'].includes(String(item.displayScope || '').toLowerCase())
+      ? String(item.displayScope).toLowerCase()
+      : 'logged_in';
+    return {
+      id: String(item.id || '').trim() || `ann-${idx + 1}`,
+      enabled: item.enabled !== false,
+      title: String(item.title || ''),
+      content: String(item.content || ''),
+      level,
+      displayScope,
+      pinned: Boolean(item.pinned),
+      startAt: String(item.startAt || ''),
+      endAt: String(item.endAt || '')
+    };
+  }
+
+  function parseAnnouncementsConfig(raw) {
+    if (Array.isArray(raw)) {
+      return raw.slice(0, MAX_ANNOUNCEMENTS).map((entry, idx) => normalizeAnnouncementEntry(entry, idx));
+    }
+    const text = String(raw || '').trim();
+    if (!text) return [];
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed.slice(0, MAX_ANNOUNCEMENTS).map((entry, idx) => normalizeAnnouncementEntry(entry, idx));
+      }
+    } catch {
+      // ignore invalid json
+    }
+    return [];
+  }
+
+  function syncAnnouncementsHidden() {
+    const hidden = document.querySelector('#announcements');
+    const serialized = JSON.stringify(announcementsState.map(item => ({
+      id: item.id,
+      enabled: Boolean(item.enabled),
+      title: String(item.title || '').trim(),
+      content: String(item.content || '').trim(),
+      level: item.level || 'info',
+      displayScope: item.displayScope || 'logged_in',
+      pinned: Boolean(item.pinned),
+      startAt: String(item.startAt || '').trim(),
+      endAt: String(item.endAt || '').trim()
+    })));
+    if (hidden) hidden.value = serialized;
+    const hint = document.querySelector('#announcementCountHint');
+    if (hint) {
+      hint.textContent = translate(`已配置 ${announcementsState.length} 条公告（最多 ${MAX_ANNOUNCEMENTS} 条）`);
+    }
+    const addBtn = document.querySelector('#addAnnouncementButton');
+    if (addBtn) {
+      addBtn.disabled = announcementsState.length >= MAX_ANNOUNCEMENTS;
+    }
+  }
+
+  function renderAnnouncementEditor() {
+    const container = document.querySelector('#announcementListEditor');
+    if (!container) return;
+    container.textContent = '';
+    if (!announcementsState.length) {
+      const empty = document.createElement('p');
+      empty.className = 'announcement-editor-empty';
+      empty.textContent = translate('暂未添加公告，点击上方“新增公告”创建第一条公告。');
+      container.appendChild(empty);
+      syncAnnouncementsHidden();
+      return;
+    }
+    announcementsState.forEach((item, index) => {
+      const card = document.createElement('div');
+      card.className = `announcement-editor-card${item.enabled ? '' : ' is-disabled'}`;
+
+      const head = document.createElement('div');
+      head.className = 'announcement-editor-card-head';
+
+      const meta = document.createElement('div');
+      meta.className = 'announcement-editor-card-meta';
+
+      const idxBadge = document.createElement('span');
+      idxBadge.className = 'announcement-editor-index';
+      idxBadge.textContent = `#${index + 1}`;
+      meta.appendChild(idxBadge);
+
+      const enabledLabel = document.createElement('label');
+      enabledLabel.className = 'announcement-editor-flag';
+      const enabledInput = document.createElement('input');
+      enabledInput.type = 'checkbox';
+      enabledInput.checked = Boolean(item.enabled);
+      enabledInput.addEventListener('change', () => {
+        item.enabled = enabledInput.checked;
+        card.classList.toggle('is-disabled', !item.enabled);
+        syncAnnouncementsHidden();
+      });
+      const enabledText = document.createElement('span');
+      enabledText.textContent = translate('启用');
+      enabledLabel.append(enabledInput, enabledText);
+      meta.appendChild(enabledLabel);
+
+      const pinnedLabel = document.createElement('label');
+      pinnedLabel.className = 'announcement-editor-flag';
+      const pinnedInput = document.createElement('input');
+      pinnedInput.type = 'checkbox';
+      pinnedInput.checked = Boolean(item.pinned);
+      pinnedInput.addEventListener('change', () => {
+        item.pinned = pinnedInput.checked;
+        syncAnnouncementsHidden();
+      });
+      const pinnedText = document.createElement('span');
+      pinnedText.textContent = translate('置顶');
+      pinnedLabel.append(pinnedInput, pinnedText);
+      meta.appendChild(pinnedLabel);
+
+      const actions = document.createElement('div');
+      actions.className = 'announcement-editor-actions';
+
+      const moveUpBtn = document.createElement('button');
+      moveUpBtn.type = 'button';
+      moveUpBtn.className = 'admin-button secondary small';
+      moveUpBtn.textContent = translate('上移');
+      moveUpBtn.disabled = index === 0;
+      moveUpBtn.addEventListener('click', () => {
+        if (index <= 0) return;
+        const [moved] = announcementsState.splice(index, 1);
+        announcementsState.splice(index - 1, 0, moved);
+        renderAnnouncementEditor();
+      });
+
+      const moveDownBtn = document.createElement('button');
+      moveDownBtn.type = 'button';
+      moveDownBtn.className = 'admin-button secondary small';
+      moveDownBtn.textContent = translate('下移');
+      moveDownBtn.disabled = index === announcementsState.length - 1;
+      moveDownBtn.addEventListener('click', () => {
+        if (index >= announcementsState.length - 1) return;
+        const [moved] = announcementsState.splice(index, 1);
+        announcementsState.splice(index + 1, 0, moved);
+        renderAnnouncementEditor();
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'admin-button danger small';
+      removeBtn.textContent = translate('删除');
+      removeBtn.addEventListener('click', () => {
+        announcementsState.splice(index, 1);
+        renderAnnouncementEditor();
+      });
+
+      actions.append(moveUpBtn, moveDownBtn, removeBtn);
+      head.append(meta, actions);
+
+      const grid = document.createElement('div');
+      grid.className = 'announcement-editor-grid';
+
+      const makeField = (labelText, control, wide = false) => {
+        const wrap = document.createElement('div');
+        wrap.className = wide ? 'admin-field wide' : 'admin-field';
+        const lbl = document.createElement('label');
+        lbl.textContent = translate(labelText);
+        wrap.append(lbl, control);
+        return wrap;
+      };
+
+      const titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.maxLength = 120;
+      titleInput.value = item.title || '';
+      titleInput.placeholder = translate('例如：服务器例行维护通知');
+      titleInput.addEventListener('input', () => {
+        item.title = titleInput.value;
+        syncAnnouncementsHidden();
+      });
+
+      const levelSelect = document.createElement('select');
+      [
+        ['info', '普通通知 (info)'],
+        ['success', '更新喜讯 (success)'],
+        ['warning', '重要提醒 (warning)'],
+        ['danger', '紧急公告 (danger)']
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = translate(text);
+        levelSelect.appendChild(opt);
+      });
+      levelSelect.value = item.level || 'info';
+      levelSelect.addEventListener('change', () => {
+        item.level = levelSelect.value;
+        syncAnnouncementsHidden();
+      });
+
+      const scopeSelect = document.createElement('select');
+      [
+        ['logged_in', '仅玩家登录后显示（默认）'],
+        ['all', '全部页面显示（含未登录登录页）']
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = translate(text);
+        scopeSelect.appendChild(opt);
+      });
+      scopeSelect.value = item.displayScope || 'logged_in';
+      scopeSelect.addEventListener('change', () => {
+        item.displayScope = scopeSelect.value;
+        syncAnnouncementsHidden();
+      });
+
+      const startInput = document.createElement('input');
+      startInput.type = 'datetime-local';
+      startInput.value = formatDatetimeLocalInput(item.startAt);
+      startInput.addEventListener('change', () => {
+        item.startAt = parseDatetimeLocalToISO(startInput.value);
+        syncAnnouncementsHidden();
+      });
+
+      const endInput = document.createElement('input');
+      endInput.type = 'datetime-local';
+      endInput.value = formatDatetimeLocalInput(item.endAt);
+      endInput.addEventListener('change', () => {
+        item.endAt = parseDatetimeLocalToISO(endInput.value);
+        syncAnnouncementsHidden();
+      });
+
+      const contentInput = document.createElement('textarea');
+      contentInput.rows = 3;
+      contentInput.maxLength = 4000;
+      contentInput.value = item.content || '';
+      contentInput.placeholder = translate('支持多行文本与 http(s):// 链接，保存并修改内容后玩家端将重新弹出一次');
+      contentInput.addEventListener('input', () => {
+        item.content = contentInput.value;
+        syncAnnouncementsHidden();
+      });
+
+      grid.append(
+        makeField('公告标题', titleInput, true),
+        makeField('公告级别', levelSelect),
+        makeField('显示范围', scopeSelect),
+        makeField('生效开始时间（可选）', startInput),
+        makeField('生效结束时间（可选）', endInput),
+        makeField('公告正文', contentInput, true)
+      );
+
+      card.append(head, grid);
+      container.appendChild(card);
+    });
+    syncAnnouncementsHidden();
+  }
+
+  function addAnnouncementItem() {
+    if (announcementsState.length >= MAX_ANNOUNCEMENTS) {
+      setMessage(translate('公告数量不能超过 20 条'));
+      return;
+    }
+    announcementsState.push({
+      id: createAnnouncementID(),
+      enabled: true,
+      title: '',
+      content: '',
+      level: 'info',
+      displayScope: 'logged_in',
+      pinned: false,
+      startAt: '',
+      endAt: ''
+    });
+    renderAnnouncementEditor();
+  }
+
   function fillConfig(values = {}) {
     loadedAdminUsername = String(values.adminUsername || '').trim();
     const currentPasswordInput = document.querySelector('#adminCurrentPassword');
@@ -787,7 +1155,7 @@
     if (currentTotpInput) currentTotpInput.value = '';
     form?.querySelectorAll('[data-key]').forEach(input => {
       const key = input.dataset.key;
-      if (key === 'statusServers' || key === 'statusAPIs' || key === 'mailTemplates') return;
+      if (key === 'statusServers' || key === 'statusAPIs' || key === 'mailTemplates' || key === 'announcements') return;
       if (input.type === 'checkbox') {
         input.checked = values[key] === true || String(values[key]).toLowerCase() === 'true';
         return;
@@ -816,6 +1184,8 @@
     });
     renderStatusList('statusServers', values.statusServers);
     renderStatusList('statusAPIs', values.statusAPIs);
+    announcementsState = parseAnnouncementsConfig(values.announcements);
+    renderAnnouncementEditor();
     mailTemplatesState = parseMailTemplatesConfig(values.mailTemplates);
     renderMailTemplateEditor();
     renderWebhookVarsBar();
@@ -1009,6 +1379,23 @@
     try {
       const updateResult = await requestUpdate('status');
       renderUpdateStatus(updateResult.update);
+      if (updateResult.update?.updating && !updateResumePollTimer) {
+        updateResumePollTimer = setInterval(async () => {
+          try {
+            const next = await requestUpdate('status');
+            if (next.update) {
+              renderUpdateStatus(next.update);
+              if (!next.update.updating && next.update.updateStage !== 'restarting') {
+                clearInterval(updateResumePollTimer);
+                updateResumePollTimer = null;
+              }
+            }
+          } catch (_) {
+            clearInterval(updateResumePollTimer);
+            updateResumePollTimer = null;
+          }
+        }, 1000);
+      }
     } catch (_) {}
     await loadBackupList();
     await loadSecurityLockouts();
@@ -1032,6 +1419,7 @@
     setMessage('');
     syncStatusList('statusServers');
     syncStatusList('statusAPIs');
+    syncAnnouncementsHidden();
     readMailEditorIntoState();
     const values = {};
     form.querySelectorAll('[data-key]').forEach(input => {
@@ -1315,7 +1703,7 @@
       let polls = 0;
       const timer = setInterval(async () => {
         polls += 1;
-        if (polls > 60) {
+        if (polls > 360) {
           clearInterval(timer);
           button.disabled = false;
           if (statusEl) statusEl.textContent = '等待服务重启超时，请手动刷新页面确认版本';
@@ -1362,7 +1750,7 @@
         } catch (_) {
           if (statusEl) statusEl.textContent = `服务正在重启至 ${targetTag}，请稍候...`;
         }
-      }, 2000);
+      }, 1000);
     } catch (error) {
       setMessage(error.message);
       if (statusEl) statusEl.textContent = `更新失败：${error.message}`;
@@ -1706,6 +2094,7 @@
   });
   document.querySelector('#addStatusServerButton')?.addEventListener('click', () => addStatusListRow('statusServers'));
   document.querySelector('#addStatusAPIButton')?.addEventListener('click', () => addStatusListRow('statusAPIs'));
+  document.querySelector('#addAnnouncementButton')?.addEventListener('click', addAnnouncementItem);
 
   document.querySelectorAll('[data-mail-scene]').forEach(btn => {
     btn.addEventListener('click', () => {

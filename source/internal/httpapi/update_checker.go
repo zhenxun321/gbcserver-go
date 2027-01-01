@@ -25,26 +25,31 @@ const (
 
 // UpdateCheckStatus 描述 GitHub 最新版本检测结果及手动更新可用性。
 type UpdateCheckStatus struct {
-	CurrentVersion string `json:"currentVersion"`
-	LatestVersion  string `json:"latestVersion"`
-	LatestTag      string `json:"latestTag"`
-	ReleaseName    string `json:"releaseName"`
-	ReleaseURL     string `json:"releaseUrl"`
-	PublishedAt    string `json:"publishedAt"`
-	ReleaseNotes   string `json:"releaseNotes"`
-	HasUpdate      bool   `json:"hasUpdate"`
-	Enabled        bool   `json:"enabled"`
-	CheckedAt      int64  `json:"checkedAt"`
-	Error          string `json:"error,omitempty"`
-	PlatformTarget string `json:"platformTarget,omitempty"`
-	AssetName      string `json:"assetName,omitempty"`
-	AssetURL       string `json:"assetUrl,omitempty"`
-	AssetSize      int64  `json:"assetSize,omitempty"`
-	ChecksumURL    string `json:"checksumUrl,omitempty"`
-	CanSelfUpdate  bool   `json:"canSelfUpdate"`
-	Updating       bool   `json:"updating,omitempty"`
-	UpdateMessage  string `json:"updateMessage,omitempty"`
-	checkedAPIBase string
+	CurrentVersion  string  `json:"currentVersion"`
+	LatestVersion   string  `json:"latestVersion"`
+	LatestTag       string  `json:"latestTag"`
+	ReleaseName     string  `json:"releaseName"`
+	ReleaseURL      string  `json:"releaseUrl"`
+	PublishedAt     string  `json:"publishedAt"`
+	ReleaseNotes    string  `json:"releaseNotes"`
+	HasUpdate       bool    `json:"hasUpdate"`
+	Enabled         bool    `json:"enabled"`
+	CheckedAt       int64   `json:"checkedAt"`
+	Error           string  `json:"error,omitempty"`
+	PlatformTarget  string  `json:"platformTarget,omitempty"`
+	AssetName       string  `json:"assetName,omitempty"`
+	AssetURL        string  `json:"assetUrl,omitempty"`
+	AssetSize       int64   `json:"assetSize,omitempty"`
+	ChecksumURL     string  `json:"checksumUrl,omitempty"`
+	CanSelfUpdate   bool    `json:"canSelfUpdate"`
+	Updating        bool    `json:"updating,omitempty"`
+	UpdateStage     string  `json:"updateStage,omitempty"`
+	DownloadedBytes int64   `json:"downloadedBytes,omitempty"`
+	TotalBytes      int64   `json:"totalBytes,omitempty"`
+	ProgressPercent float64 `json:"progressPercent,omitempty"`
+	BytesPerSecond  int64   `json:"bytesPerSecond,omitempty"`
+	UpdateMessage   string  `json:"updateMessage,omitempty"`
+	checkedAPIBase  string
 }
 
 type githubLatestRelease struct {
@@ -304,7 +309,11 @@ func (s *Server) storeUpdateStatus(next UpdateCheckStatus) UpdateCheckStatus {
 
 // StartUpdateChecker 启动后台定时检测 GitHub 新版本的协程（只检测不自动升级）。
 func (s *Server) StartUpdateChecker(ctx context.Context) {
-	if s == nil || s.updateWorker == nil {
+	if s == nil {
+		return
+	}
+	updater.CleanupStagingDir(filepath.Join(s.resolvedDataDir(), ".update-staging"))
+	if s.updateWorker == nil {
 		return
 	}
 	s.updateWorker.Start(ctx, app.UpdateCheckerOptions{
@@ -463,7 +472,12 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 
 	s.updateMu.Lock()
 	s.updateStatus.Updating = true
-	s.updateStatus.UpdateMessage = fmt.Sprintf("正在下载并校验 %s（%s）...", status.LatestTag, status.AssetName)
+	s.updateStatus.UpdateStage = "checksum"
+	s.updateStatus.DownloadedBytes = 0
+	s.updateStatus.TotalBytes = status.AssetSize
+	s.updateStatus.ProgressPercent = 0
+	s.updateStatus.BytesPerSecond = 0
+	s.updateStatus.UpdateMessage = fmt.Sprintf("正在获取 %s 校验文件...", status.LatestTag)
 	snap := s.updateStatus
 	s.updateMu.Unlock()
 
@@ -491,11 +505,24 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 		applyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		res, err := updater.DownloadAndApplyUpdate(applyCtx, client, targetMatch, stagingDir, "", userAgent)
+		res, err := updater.DownloadAndApplyUpdateWithProgress(applyCtx, client, targetMatch, stagingDir, "", userAgent, func(p updater.UpdateProgress) {
+			s.updateMu.Lock()
+			s.updateStatus.UpdateStage = p.Stage
+			s.updateStatus.DownloadedBytes = p.DownloadedBytes
+			if p.TotalBytes > 0 {
+				s.updateStatus.TotalBytes = p.TotalBytes
+			}
+			s.updateStatus.ProgressPercent = p.Percent
+			s.updateStatus.BytesPerSecond = p.BytesPerSecond
+			s.updateStatus.UpdateMessage = formatUpdateProgressMessage(latestTag, p)
+			s.updateMu.Unlock()
+		})
 		if err != nil {
 			log.Printf("[UPDATE] 手动更新到 %s 失败: %v", latestTag, err)
 			s.updateMu.Lock()
 			s.updateStatus.Updating = false
+			s.updateStatus.UpdateStage = "failed"
+			s.updateStatus.BytesPerSecond = 0
 			s.updateStatus.UpdateMessage = "更新失败：" + err.Error()
 			s.updateMu.Unlock()
 			return
@@ -503,13 +530,63 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 		log.Printf("[UPDATE] 已下载并校验 %s（SHA256=%s），正在重启至新版本...", res.AssetName, res.SHA256)
 		s.updateMu.Lock()
 		s.updateStatus.Updating = false
+		s.updateStatus.UpdateStage = "restarting"
+		s.updateStatus.DownloadedBytes = res.DownloadedLen
+		s.updateStatus.TotalBytes = res.DownloadedLen
+		s.updateStatus.ProgressPercent = 100
+		s.updateStatus.BytesPerSecond = 0
 		s.updateStatus.UpdateMessage = fmt.Sprintf("已替换至 %s，正在重启服务...", latestTag)
 		s.updateMu.Unlock()
 		if err := s.Config.AdminControl("restart"); err != nil {
 			log.Printf("[UPDATE] 触发新版本重启失败: %v", err)
 			s.updateMu.Lock()
+			s.updateStatus.UpdateStage = "failed"
 			s.updateStatus.UpdateMessage = "新版本文件已替换，但自动重启失败，请手动重启服务"
 			s.updateMu.Unlock()
 		}
 	}(status.LatestTag, match)
+}
+
+func formatUpdateProgressMessage(latestTag string, p updater.UpdateProgress) string {
+	switch p.Stage {
+	case "checksum":
+		return fmt.Sprintf("正在获取 %s 校验文件...", latestTag)
+	case "downloading":
+		if p.TotalBytes > 0 && p.Percent >= 0 {
+			if p.BytesPerSecond > 0 {
+				return fmt.Sprintf("正在下载 %s（%s / %s · %.0f%% · %s/s）...", latestTag, formatByteSize(p.DownloadedBytes), formatByteSize(p.TotalBytes), p.Percent, formatByteSize(p.BytesPerSecond))
+			}
+			return fmt.Sprintf("正在下载 %s（%s / %s · %.0f%%）...", latestTag, formatByteSize(p.DownloadedBytes), formatByteSize(p.TotalBytes), p.Percent)
+		}
+		if p.DownloadedBytes > 0 {
+			if p.BytesPerSecond > 0 {
+				return fmt.Sprintf("正在下载 %s（已下载 %s · %s/s）...", latestTag, formatByteSize(p.DownloadedBytes), formatByteSize(p.BytesPerSecond))
+			}
+			return fmt.Sprintf("正在下载 %s（已下载 %s）...", latestTag, formatByteSize(p.DownloadedBytes))
+		}
+		return fmt.Sprintf("正在连接并下载 %s...", latestTag)
+	case "verifying":
+		return fmt.Sprintf("正在校验 %s SHA-256...", latestTag)
+	case "extracting":
+		return fmt.Sprintf("正在解压 %s 主程序...", latestTag)
+	case "replacing":
+		return fmt.Sprintf("正在替换主程序至 %s...", latestTag)
+	default:
+		return fmt.Sprintf("正在更新到 %s...", latestTag)
+	}
+}
+
+func formatByteSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	const unit = 1024.0
+	val := float64(n)
+	for _, suffix := range []string{"KB", "MB", "GB"} {
+		val /= unit
+		if val < unit || suffix == "GB" {
+			return fmt.Sprintf("%.1f %s", val, suffix)
+		}
+	}
+	return fmt.Sprintf("%d B", n)
 }

@@ -722,6 +722,7 @@
         document.getElementById('user-status').textContent = '在线';
         switchPage('user-center');
         showNotification('登录成功');
+        syncPublicLimits();
     } catch (error) {
         showNotification(error.message || '登录失败，请稍后再试', 'error');
     } finally { button.disabled = false; button.textContent = '玩家登录'; showLoading(false); }
@@ -1887,7 +1888,7 @@
             window.__avatarMaxBytes = window.__avatarMaxBytes || (9 * 1024 * 1024); // 兜底值
             window.__itemImageMaxBytes = window.__itemImageMaxBytes || (5 * 1024 * 1024);
             window.__couponItemMaxAmount = window.__couponItemMaxAmount || 2304;
-            const ANNOUNCEMENT_READ_STORAGE_KEY = 'gbc_announcement_read_version';
+            const ANNOUNCEMENT_READ_STORAGE_KEY = 'gbc_announcement_read_versions';
             let currentPublicAnnouncement = null;
             const ANNOUNCEMENT_LEVEL_META = {
                 info: { badge: '公告通知', icon: 'fas fa-bullhorn', cls: 'is-info' },
@@ -1896,21 +1897,46 @@
                 danger: { badge: '紧急公告', icon: 'fas fa-circle-exclamation', cls: 'is-danger' }
             };
 
-            function getAnnouncementReadVersion() {
+            function getReadAnnouncementVersions() {
                 try {
-                    return window.localStorage.getItem(ANNOUNCEMENT_READ_STORAGE_KEY) || '';
+                    const raw = window.localStorage.getItem(ANNOUNCEMENT_READ_STORAGE_KEY);
+                    if (!raw) return new Set();
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) {
+                        return new Set(parsed.filter(v => typeof v === 'string' && v));
+                    }
                 } catch {
-                    return '';
+                    // ignore storage errors
                 }
+                return new Set();
             }
 
-            function setAnnouncementReadVersion(version) {
-                if (!version) return;
+            function markAnnouncementVersionsRead(versions) {
+                if (!Array.isArray(versions) || !versions.length) return;
                 try {
-                    window.localStorage.setItem(ANNOUNCEMENT_READ_STORAGE_KEY, version);
+                    const set = getReadAnnouncementVersions();
+                    versions.forEach(v => {
+                        if (typeof v === 'string' && v) set.add(v);
+                    });
+                    const trimmed = Array.from(set).slice(-100);
+                    window.localStorage.setItem(ANNOUNCEMENT_READ_STORAGE_KEY, JSON.stringify(trimmed));
                 } catch {
                     // ignore storage errors in private mode
                 }
+            }
+
+            function getActiveAnnouncementItems() {
+                if (!currentPublicAnnouncement || !currentPublicAnnouncement.active) return [];
+                if (Array.isArray(currentPublicAnnouncement.items)) {
+                    return currentPublicAnnouncement.items.filter(item => item && (item.title || item.content));
+                }
+                return [];
+            }
+
+            function hasUnreadAnnouncements(items) {
+                if (!items.length) return false;
+                const readSet = getReadAnnouncementVersions();
+                return items.some(item => item && item.version && !readSet.has(item.version));
             }
 
             function getAnnouncementBellButtons() {
@@ -1922,8 +1948,9 @@
 
             function syncAnnouncementBellState() {
                 const buttons = getAnnouncementBellButtons();
-                const active = Boolean(currentPublicAnnouncement && currentPublicAnnouncement.active);
-                const unread = active && currentPublicAnnouncement.version && getAnnouncementReadVersion() !== currentPublicAnnouncement.version;
+                const items = getActiveAnnouncementItems();
+                const active = items.length > 0;
+                const unread = active && hasUnreadAnnouncements(items);
                 buttons.forEach(btn => {
                     btn.hidden = !active;
                     btn.classList.toggle('has-unread', Boolean(unread));
@@ -1990,54 +2017,105 @@
                 return '';
             }
 
-            function renderAnnouncementModalContent(ann) {
-                const level = (ann && ANNOUNCEMENT_LEVEL_META[ann.level]) ? ann.level : 'info';
-                const meta = ANNOUNCEMENT_LEVEL_META[level];
+            function renderAnnouncementModalContent(items) {
                 const iconWrap = document.getElementById('announcement-modal-icon-wrap');
                 const iconEl = document.getElementById('announcement-modal-icon');
                 const badgeEl = document.getElementById('announcement-modal-badge');
                 const titleEl = document.getElementById('announcement-modal-title');
-                const bodyEl = document.getElementById('announcement-modal-content');
-                const timeEl = document.getElementById('announcement-modal-time');
+                const listEl = document.getElementById('announcement-modal-list');
+                const readSet = getReadAnnouncementVersions();
+                const isMulti = items.length > 1;
+                const first = items[0] || {};
+                const topLevel = (first && ANNOUNCEMENT_LEVEL_META[first.level]) ? first.level : 'info';
+                const topMeta = ANNOUNCEMENT_LEVEL_META[topLevel];
                 if (iconWrap) {
-                    iconWrap.className = `modal-heading-icon ${meta.cls}`;
+                    iconWrap.className = `modal-heading-icon ${isMulti ? 'is-info' : topMeta.cls}`;
                 }
                 if (iconEl) {
-                    iconEl.className = meta.icon;
+                    iconEl.className = isMulti ? 'fas fa-bullhorn' : topMeta.icon;
                 }
                 if (badgeEl) {
-                    badgeEl.className = `announcement-level-badge ${meta.cls}`;
-                    badgeEl.textContent = meta.badge;
+                    badgeEl.className = `announcement-level-badge ${isMulti ? 'is-info' : topMeta.cls}`;
+                    badgeEl.textContent = isMulti ? `共 ${items.length} 条公告` : topMeta.badge;
                 }
                 if (titleEl) {
-                    titleEl.textContent = (ann && ann.title) ? ann.title : '系统公告';
+                    titleEl.textContent = isMulti ? '系统公告' : (first.title || '系统公告');
                 }
-                if (bodyEl) {
-                    renderAnnouncementBody(bodyEl, ann ? ann.content : '');
-                }
-                if (timeEl) {
-                    const hint = formatAnnouncementTimeRange(ann && ann.startAt, ann && ann.endAt);
-                    timeEl.textContent = hint;
-                    timeEl.hidden = !hint;
-                }
+                if (!listEl) return;
+                listEl.textContent = '';
+                items.forEach(item => {
+                    const level = (item && ANNOUNCEMENT_LEVEL_META[item.level]) ? item.level : 'info';
+                    const meta = ANNOUNCEMENT_LEVEL_META[level];
+                    const itemUnread = Boolean(item.version && !readSet.has(item.version));
+                    const card = document.createElement('article');
+                    card.className = `announcement-item-card ${meta.cls}${isMulti ? '' : ' is-single'}`;
+                    if (isMulti || item.pinned) {
+                        const header = document.createElement('div');
+                        header.className = 'announcement-item-header';
+                        const badges = document.createElement('div');
+                        badges.className = 'announcement-item-badges';
+                        if (isMulti) {
+                            const lvlBadge = document.createElement('span');
+                            lvlBadge.className = `announcement-level-badge ${meta.cls}`;
+                            lvlBadge.textContent = meta.badge;
+                            badges.appendChild(lvlBadge);
+                        }
+                        if (item.pinned) {
+                            const pinBadge = document.createElement('span');
+                            pinBadge.className = 'announcement-pin-badge';
+                            pinBadge.textContent = '置顶';
+                            badges.appendChild(pinBadge);
+                        }
+                        if (isMulti && itemUnread) {
+                            const unreadBadge = document.createElement('span');
+                            unreadBadge.className = 'announcement-unread-badge';
+                            unreadBadge.textContent = '未读';
+                            badges.appendChild(unreadBadge);
+                        }
+                        if (badges.childNodes.length > 0) {
+                            header.appendChild(badges);
+                        }
+                        if (isMulti) {
+                            const heading = document.createElement('h3');
+                            heading.className = 'announcement-item-title';
+                            heading.textContent = item.title || '系统公告';
+                            header.appendChild(heading);
+                        }
+                        card.appendChild(header);
+                    }
+                    const body = document.createElement('div');
+                    body.className = 'announcement-content';
+                    renderAnnouncementBody(body, item.content || '');
+                    card.appendChild(body);
+                    const hint = formatAnnouncementTimeRange(item.startAt, item.endAt);
+                    if (hint) {
+                        const timeEl = document.createElement('p');
+                        timeEl.className = 'announcement-time-hint';
+                        timeEl.textContent = hint;
+                        card.appendChild(timeEl);
+                    }
+                    listEl.appendChild(card);
+                });
             }
 
             function openAnnouncementModal() {
-                if (!currentPublicAnnouncement || !currentPublicAnnouncement.active) return;
-                renderAnnouncementModalContent(currentPublicAnnouncement);
+                const items = getActiveAnnouncementItems();
+                if (!items.length) return;
+                renderAnnouncementModalContent(items);
                 openDialog('announcement-modal', '#announcement-confirm-btn');
             }
 
             function closeAnnouncementModal() {
-                if (currentPublicAnnouncement && currentPublicAnnouncement.version) {
-                    setAnnouncementReadVersion(currentPublicAnnouncement.version);
+                const items = getActiveAnnouncementItems();
+                if (items.length) {
+                    markAnnouncementVersionsRead(items.map(item => item.version));
                     syncAnnouncementBellState();
                 }
                 closeDialog('announcement-modal');
             }
 
             function applyPublicAnnouncement(announcement) {
-                if (!announcement || !announcement.active) {
+                if (!announcement || !announcement.active || !Array.isArray(announcement.items) || !announcement.items.length) {
                     currentPublicAnnouncement = null;
                     syncAnnouncementBellState();
                     closeDialog('announcement-modal');
@@ -2045,15 +2123,21 @@
                 }
                 currentPublicAnnouncement = announcement;
                 syncAnnouncementBellState();
-                const unread = Boolean(announcement.version && getAnnouncementReadVersion() !== announcement.version);
+                const items = getActiveAnnouncementItems();
+                const unread = hasUnreadAnnouncements(items);
                 const anyModalOpen = Boolean(document.querySelector('.modal[aria-hidden="false"]'));
                 if (unread && !anyModalOpen) {
                     openAnnouncementModal();
                 }
             }
 
-            (function syncPublicLimits() {
-                fetch('/api/publicConfig', { method: 'POST', cache: 'no-store' })
+            function syncPublicLimits() {
+                const headers = {};
+                const session = isLoggedIn ? getWebSession() : '';
+                if (session) {
+                    headers['X-Web-Session'] = session;
+                }
+                return fetch('/api/publicConfig', { method: 'POST', cache: 'no-store', headers })
                     .then(r => r.json())
                     .then(cfg => {
                         if (cfg && cfg.success && typeof cfg.shopEnabled === 'boolean') {
@@ -2076,7 +2160,8 @@
                         if (typeof couponItemLimit === 'number' && couponItemLimit > 0) window.__couponItemMaxAmount = couponItemLimit;
                     })
                     .catch(() => { /* ignore */ });
-            })();
+            }
+            syncPublicLimits();
 
             function estimateDataUrlBytes(dataUrl) {
                 const idx = typeof dataUrl === 'string' ? dataUrl.indexOf(',') : -1;

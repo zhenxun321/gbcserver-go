@@ -30,7 +30,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"pluginAuthMaxFailures": {}, "pluginAuthFailureWindowSec": {}, "pluginAuthLockSec": {},
 	"adminApiKeyEnabled": {}, "adminApiKeyRequireHTTPS": {},
 	"bodyLimitBytes": {}, "serverID": {}, "shopEnabled": {},
-	"announcementEnabled": {}, "announcementTitle": {}, "announcementContent": {}, "announcementLevel": {}, "announcementStartAt": {}, "announcementEndAt": {},
+	"announcementEnabled": {}, "announcements": {},
 	"portWebhookEnabled": {}, "webhookPath": {}, "portWebhookAuthEnabled": {}, "portWebhookSecret": {},
 	"allowLegacyQuerySession": {}, "allowLegacyGetApi": {}, "webLoginThrottleEnabled": {}, "hideLoginUserEnumeration": {},
 	"trustedProxies":      {},
@@ -68,11 +68,7 @@ var statusMonitorConfigDefaults = map[string]string{
 	"httpsRedirectHost":           "",
 	"shopEnabled":                 "true",
 	"announcementEnabled":         "false",
-	"announcementTitle":           "",
-	"announcementContent":         "",
-	"announcementLevel":           "info",
-	"announcementStartAt":         "",
-	"announcementEndAt":           "",
+	"announcements":               "[]",
 	"mailEnabled":                 "false",
 	"portWebhookEnabled":          "false",
 	"portWebhookAuthEnabled":      "true",
@@ -333,6 +329,13 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 			values["mailEnabled"] = "true"
 		}
 	}
+	if _, exists := allCfg["announcements"]; !exists {
+		if legacyItems, ok := legacyAnnouncementFromMap(allCfg); ok {
+			if encoded, err := json.Marshal(legacyItems); err == nil {
+				values["announcements"] = string(encoded)
+			}
+		}
+	}
 	for key, fallback := range statusMonitorConfigDefaults {
 		if _, exists := values[key]; !exists {
 			values[key] = fallback
@@ -381,15 +384,8 @@ func validateAdminConfigValue(key, value string) (string, error) {
 	if key == "statusAlertWebhookOutageBody" || key == "statusAlertWebhookRecoveryBody" {
 		return validateStatusAlertWebhookBody(value)
 	}
-	if key == "announcementContent" {
-		if strings.ContainsRune(value, '\x00') {
-			return "", errors.New("announcementContent 包含非法字符")
-		}
-		normalized := strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
-		if len([]rune(normalized)) > 4000 {
-			return "", errors.New("announcementContent 不能超过 4000 个字符")
-		}
-		return normalized, nil
+	if key == "announcements" {
+		return validateAnnouncementsJSON(value)
 	}
 	if strings.ContainsAny(value, "\r\n") {
 		return "", fmt.Errorf("配置键 %s 不能包含换行", key)
@@ -473,31 +469,6 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("bodyLimitBytes 必须在 1 KiB 至 256 MiB 之间")
 		}
 		return strconv.FormatInt(limit, 10), nil
-	case "announcementTitle":
-		if len([]rune(trimmed)) > 120 {
-			return "", errors.New("announcementTitle 不能超过 120 个字符")
-		}
-		return trimmed, nil
-	case "announcementLevel":
-		level := strings.ToLower(trimmed)
-		if level == "" {
-			return "info", nil
-		}
-		switch level {
-		case "info", "success", "warning", "danger":
-			return level, nil
-		default:
-			return "", errors.New("announcementLevel 必须是 info、success、warning 或 danger")
-		}
-	case "announcementStartAt", "announcementEndAt":
-		if trimmed == "" {
-			return "", nil
-		}
-		parsed, err := parseAnnouncementTimestamp(trimmed)
-		if err != nil {
-			return "", fmt.Errorf("%s 格式无效，请使用有效的时间格式", key)
-		}
-		return parsed.UTC().Format(time.RFC3339), nil
 	case "signTimezoneOffset":
 		offset, err := strconv.Atoi(trimmed)
 		if err != nil || offset < -12 || offset > 14 {
@@ -1119,10 +1090,6 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			updates[key] = normalized
 		}
 		if err := s.validateStatusAlertChannels(r.Context(), updates); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
-			return
-		}
-		if err := s.validateAnnouncementConfig(r.Context(), updates); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
 			return
 		}

@@ -616,12 +616,13 @@ func (s *Server) handlePublicConfig(writer http.ResponseWriter, request *http.Re
 			})
 		}
 	}
+	_, playerLoggedIn := s.webSessionFromRequest(request)
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"success":              true,
 		"version":              s.currentAppVersion(),
 		"shopEnabled":          s.isShopEnabled(request.Context()),
 		"statusMonitorEnabled": s.isStatusMonitorEnabled(request.Context()),
-		"announcement":         s.publicAnnouncement(request.Context(), time.Now()),
+		"announcement":         s.publicAnnouncements(request.Context(), time.Now(), playerLoggedIn),
 		"defaultServerId":      defaultServerID,
 		"servers":              publicServers,
 		"limits": map[string]any{

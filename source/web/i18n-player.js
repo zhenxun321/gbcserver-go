@@ -348,5 +348,8 @@ window.GBC_TRANSLATIONS_PLAYER = {
   '我知道了': 'Got it',
   '公告生效时间：${startText} 至 ${endText}': 'Effective: ${startText} to ${endText}',
   '公告生效时间：${startText} 起': 'Effective from: ${startText}',
-  '公告截止时间：${endText}': 'Effective until: ${endText}'
+  '公告截止时间：${endText}': 'Effective until: ${endText}',
+  '共 ${items.length} 条公告': '${items.length} announcements',
+  '置顶': 'Pinned',
+  '未读': 'Unread'
 };

@@ -1672,4 +1672,194 @@ html .system-page .admin-totp-modal-content {
     display: none;
 }
 
+/* 多条自定义公告编辑器 */
+.announcement-editor-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.announcement-editor-list {
+    display: grid;
+    gap: 12px;
+}
+
+.announcement-editor-empty {
+    margin: 0;
+    padding: 18px 14px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-card, 8px);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+}
+
+.announcement-editor-card {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card, 8px);
+    background: var(--surface);
+}
+
+.announcement-editor-card.is-disabled {
+    opacity: 0.72;
+}
+
+.announcement-editor-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.announcement-editor-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.announcement-editor-index {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    color: var(--ink-strong);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.announcement-editor-flag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--ink-strong);
+    cursor: pointer;
+    user-select: none;
+}
+
+.announcement-editor-flag input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--primary);
+}
+
+.announcement-editor-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.announcement-editor-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+}
+
+.announcement-editor-grid .admin-field {
+    min-width: 0;
+}
+
+.announcement-editor-grid .admin-field.wide {
+    grid-column: 1 / -1;
+}
+
+.update-progress-wrap {
+    flex: 1 0 100%;
+    width: 100%;
+    margin-top: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-alt);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.update-progress-wrap[hidden] {
+    display: none !important;
+}
+
+.update-progress-track {
+    position: relative;
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+}
+
+.update-progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--primary, #2563eb);
+    transition: width 0.25s ease;
+}
+
+.update-progress-track.is-indeterminate .update-progress-fill {
+    width: 35%;
+    animation: updateProgressSlide 1.3s ease-in-out infinite;
+}
+
+@keyframes updateProgressSlide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+}
+
+.update-progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+#admin-config fieldset[data-config-tab][hidden] {
+    display: none !important;
+}
+
+.admin-panel.is-sub-config-tab [data-service-action="true"] {
+    display: none !important;
+}
+
+.announcement-editor-grid .admin-field textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink-strong);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+@media (max-width: 720px) {
+    .announcement-editor-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 

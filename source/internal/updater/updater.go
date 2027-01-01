@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"time"
 )
 
 const (
@@ -50,6 +51,18 @@ type ApplyResult struct {
 	SHA256        string
 	DownloadedLen int64
 }
+
+// UpdateProgress 描述在线更新的实时阶段与下载进度。
+type UpdateProgress struct {
+	Stage           string  `json:"stage"`
+	DownloadedBytes int64   `json:"downloadedBytes"`
+	TotalBytes      int64   `json:"totalBytes"`
+	Percent         float64 `json:"percent"`
+	BytesPerSecond  int64   `json:"bytesPerSecond"`
+}
+
+// ProgressCallback 接收更新过程中的实时进度回调。
+type ProgressCallback func(UpdateProgress)
 
 // CurrentPlatformTarget 返回与 package.ps1 发布矩阵完全一致的当前平台标识。
 func CurrentPlatformTarget() string {
@@ -187,6 +200,11 @@ func ParseSHA256Sums(r io.Reader) (map[string]string, error) {
 // DownloadAndApplyUpdate 下载对应平台 Release ZIP，强制校验 SHA256SUMS.txt，
 // 解压主程序二进制并安全替换 targetExe（若 targetExe 为空则自动解析当前可执行文件路径）。
 func DownloadAndApplyUpdate(ctx context.Context, client *http.Client, match MatchResult, stagingDir, targetExe, userAgent string) (ApplyResult, error) {
+	return DownloadAndApplyUpdateWithProgress(ctx, client, match, stagingDir, targetExe, userAgent, nil)
+}
+
+// DownloadAndApplyUpdateWithProgress 在 DownloadAndApplyUpdate 基础上支持分阶段与实时下载进度回调。
+func DownloadAndApplyUpdateWithProgress(ctx context.Context, client *http.Client, match MatchResult, stagingDir, targetExe, userAgent string, onProgress ProgressCallback) (ApplyResult, error) {
 	if client == nil {
 		return ApplyResult{}, errors.New("HTTP 客户端未初始化")
 	}
@@ -208,8 +226,11 @@ func DownloadAndApplyUpdate(ctx context.Context, client *http.Client, match Matc
 		return ApplyResult{}, fmt.Errorf("解析程序路径失败: %w", err)
 	}
 
-	if strings.TrimSpace(stagingDir) == "" {
+	customStaging := strings.TrimSpace(stagingDir) != ""
+	if !customStaging {
 		stagingDir = filepath.Dir(absExe)
+	} else {
+		CleanupStagingDir(stagingDir)
 	}
 	if err := os.MkdirAll(stagingDir, 0o750); err != nil {
 		return ApplyResult{}, fmt.Errorf("创建更新暂存目录失败: %w", err)
@@ -218,9 +239,21 @@ func DownloadAndApplyUpdate(ctx context.Context, client *http.Client, match Matc
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("创建更新临时工作目录失败: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(workDir) }()
+	defer func() {
+		_ = os.RemoveAll(workDir)
+		if customStaging {
+			_ = os.Remove(stagingDir)
+		}
+	}()
+
+	emit := func(p UpdateProgress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
 
 	// 1. 下载并解析 SHA256SUMS.txt
+	emit(UpdateProgress{Stage: "checksum", TotalBytes: match.AssetSize})
 	sums, err := fetchChecksums(ctx, client, match.ChecksumURL, userAgent)
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("下载 SHA256SUMS.txt 失败: %w", err)
@@ -232,15 +265,27 @@ func DownloadAndApplyUpdate(ctx context.Context, client *http.Client, match Matc
 
 	// 2. 下载 ZIP 并同步计算 SHA-256
 	zipPath := filepath.Join(workDir, match.AssetName)
-	actualHash, downloadedLen, err := downloadFileWithSHA256(ctx, client, match.AssetURL, zipPath, maxReleaseArchiveSize, userAgent)
+	actualHash, downloadedLen, err := downloadFileWithSHA256(ctx, client, match.AssetURL, zipPath, maxReleaseArchiveSize, userAgent, match.AssetSize, onProgress)
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("下载更新包失败: %w", err)
 	}
+	emit(UpdateProgress{
+		Stage:           "verifying",
+		DownloadedBytes: downloadedLen,
+		TotalBytes:      downloadedLen,
+		Percent:         100,
+	})
 	if !strings.EqualFold(actualHash, expectedHash) {
 		return ApplyResult{}, fmt.Errorf("更新包 SHA-256 校验失败（期望 %s，实际 %s）", expectedHash, actualHash)
 	}
 
 	// 3. 从 ZIP 提取目标平台主二进制
+	emit(UpdateProgress{
+		Stage:           "extracting",
+		DownloadedBytes: downloadedLen,
+		TotalBytes:      downloadedLen,
+		Percent:         100,
+	})
 	binaryName := ExpectedBinaryName(runtime.GOOS)
 	extractedBin := filepath.Join(workDir, binaryName)
 	if err := extractBinaryFromZip(zipPath, binaryName, extractedBin); err != nil {
@@ -248,6 +293,12 @@ func DownloadAndApplyUpdate(ctx context.Context, client *http.Client, match Matc
 	}
 
 	// 4. 安全替换目标可执行文件
+	emit(UpdateProgress{
+		Stage:           "replacing",
+		DownloadedBytes: downloadedLen,
+		TotalBytes:      downloadedLen,
+		Percent:         100,
+	})
 	backupExe, err := ReplaceExecutable(absExe, extractedBin)
 	if err != nil {
 		return ApplyResult{}, err
@@ -294,7 +345,53 @@ func fetchChecksums(ctx context.Context, client *http.Client, rawURL, userAgent 
 	return ParseSHA256Sums(resp.Body)
 }
 
-func downloadFileWithSHA256(ctx context.Context, client *http.Client, rawURL, dstPath string, maxBytes int64, userAgent string) (string, int64, error) {
+type downloadProgressTracker struct {
+	startedAt  time.Time
+	lastEmitAt time.Time
+	downloaded int64
+	total      int64
+	onProgress ProgressCallback
+}
+
+func (p *downloadProgressTracker) Write(b []byte) (int, error) {
+	n := len(b)
+	p.downloaded += int64(n)
+	if p.onProgress != nil && time.Since(p.lastEmitAt) >= 150*time.Millisecond {
+		p.emit(false)
+	}
+	return n, nil
+}
+
+func (p *downloadProgressTracker) emit(force bool) {
+	if p.onProgress == nil {
+		return
+	}
+	now := time.Now()
+	if !force && now.Sub(p.lastEmitAt) < 150*time.Millisecond {
+		return
+	}
+	p.lastEmitAt = now
+	percent := -1.0
+	if p.total > 0 {
+		percent = float64(p.downloaded) * 100 / float64(p.total)
+		if percent > 100 {
+			percent = 100
+		}
+	}
+	var speed int64
+	if elapsed := now.Sub(p.startedAt); elapsed >= 50*time.Millisecond && p.downloaded > 0 {
+		speed = int64(float64(p.downloaded) / elapsed.Seconds())
+	}
+	p.onProgress(UpdateProgress{
+		Stage:           "downloading",
+		DownloadedBytes: p.downloaded,
+		TotalBytes:      p.total,
+		Percent:         percent,
+		BytesPerSecond:  speed,
+	})
+}
+
+func downloadFileWithSHA256(ctx context.Context, client *http.Client, rawURL, dstPath string, maxBytes int64, userAgent string, expectedTotal int64, onProgress ProgressCallback) (string, int64, error) {
 	if err := validateDownloadURL(rawURL); err != nil {
 		return "", 0, err
 	}
@@ -319,8 +416,18 @@ func downloadFileWithSHA256(ctx context.Context, client *http.Client, rawURL, ds
 		return "", 0, err
 	}
 	hasher := sha256.New()
+	totalBytes := resp.ContentLength
+	if totalBytes <= 0 && expectedTotal > 0 {
+		totalBytes = expectedTotal
+	}
+	tracker := &downloadProgressTracker{
+		startedAt:  time.Now(),
+		total:      totalBytes,
+		onProgress: onProgress,
+	}
+	tracker.emit(true)
 	limited := io.LimitReader(resp.Body, maxBytes+1)
-	n, err := io.Copy(io.MultiWriter(dst, hasher), limited)
+	n, err := io.Copy(io.MultiWriter(dst, hasher, tracker), limited)
 	if err != nil {
 		_ = dst.Close()
 		_ = os.Remove(dstPath)
@@ -331,6 +438,10 @@ func downloadFileWithSHA256(ctx context.Context, client *http.Client, rawURL, ds
 		_ = os.Remove(dstPath)
 		return "", 0, fmt.Errorf("更新包超过大小上限（%d MB）", maxBytes/(1024*1024))
 	}
+	if tracker.total <= 0 {
+		tracker.total = n
+	}
+	tracker.emit(true)
 	if err := dst.Sync(); err != nil {
 		_ = dst.Close()
 		_ = os.Remove(dstPath)
@@ -483,13 +594,59 @@ func CanReplaceExecutable(targetExe string) bool {
 	return true
 }
 
-// CleanupOldBinary 在新进程启动时静默清理上一次更新残留的 .old 旧程序文件。
+// CleanupOldBinary 在新进程启动时静默清理上一次更新残留的 .old / .new 临时程序文件。
+// 在 Windows 上旧进程退出释放文件句柄可能滞后几十到数百毫秒，因此首次删除失败后会在后台退避重试。
 func CleanupOldBinary() {
 	exe, err := ResolveExecutablePath()
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return
 	}
-	_ = os.Remove(exe + ".old")
+	_ = os.Remove(filepath.Join(filepath.Dir(exe), "."+filepath.Base(exe)+".new"))
+	oldPath := exe + ".old"
+	if err := os.Remove(oldPath); err == nil || errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		go cleanupFileWithRetry(oldPath, []time.Duration{
+			200 * time.Millisecond,
+			500 * time.Millisecond,
+			1 * time.Second,
+			2 * time.Second,
+			3 * time.Second,
+			5 * time.Second,
+		})
+	}
+}
+
+func cleanupFileWithRetry(path string, delays []time.Duration) bool {
+	if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	for _, d := range delays {
+		time.Sleep(d)
+		if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanupStagingDir 清理暂存目录中遗留的 .gbcserver-update-* 临时子目录，并在目录为空时移除暂存目录本身。
+func CleanupStagingDir(stagingDir string) {
+	trimmed := strings.TrimSpace(stagingDir)
+	if trimmed == "" {
+		return
+	}
+	entries, err := os.ReadDir(trimmed)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gbcserver-update-") {
+			_ = os.RemoveAll(filepath.Join(trimmed, entry.Name()))
+		}
+	}
+	_ = os.Remove(trimmed)
 }
 
 func copyFile(srcPath, dstPath string, perm os.FileMode) error {

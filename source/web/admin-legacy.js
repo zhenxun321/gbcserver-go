@@ -2429,23 +2429,96 @@ document.addEventListener('keydown', event => {
             
             // 修改签到函数
             
+            const ADMIN_CONFIG_TAB_META = {
+                'admin-announcements': {
+                    title: '公告管理',
+                    kicker: 'Announcements',
+                    heading: '玩家端公告管理',
+                    desc: '集中配置多条玩家端弹出式公告、显示范围、置顶顺序与定时生效窗口，保存后即刻生效。',
+                    showServiceActions: false
+                },
+                'admin-mail': {
+                    title: '邮件服务',
+                    kicker: 'Mail Service',
+                    heading: 'SMTP 邮件服务',
+                    desc: '配置注册验证与密码找回发信通道，支持在线发送测试邮件。',
+                    showServiceActions: false
+                },
+                'admin-monitor': {
+                    title: '状态与告警',
+                    kicker: 'Monitoring & Alerts',
+                    heading: '服务器状态与告警',
+                    desc: '配置多子服或独立 MC 服务器状态探测与 Webhook 离线/恢复告警通知。',
+                    showServiceActions: false
+                },
+                'admin-security': {
+                    title: '安全中心',
+                    kicker: 'Security Center',
+                    heading: '安全防护与访问控制',
+                    desc: '集中管理登录防爆破、验证码限流、IP 黑白名单、公网插件入口与实时锁定解锁。',
+                    showServiceActions: false
+                },
+                'admin-maintenance': {
+                    title: '备份与运维',
+                    kicker: 'Backup & Maintenance',
+                    heading: '版本更新、数据备份与日志',
+                    desc: '在线检查版本更新、执行完整数据备份导入导出与运行日志自动清理策略。',
+                    showServiceActions: true
+                },
+                'admin-config': {
+                    title: '运行配置',
+                    kicker: 'Runtime Config',
+                    heading: '服务运行配置',
+                    desc: '修改基础服务参数、积分商城与线路端口 Webhook、内网插件接口设置，点击保存配置后统一持久化。',
+                    showServiceActions: true
+                }
+            };
+            let adminConfigLoadedOnce = false;
+
+            function syncAdminConfigTabView(page) {
+                const meta = ADMIN_CONFIG_TAB_META[page];
+                if (!meta) return;
+                const panel = document.getElementById('admin-config-panel');
+                if (panel) panel.classList.toggle('is-sub-config-tab', !meta.showServiceActions);
+                const kickerEl = document.getElementById('admin-config-kicker');
+                const headingEl = document.getElementById('admin-config-heading');
+                const descEl = document.getElementById('admin-config-desc');
+                if (kickerEl) kickerEl.textContent = meta.kicker;
+                if (headingEl) headingEl.textContent = meta.heading;
+                if (descEl) descEl.textContent = meta.desc;
+                document.querySelectorAll('#admin-config fieldset[data-config-tab]').forEach(fs => {
+                    fs.hidden = fs.dataset.configTab !== page;
+                });
+            }
+
             // 切换页面
             function switchPage(page) {
-    if (currentPage === 'shop' && page !== 'shop') stopShopAutoRefresh();
-    if (!['user-center', 'shop', 'admin-config', 'plugin-tokens'].includes(page)) page = 'user-center';
+    const prevPage = currentPage;
+    if (prevPage === 'shop' && page !== 'shop') stopShopAutoRefresh();
+    const isConfigTab = Object.prototype.hasOwnProperty.call(ADMIN_CONFIG_TAB_META, page);
+    const wasConfigTab = Object.prototype.hasOwnProperty.call(ADMIN_CONFIG_TAB_META, prevPage);
+    if (!isConfigTab && !['user-center', 'shop', 'plugin-tokens'].includes(page)) page = 'user-center';
     currentPage = page;
     if (page === 'shop') { refreshShop(); startShopAutoRefresh(); }
     if (page === 'user-center') loadAdminUserData();
-    if (page === 'admin-config') window.loadAdminConfig?.();
+    if (isConfigTab) {
+        syncAdminConfigTabView(page);
+        if (!wasConfigTab || !adminConfigLoadedOnce) {
+            adminConfigLoadedOnce = true;
+            window.loadAdminConfig?.();
+        }
+    }
     if (page === 'plugin-tokens') window.loadPluginTokens?.();
     document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page));
     document.getElementById('page-title').textContent = getPageTitle(page);
-    document.querySelectorAll('.page-content').forEach(content => { content.style.display = content.id === page ? 'block' : 'none'; });
+    const targetSectionId = isConfigTab ? 'admin-config' : page;
+    document.querySelectorAll('.page-content').forEach(content => { content.style.display = content.id === targetSectionId ? 'block' : 'none'; });
 }
 
             // 获取页面标题
             function getPageTitle(page) {
-    return ({ 'user-center': '用户管理', shop: '积分商城', 'admin-config': '运行配置', 'plugin-tokens': '插件与 API' })[page] || '管理控制台';
+    if (ADMIN_CONFIG_TAB_META[page]) return ADMIN_CONFIG_TAB_META[page].title;
+    return ({ 'user-center': '用户管理', shop: '积分商城', 'plugin-tokens': '插件与 API' })[page] || '管理控制台';
 }
 
             // 退出登录

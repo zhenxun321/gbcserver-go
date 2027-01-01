@@ -116,6 +116,11 @@
                 </div>
 
 
+                <div class="nav-item" data-page="admin-announcements" onclick="switchPage('admin-announcements')"><i aria-hidden="true" class="fas fa-bullhorn nav-icon"></i><span class="nav-text">公告管理</span></div>
+                <div class="nav-item" data-page="admin-mail" onclick="switchPage('admin-mail')"><i aria-hidden="true" class="fas fa-envelope nav-icon"></i><span class="nav-text">邮件服务</span></div>
+                <div class="nav-item" data-page="admin-monitor" onclick="switchPage('admin-monitor')"><i aria-hidden="true" class="fas fa-heart-pulse nav-icon"></i><span class="nav-text">状态与告警</span></div>
+                <div class="nav-item" data-page="admin-security" onclick="switchPage('admin-security')"><i aria-hidden="true" class="fas fa-lock nav-icon"></i><span class="nav-text">安全中心</span></div>
+                <div class="nav-item" data-page="admin-maintenance" onclick="switchPage('admin-maintenance')"><i aria-hidden="true" class="fas fa-database nav-icon"></i><span class="nav-text">备份与运维</span></div>
                 <div class="nav-item" data-page="admin-config" onclick="switchPage('admin-config')"><i aria-hidden="true" class="fas fa-sliders nav-icon"></i><span class="nav-text">运行配置</span></div>
                 <div class="nav-item" data-page="plugin-tokens" onclick="switchPage('plugin-tokens')"><i aria-hidden="true" class="fas fa-key nav-icon"></i><span class="nav-text">插件与 API</span></div>
                 <div class="nav-divider"></div>
@@ -468,14 +473,14 @@
             <div id="admin-config" class="page-content admin-config-page" style="display: none;"><section id="admin-config-panel" class="admin-panel">
       <div class="admin-panel-heading config-heading">
         <div>
-          <span class="admin-panel-kicker">DATABASE SETTINGS</span>
-          <h2>运行配置</h2>
-          <p class="admin-muted">配置会永久写入 SQLite。需要重启的变更可在下方重新加载服务。</p>
+          <span class="admin-panel-kicker" id="admin-config-kicker">DATABASE SETTINGS</span>
+          <h2 id="admin-config-heading">运行配置</h2>
+          <p class="admin-muted" id="admin-config-desc">配置会永久写入 SQLite。需要重启的变更可在下方重新加载服务。</p>
         </div>
         <span class="admin-badge success">已连接</span>
       </div>
       <form id="configForm" class="admin-config-form">
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-config">
           <legend>基础服务与运行参数</legend>
           <div class="admin-field"><label for="httpPort">HTTP 端口（0 关闭明文）</label><input id="httpPort" data-key="httpPort" type="number" min="0" max="65535"></div>
           <div class="admin-field"><label for="httpsPort">HTTPS 端口</label><input id="httpsPort" data-key="httpsPort" type="number" min="1" max="65535"></div>
@@ -488,7 +493,7 @@
           <div class="admin-field wide" data-toggle-body="onlineMode" hidden><label for="mojangEndpoint">Mojang API</label><input id="mojangEndpoint" data-key="mojangEndpoint" type="text"></div>
         </fieldset>
 
-        <fieldset class="admin-config-group security-center-group" id="security-center-section">
+        <fieldset class="admin-config-group security-center-group" id="security-center-section" data-config-tab="admin-security">
           <legend>安全防护与访问控制</legend>
           <p class="admin-muted wide security-center-intro">集中管理管理员安全入口、双重验证、防爆破锁定、接口限流、验证码防轰炸与 IP 访问控制；除端口/入口路径外，安全阈值保存后即时生效。</p>
 
@@ -615,8 +620,8 @@
           </div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
-          <legend>商城与线路端口 Webhook</legend>
+        <fieldset class="admin-config-group" data-config-tab="admin-config">
+          <legend>积分商城开关</legend>
           <div class="feature-toggle-card wide" data-feature-card="shopEnabled">
             <div class="feature-toggle-header">
               <div class="feature-toggle-copy">
@@ -630,11 +635,15 @@
             </div>
           </div>
 
+        </fieldset>
+
+        <fieldset class="admin-config-group" data-config-tab="admin-announcements">
+          <legend>玩家端弹出式公告</legend>
           <div class="feature-toggle-card wide" data-feature-card="announcementEnabled">
             <div class="feature-toggle-header">
               <div class="feature-toggle-copy">
                 <span class="feature-toggle-title">玩家端弹出式公告</span>
-                <p class="feature-toggle-desc">开启后将在玩家登录页与用户中心顶栏显示铃铛入口，并在公告内容更新时向玩家自动弹出一次。</p>
+                <p class="feature-toggle-desc">支持配置多条自定义公告；默认仅玩家登录后显示，可按单条公告自定义为全部页面显示（如紧急维护），修改内容后玩家端将重新弹出一次。</p>
               </div>
               <label class="admin-toggle feature-toggle-switch" aria-label="启用玩家端弹出式公告">
                 <input id="announcementEnabled" data-key="announcementEnabled" type="checkbox">
@@ -642,42 +651,25 @@
               </label>
             </div>
             <div class="feature-toggle-body" data-toggle-body="announcementEnabled" hidden>
-              <div class="feature-toggle-grid">
-                <div class="admin-field">
-                  <label for="announcementTitle">公告标题</label>
-                  <input id="announcementTitle" data-key="announcementTitle" type="text" maxlength="120" placeholder="例如：服务器例行维护通知">
-                </div>
-                <div class="admin-field">
-                  <label for="announcementLevel">公告级别</label>
-                  <select id="announcementLevel" data-key="announcementLevel">
-                    <option value="info">普通通知 (info)</option>
-                    <option value="success">更新喜讯 (success)</option>
-                    <option value="warning">重要提醒 (warning)</option>
-                    <option value="danger">紧急公告 (danger)</option>
-                  </select>
-                </div>
-                <div class="admin-field">
-                  <label for="announcementStartAt">生效开始时间（可选）</label>
-                  <input id="announcementStartAt" data-key="announcementStartAt" type="datetime-local">
-                </div>
-                <div class="admin-field">
-                  <label for="announcementEndAt">生效结束时间（可选）</label>
-                  <input id="announcementEndAt" data-key="announcementEndAt" type="datetime-local">
-                </div>
-                <div class="admin-field wide">
-                  <label for="announcementContent">公告正文</label>
-                  <textarea id="announcementContent" data-key="announcementContent" rows="4" maxlength="4000" placeholder="支持多行文本与 http(s):// 链接，保存并修改内容后玩家端将重新弹出一次"></textarea>
-                </div>
+              <textarea id="announcements" data-key="announcements" hidden></textarea>
+              <div class="announcement-editor-toolbar">
+                <span class="admin-muted" id="announcementCountHint">已配置 0 条公告（最多 20 条）</span>
+                <button class="admin-button secondary small" id="addAnnouncementButton" type="button">新增公告</button>
               </div>
-              <p class="admin-muted feature-toggle-hint">标题与正文均留空或不在生效时间窗口内时，玩家端会自动隐藏公告与铃铛入口；无需重启服务即刻生效。</p>
+              <div class="announcement-editor-list" id="announcementListEditor"></div>
+              <p class="admin-muted feature-toggle-hint">默认按置顶优先及列表顺序展示；单条公告停用、标题与正文均留空或不在生效时间窗口内时会自动隐藏，无需重启服务即刻生效。</p>
             </div>
           </div>
 
+        </fieldset>
+
+        <fieldset class="admin-config-group" data-config-tab="admin-config">
+          <legend>线路端口更新 Webhook</legend>
           <div class="feature-toggle-card wide" data-feature-card="portWebhookEnabled">
             <div class="feature-toggle-header">
               <div class="feature-toggle-copy">
                 <span class="feature-toggle-title">线路端口更新 Webhook</span>
-                <p class="feature-toggle-desc">接收外部脚本推送并动态更新 A/AAAA 状态线路端口；关闭时对应接口不可用（与下方告警 Webhook 相互独立）。</p>
+                <p class="feature-toggle-desc">接收外部脚本推送并动态更新 A/AAAA 状态线路端口；关闭时对应接口不可用（与「状态与告警」中的告警 Webhook 相互独立）。</p>
               </div>
               <label class="admin-toggle feature-toggle-switch" aria-label="启用线路端口更新 Webhook">
                 <input id="portWebhookEnabled" data-key="portWebhookEnabled" type="checkbox">
@@ -711,7 +703,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-mail">
           <legend>SMTP 邮件服务</legend>
           <div class="feature-toggle-card wide" data-feature-card="mailEnabled">
             <div class="feature-toggle-header">
@@ -842,7 +834,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-monitor">
           <legend>服务器状态与告警</legend>
           <div class="feature-toggle-card wide" data-feature-card="statusMonitorEnabled">
             <div class="feature-toggle-header">
@@ -976,15 +968,15 @@
           </div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-config">
           <legend>内网插件接口</legend>
           <div class="admin-field"><label for="whitelistListen">插件监听地址（GBCPlugin）</label><input id="whitelistListen" data-key="whitelistListen" type="text" placeholder="127.0.0.1:18094"></div>
           <div class="admin-field" hidden><label for="couponListen">兑换监听地址</label><input id="couponListen" data-key="couponListen" type="text" placeholder="127.0.0.1:18095"></div>
-          <p class="admin-muted wide" style="margin:0;">插件源 IP 白名单（CIDR）已统一归入上方「安全防护与访问控制」板块。</p>
+          <p class="admin-muted wide" style="margin:0;">插件源 IP 白名单（CIDR）已统一归入侧边栏「安全中心」板块。</p>
           <div id="config-plugin-listener-status" class="plugin-listener-status-list wide" aria-live="polite"></div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-maintenance">
           <legend>版本与更新检测</legend>
           <div class="admin-field wide">
             <label>GitHub 新版本检测（自动检测，支持一键手动更新）</label>
@@ -993,6 +985,15 @@
               <button id="checkUpdateNowButton" class="admin-button secondary" type="button">立即检查更新</button>
               <button id="applyUpdateNowButton" class="admin-button primary" type="button" hidden>立即手动更新</button>
               <a id="updateReleaseLink" class="admin-button ghost" href="https://github.com/zhenxun321/gbcserver-go/releases" target="_blank" rel="noopener noreferrer" hidden>查看 Release</a>
+              <div id="updateProgressWrap" class="update-progress-wrap" hidden>
+                <div id="updateProgressTrack" class="update-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div id="updateProgressBar" class="update-progress-fill"></div>
+                </div>
+                <div class="update-progress-meta">
+                  <span id="updateProgressStage">准备下载...</span>
+                  <span id="updateProgressDetail">0%</span>
+                </div>
+              </div>
             </div>
           </div>
           <div class="admin-field"><label for="updateCheckEnabled">自动检测 GitHub 更新</label><select id="updateCheckEnabled" data-key="updateCheckEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
@@ -1000,7 +1001,7 @@
           <div class="admin-field wide"><label for="updateCheckAPIBase">GitHub API 代理/镜像地址（可选）</label><input id="updateCheckAPIBase" data-key="updateCheckAPIBase" type="text" placeholder="留空默认 https://api.github.com；可填自建代理前缀"></div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-maintenance">
           <legend>完整数据备份与导入导出</legend>
           <div class="admin-field"><label for="dbBackupEnabled">定时自动备份（完整 ZIP 压缩）</label><select id="dbBackupEnabled" data-key="dbBackupEnabled"><option value="true">开启（推荐）</option><option value="false">停用</option></select></div>
           <div class="admin-field" data-toggle-body="dbBackupEnabled"><label for="dbBackupIntervalHours">自动备份间隔（小时）</label><input id="dbBackupIntervalHours" data-key="dbBackupIntervalHours" type="number" min="1" max="720" placeholder="24"></div>
@@ -1021,7 +1022,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-maintenance">
           <legend>运行日志与自动清理</legend>
           <div class="admin-field"><label for="logMaxSizeMB">单个日志文件上限（MB）</label><input id="logMaxSizeMB" data-key="logMaxSizeMB" type="number" min="1" max="500" placeholder="10"></div>
           <div class="admin-field"><label for="logMaxBackups">保留历史日志份数</label><input id="logMaxBackups" data-key="logMaxBackups" type="number" min="0" max="100" placeholder="5"></div>
@@ -1029,7 +1030,7 @@
           <p class="admin-muted wide" style="margin:0;">日志文件保存在数据目录 gbcserver.log；超过上限自动轮转，超份数或超天数的历史日志自动清理，保存后立即生效。</p>
         </fieldset>
 
-        <fieldset class="admin-config-group">
+        <fieldset class="admin-config-group" data-config-tab="admin-config">
           <legend>目录与证书（仅本地配置，Web 只读）</legend>
           <div class="admin-field"><label for="staticDir">网页目录（只读）</label><input id="staticDir" data-key="staticDir" type="text" readonly disabled></div>
           <div class="admin-field"><label for="avatarDir">头像目录（只读）</label><input id="avatarDir" data-key="avatarDir" type="text" readonly disabled></div>
@@ -1041,11 +1042,11 @@
         <div class="admin-actions config-actions">
           <button id="saveConfigButton" class="admin-button primary" type="submit">保存配置</button>
           <button id="refreshButton" class="admin-button secondary" type="button">重新读取</button>
-          <button id="reloadServiceButton" class="admin-button warning" type="button">重新加载服务</button>
-          <button id="stopServiceButton" class="admin-button danger" type="button">停止服务</button>
-          <button id="installAutostartButton" class="admin-button secondary" type="button">安装开机自启</button>
-          <button id="uninstallAutostartButton" class="admin-button danger" type="button" hidden>移除开机自启</button>
-          <button id="logoutButton" class="admin-button ghost" type="button">退出登录</button>
+          <button id="reloadServiceButton" class="admin-button warning" type="button" data-service-action="true">重新加载服务</button>
+          <button id="stopServiceButton" class="admin-button danger" type="button" data-service-action="true">停止服务</button>
+          <button id="installAutostartButton" class="admin-button secondary" type="button" data-service-action="true">安装开机自启</button>
+          <button id="uninstallAutostartButton" class="admin-button danger" type="button" data-service-action="true" hidden>移除开机自启</button>
+          <button id="logoutButton" class="admin-button ghost" type="button" data-service-action="true">退出登录</button>
         </div>
       </form>
     </section><p id="admin-config-status" class="admin-message" role="status" aria-live="polite"></p><p id="message" class="admin-message" role="status" aria-live="polite"></p></div>

@@ -185,7 +185,25 @@ func runUpdateCommand(args []string) int {
 		stagingDir = filepath.Join(absDataDir, ".update-staging")
 	}
 	cliFprintf(os.Stdout, "正在下载并校验 %s ...\n", match.AssetName)
-	result, err := updater.DownloadAndApplyUpdate(ctx, client, match, stagingDir, "", "gbcserver-go/"+version.Current)
+	printedDownloadLine := false
+	result, err := updater.DownloadAndApplyUpdateWithProgress(ctx, client, match, stagingDir, "", "gbcserver-go/"+version.Current, func(p updater.UpdateProgress) {
+		if p.Stage == "downloading" {
+			printedDownloadLine = true
+			if p.TotalBytes > 0 && p.Percent >= 0 {
+				fmt.Fprintf(os.Stdout, "\r下载进度：%5.1f%%（%d / %d bytes，%d KB/s）   ", p.Percent, p.DownloadedBytes, p.TotalBytes, p.BytesPerSecond/1024)
+			} else if p.DownloadedBytes > 0 {
+				fmt.Fprintf(os.Stdout, "\r下载进度：已下载 %d bytes（%d KB/s）   ", p.DownloadedBytes, p.BytesPerSecond/1024)
+			}
+			return
+		}
+		if printedDownloadLine {
+			fmt.Fprintln(os.Stdout)
+			printedDownloadLine = false
+		}
+	})
+	if printedDownloadLine {
+		fmt.Fprintln(os.Stdout)
+	}
 	if err != nil {
 		cliFprintln(os.Stderr, "更新失败:", err)
 		return 1
