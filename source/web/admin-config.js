@@ -1276,6 +1276,9 @@
     }
   }
 
+  let lastPluginListenerContainer = null;
+  let lastPluginListenerItems = null;
+
   function updatePluginGlobalAlertBanner(items) {
     const banner = document.querySelector('#plugin-global-alert-banner');
     if (!banner) return;
@@ -1297,19 +1300,35 @@
       ? '内网插件告警：'
       : (allWaitingHandshake ? '等待 MC 插件握手：' : '内网插件监听后台重试中：');
     const detail = document.createElement('span');
-    detail.textContent = failed
-      .map(item => {
-        const baseLabel = item.name || item.key || translate('插件端口');
-        const label = item.address ? `${baseLabel} (${item.address})` : baseLabel;
-        if (item.lastError) return `${label} — ${item.lastError}`;
-        return item.listening ? `${label} — 监听中 · 等待 MC 握手` : label;
-      })
-      .join('；') + (allWaitingHandshake ? '（Web 服务正常，握手成功后自动就绪）' : '（Web 服务正常，后台每 15 秒自动重试）');
+    const sep = window.GBCI18N?.getLanguage?.() === 'en' ? '; ' : '；';
+    failed.forEach((item, idx) => {
+      if (idx > 0) detail.append(document.createTextNode(sep));
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = item.name || item.key || '插件端口';
+      detail.append(nameSpan);
+      if (item.address) detail.append(document.createTextNode(` (${item.address})`));
+      if (item.lastError) {
+        detail.append(document.createTextNode(' — '));
+        const errSpan = document.createElement('span');
+        errSpan.textContent = item.lastError;
+        detail.append(errSpan);
+      } else if (item.listening) {
+        detail.append(document.createTextNode(' — '));
+        const waitSpan = document.createElement('span');
+        waitSpan.textContent = '监听中 · 等待 MC 握手';
+        detail.append(waitSpan);
+      }
+    });
+    const suffixSpan = document.createElement('span');
+    suffixSpan.textContent = allWaitingHandshake ? '（Web 服务正常，握手成功后自动就绪）' : '（Web 服务正常，后台每 15 秒自动重试）';
+    detail.append(suffixSpan);
     banner.append(title, detail);
   }
 
   window.renderPluginListenerStatuses = function renderPluginListenerStatuses(container, items) {
     const list = Array.isArray(items) ? items : [];
+    lastPluginListenerContainer = container || lastPluginListenerContainer;
+    lastPluginListenerItems = list;
     updatePluginGlobalAlertBanner(list);
     if (!container) return;
     container.textContent = '';
@@ -1342,22 +1361,27 @@
 
       const meta = document.createElement('div');
       meta.className = 'plugin-listener-meta';
-      const addrText = translate(item.address ? `监听地址：${item.address}` : '监听地址未配置');
+      const addrText = item.address ? `监听地址：${item.address}` : '监听地址未配置';
       let timeText = '';
       if (item.ready) {
-        if (item.lastHandshakeAt) timeText = translate(`MC 已握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`);
-        else if (item.readyAt) timeText = translate(`就绪于 ${formatPluginTimestamp(item.readyAt)}`);
+        if (item.lastHandshakeAt) timeText = `MC 已握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`;
+        else if (item.readyAt) timeText = `就绪于 ${formatPluginTimestamp(item.readyAt)}`;
       } else if (item.lastHandshakeAt) {
-        timeText = translate(`上次握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`);
+        timeText = `上次握手于 ${formatPluginTimestamp(item.lastHandshakeAt)}`;
       } else if (item.failedSince) {
-        timeText = translate(item.listening
+        timeText = item.listening
           ? `等待始于 ${formatPluginTimestamp(item.failedSince)}`
-          : `异常始于 ${formatPluginTimestamp(item.failedSince)}`);
+          : `异常始于 ${formatPluginTimestamp(item.failedSince)}`;
       }
       const metaParts = [addrText];
       if (timeText) metaParts.push(timeText);
       if (item.serverVersion) metaParts.push(item.serverVersion);
-      meta.textContent = metaParts.join(' · ');
+      metaParts.forEach((part, idx) => {
+        if (idx > 0) meta.append(document.createTextNode(' · '));
+        const span = document.createElement('span');
+        span.textContent = part;
+        meta.append(span);
+      });
       card.append(meta);
 
       if (!item.ready && item.lastError) {
@@ -2179,6 +2203,12 @@
   });
 
   document.addEventListener('gbcserver:languagechange', () => {
+    if (Array.isArray(lastPluginListenerItems)) {
+      window.renderPluginListenerStatuses?.(lastPluginListenerContainer, lastPluginListenerItems);
+    }
+    if (latestUpdateInfo) {
+      renderUpdateStatus(latestUpdateInfo);
+    }
     renderMailVarsBar(activeMailScene);
     renderWebhookVarsBar();
   });

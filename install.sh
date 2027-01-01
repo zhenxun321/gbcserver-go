@@ -19,6 +19,7 @@ DO_SYSTEMD="${GBC_SYSTEMD:-0}"
 DO_AUTOSTART="${GBC_AUTOSTART:-0}"
 DO_UNINSTALL=0
 DO_PURGE=0
+SHOW_HELP=0
 SKIP_CHECKSUM="${GBC_SKIP_CHECKSUM:-0}"
 NON_INTERACTIVE="${GBC_NONINTERACTIVE:-0}"
 FORCE_INTERACTIVE=0
@@ -26,6 +27,13 @@ UI_LANG="${GBC_LANG:-}"
 SERVICE_USER="${GBC_SERVICE_USER:-gbcserver}"
 TMP_DIR=""
 PROMPT_RESULT=""
+
+normalize_locale_candidate() {
+    case "$1" in
+        ''|C|C.*|POSIX|POSIX.*) return 1 ;;
+        *) printf '%s' "$1"; return 0 ;;
+    esac
+}
 
 detect_lang() {
     if [ -n "$UI_LANG" ]; then
@@ -35,7 +43,26 @@ detect_lang() {
         esac
         return
     fi
-    _loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+
+    _loc=""
+    for _cand in "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}" "${LANGUAGE:-}"; do
+        if _loc="$(normalize_locale_candidate "$_cand")"; then
+            break
+        fi
+        _loc=""
+    done
+
+    # On macOS, terminal shells may have unset or C/POSIX locale env vars; fall back to system preferences.
+    if [ -z "$_loc" ] && [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && command -v defaults >/dev/null 2>&1; then
+        _mac_loc="$(defaults read -g AppleLocale 2>/dev/null || true)"
+        if _loc="$(normalize_locale_candidate "$_mac_loc")"; then
+            :
+        else
+            _mac_langs="$(defaults read -g AppleLanguages 2>/dev/null | tr -d '()"\n\r ' | cut -d',' -f1 || true)"
+            _loc="$(normalize_locale_candidate "$_mac_langs" || true)"
+        fi
+    fi
+
     case "$_loc" in
         zh*|ZH*) UI_LANG="zh" ;;
         *)       UI_LANG="en" ;;
@@ -55,11 +82,11 @@ log_info() {
 }
 
 log_warn() {
-    printf '[gbcserver] WARNING: %s\n' "$*" >&2
+    printf '[gbcserver] %s%s\n' "$(t '警告：' 'WARNING: ')" "$*" >&2
 }
 
 log_err() {
-    printf '[gbcserver] ERROR: %s\n' "$*" >&2
+    printf '[gbcserver] %s%s\n' "$(t '错误：' 'ERROR: ')" "$*" >&2
 }
 
 die() {
@@ -76,7 +103,41 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 print_help() {
-    cat <<'EOF'
+    if [ "$UI_LANG" = "zh" ]; then
+        cat <<'EOF'
+GBC Server (gbcserver-go) 交互式与无人值守安装脚本
+
+用法：
+  install.sh [选项]
+
+选项：
+  -i, --interactive     强制进入交互式安装向导（需要可用 TTY）。
+  -y, --yes             无人值守模式；直接使用默认值或已传入参数，不弹出交互提示。
+  --non-interactive     同 --yes。
+  --lang <zh|en>        指定安装提示语言（默认自动检测系统语言环境）。
+  --version <tag>       安装指定发布版本（如 v1.2.5）。默认安装最新正式版。
+  --mirror <url>        GitHub 下载代理前缀（如 https://gh-proxy.com/）。
+  --install-dir <dir>   主程序、文档与 GBCPlugin 插件安装目录。
+                        默认：root 为 /opt/gbcserver，普通用户为 $HOME/.local/share/gbcserver。
+  --bin-dir <dir>       gbcserver 命令软链接目录。
+                        默认：root 为 /usr/local/bin，普通用户为 $HOME/.local/bin。
+  --data-dir <dir>      自定义运行数据目录（用于 httpport/start/systemd）。
+  --port <port>         安装后设置 HTTP 端口（执行 gbcserver httpport <port>）。
+  --start               安装完成后立即在后台启动 gbcserver。
+  --systemd             （仅 Linux root）安装并启动系统服务 gbcserver.service。
+  --autostart           配置当前用户开机自启（执行 gbcserver install-autostart）。
+  --uninstall           停止并卸载 gbcserver 主程序、软链接及 systemd 服务。
+  --purge               配合 --uninstall 使用，同时删除运行数据目录。
+  --skip-checksum       跳过 SHA256SUMS.txt 校验（仅用于无校验清单的旧版发行版）。
+  -h, --help            显示此帮助信息。
+
+环境变量：
+  GBC_REPO, GBC_VERSION, GBC_MIRROR, GBC_INSTALL_DIR, GBC_BIN_DIR, GBC_DATA_DIR,
+  GBC_HTTP_PORT, GBC_START=1, GBC_SYSTEMD=1, GBC_AUTOSTART=1, GBC_SKIP_CHECKSUM=1,
+  GBC_NONINTERACTIVE=1, GBC_LANG
+EOF
+    else
+        cat <<'EOF'
 GBC Server (gbcserver-go) Interactive & Unattended Installer
 
 Usage:
@@ -86,8 +147,8 @@ Options:
   -i, --interactive     Force interactive installation wizard (requires a TTY).
   -y, --yes             Non-interactive mode; accept defaults / passed flags without prompts.
   --non-interactive     Alias for --yes.
-  --lang <zh|en>        Set installer prompt language (auto-detected from locale by default).
-  --version <tag>       Install a specific release tag (e.g. v1.1.0). Default: latest release.
+  --lang <zh|en>        Set installer prompt language (auto-detected from system locale by default).
+  --version <tag>       Install a specific release tag (e.g. v1.2.5). Default: latest release.
   --mirror <url>        GitHub download proxy prefix (e.g. https://gh-proxy.com/).
   --install-dir <dir>   Directory for extracted binary, docs, and GBCPlugin JAR.
                         Default: /opt/gbcserver (root) or $HOME/.local/share/gbcserver (user).
@@ -108,6 +169,7 @@ Environment variables:
   GBC_HTTP_PORT, GBC_START=1, GBC_SYSTEMD=1, GBC_AUTOSTART=1, GBC_SKIP_CHECKSUM=1,
   GBC_NONINTERACTIVE=1, GBC_LANG
 EOF
+    fi
 }
 
 parse_args() {
@@ -124,16 +186,18 @@ parse_args() {
                 shift
                 ;;
             --lang)
-                [ "$#" -ge 2 ] || die "--lang requires a value (zh or en)"
+                [ "$#" -ge 2 ] || die "$(t '--lang 需要指定语言值（zh 或 en）' '--lang requires a value (zh or en)')"
                 UI_LANG="$2"
+                detect_lang
                 shift 2
                 ;;
             --lang=*)
                 UI_LANG="${1#*=}"
+                detect_lang
                 shift
                 ;;
             --version)
-                [ "$#" -ge 2 ] || die "--version requires a value"
+                [ "$#" -ge 2 ] || die "$(t '--version 需要指定版本号' '--version requires a value')"
                 VERSION="$2"
                 shift 2
                 ;;
@@ -142,7 +206,7 @@ parse_args() {
                 shift
                 ;;
             --mirror)
-                [ "$#" -ge 2 ] || die "--mirror requires a value"
+                [ "$#" -ge 2 ] || die "$(t '--mirror 需要指定代理地址' '--mirror requires a value')"
                 MIRROR="$2"
                 shift 2
                 ;;
@@ -151,7 +215,7 @@ parse_args() {
                 shift
                 ;;
             --install-dir)
-                [ "$#" -ge 2 ] || die "--install-dir requires a value"
+                [ "$#" -ge 2 ] || die "$(t '--install-dir 需要指定目录路径' '--install-dir requires a value')"
                 INSTALL_DIR="$2"
                 shift 2
                 ;;
@@ -160,7 +224,7 @@ parse_args() {
                 shift
                 ;;
             --bin-dir)
-                [ "$#" -ge 2 ] || die "--bin-dir requires a value"
+                [ "$#" -ge 2 ] || die "$(t '--bin-dir 需要指定目录路径' '--bin-dir requires a value')"
                 BIN_DIR="$2"
                 shift 2
                 ;;
@@ -169,7 +233,7 @@ parse_args() {
                 shift
                 ;;
             --data-dir)
-                [ "$#" -ge 2 ] || die "--data-dir requires a value"
+                [ "$#" -ge 2 ] || die "$(t '--data-dir 需要指定目录路径' '--data-dir requires a value')"
                 DATA_DIR="$2"
                 shift 2
                 ;;
@@ -178,7 +242,7 @@ parse_args() {
                 shift
                 ;;
             --port)
-                [ "$#" -ge 2 ] || die "--port requires a value"
+                [ "$#" -ge 2 ] || die "$(t '--port 需要指定端口号' '--port requires a value')"
                 HTTP_PORT="$2"
                 shift 2
                 ;;
@@ -211,11 +275,11 @@ parse_args() {
                 shift
                 ;;
             -h|--help)
-                print_help
-                exit 0
+                SHOW_HELP=1
+                shift
                 ;;
             *)
-                die "Unknown option: $1 (use --help for usage)"
+                die "$(t "未知选项：$1（请使用 --help 查看用法）" "Unknown option: $1 (use --help for usage)")"
                 ;;
         esac
     done
@@ -279,10 +343,10 @@ prompt_confirm() {
             '')
                 [ "$_c_def" = "y" ] && return 0 || return 1
                 ;;
-            y|Y|yes|YES)
+            y|Y|yes|YES|是)
                 return 0
                 ;;
-            n|N|no|NO)
+            n|N|no|NO|否)
                 return 1
                 ;;
             *)
@@ -319,14 +383,14 @@ detect_target() {
                 ppc64le|powerpc64le)     TARGET="linux-ppc64le" ;;
                 riscv64)                 TARGET="linux-riscv64" ;;
                 s390x)                   TARGET="linux-s390x" ;;
-                *) die "Unsupported Linux architecture: $ARCH_RAW" ;;
+                *) die "$(t "不支持的 Linux 架构：${ARCH_RAW}" "Unsupported Linux architecture: ${ARCH_RAW}")" ;;
             esac
             ;;
         Darwin)
             case "$ARCH_RAW" in
                 x86_64|amd64)  TARGET="darwin-amd64" ;;
                 arm64|aarch64) TARGET="darwin-arm64" ;;
-                *) die "Unsupported macOS architecture: $ARCH_RAW" ;;
+                *) die "$(t "不支持的 macOS 架构：${ARCH_RAW}" "Unsupported macOS architecture: ${ARCH_RAW}")" ;;
             esac
             ;;
         FreeBSD)
@@ -335,30 +399,30 @@ detect_target() {
                 i386|i686|386) TARGET="freebsd-386" ;;
                 arm64|aarch64) TARGET="freebsd-arm64" ;;
                 arm*)          TARGET="freebsd-arm" ;;
-                *) die "Unsupported FreeBSD architecture: $ARCH_RAW" ;;
+                *) die "$(t "不支持的 FreeBSD 架构：${ARCH_RAW}" "Unsupported FreeBSD architecture: ${ARCH_RAW}")" ;;
             esac
             ;;
         OpenBSD)
             case "$ARCH_RAW" in
                 amd64|x86_64)  TARGET="openbsd-amd64" ;;
                 arm64|aarch64) TARGET="openbsd-arm64" ;;
-                *) die "Unsupported OpenBSD architecture: $ARCH_RAW" ;;
+                *) die "$(t "不支持的 OpenBSD 架构：${ARCH_RAW}" "Unsupported OpenBSD architecture: ${ARCH_RAW}")" ;;
             esac
             ;;
         NetBSD)
             case "$ARCH_RAW" in
                 amd64|x86_64) TARGET="netbsd-amd64" ;;
-                *) die "Unsupported NetBSD architecture: $ARCH_RAW" ;;
+                *) die "$(t "不支持的 NetBSD 架构：${ARCH_RAW}" "Unsupported NetBSD architecture: ${ARCH_RAW}")" ;;
             esac
             ;;
         SunOS)
             case "$ARCH_RAW" in
                 i86pc|amd64|x86_64) TARGET="illumos-amd64" ;;
-                *) die "Unsupported illumos architecture: $ARCH_RAW" ;;
+                *) die "$(t "不支持的 illumos 架构：${ARCH_RAW}" "Unsupported illumos architecture: ${ARCH_RAW}")" ;;
             esac
             ;;
         *)
-            die "Unsupported OS: $OS_RAW (on Windows, please use install.ps1)"
+            die "$(t "不支持的操作系统：${OS_RAW}（Windows 请使用 install.ps1）" "Unsupported OS: ${OS_RAW} (on Windows, please use install.ps1)")"
             ;;
     esac
 }
@@ -411,7 +475,7 @@ run_interactive_wizard() {
 
     # 1. Release version
     _def_ver="${VERSION:-latest}"
-    prompt_input "$(t '安装版本（留空或输入 latest 获取最新正式版，例如 v1.1.0）' 'Release version (latest or tag like v1.1.0)')" "$_def_ver"
+    prompt_input "$(t '安装版本（留空或输入 latest 获取最新正式版，例如 v1.2.5）' 'Release version (latest or tag like v1.2.5)')" "$_def_ver"
     if [ "$PROMPT_RESULT" = "latest" ]; then
         VERSION=""
     else
@@ -545,7 +609,7 @@ http_get_text() {
     elif has_cmd wget; then
         wget -qO- --timeout=15 --tries=3 --header="Accept: application/vnd.github+json" "$url"
     else
-        die "Neither curl nor wget was found. Please install curl or wget and retry."
+        die "$(t '未找到 curl 或 wget，请先安装其中一个工具后重试。' 'Neither curl nor wget was found. Please install curl or wget and retry.')"
     fi
 }
 
@@ -557,7 +621,7 @@ http_download() {
     elif has_cmd wget; then
         wget --timeout=20 --tries=3 -O "$dest" "$url"
     else
-        die "Neither curl nor wget was found. Please install curl or wget and retry."
+        die "$(t '未找到 curl 或 wget，请先安装其中一个工具后重试。' 'Neither curl nor wget was found. Please install curl or wget and retry.')"
     fi
 }
 
@@ -601,7 +665,7 @@ resolve_version() {
         esac
     fi
 
-    [ -n "$tag" ] || die "Failed to determine latest release tag. Pass --version vX.Y.Z explicitly."
+    [ -n "$tag" ] || die "$(t '无法确定最新发布版本，请显式传入 --version vX.Y.Z。' 'Failed to determine latest release tag. Pass --version vX.Y.Z explicitly.')"
     VERSION="$tag"
 }
 
@@ -616,7 +680,7 @@ compute_sha256() {
     elif has_cmd python3; then
         python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$file_path"
     else
-        die "No SHA-256 tool found (sha256sum, shasum, openssl, or python3)."
+        die "$(t '未找到 SHA-256 校验工具（需要 sha256sum、shasum、openssl 或 python3）。' 'No SHA-256 tool found (sha256sum, shasum, openssl, or python3).')"
     fi
 }
 
@@ -652,7 +716,7 @@ extract_zip() {
     elif has_cmd python3; then
         python3 -m zipfile -e "$zip_file" "$dest_dir"
     else
-        die "No zip extractor found (need unzip, bsdtar, or python3)."
+        die "$(t '未找到 ZIP 解压工具（需要 unzip、bsdtar 或 python3）。' 'No zip extractor found (need unzip, bsdtar, or python3).')"
     fi
 }
 
@@ -676,9 +740,9 @@ stop_existing_service() {
 }
 
 install_systemd_service() {
-    [ "$OS_RAW" = "Linux" ] || die "--systemd is only supported on Linux."
-    is_root || die "--systemd requires root privileges (run with sudo)."
-    has_cmd systemctl || die "systemctl not found."
+    [ "$OS_RAW" = "Linux" ] || die "$(t '--systemd 仅支持 Linux 系统。' '--systemd is only supported on Linux.')"
+    is_root || die "$(t '--systemd 需要 root 权限（请使用 sudo 运行）。' '--systemd requires root privileges (run with sudo).')"
+    has_cmd systemctl || die "$(t '未找到 systemctl。' 'systemctl not found.')"
 
     svc_data_dir="${DATA_DIR:-/var/lib/gbcserver}"
     if ! id "$SERVICE_USER" >/dev/null 2>&1; then
@@ -689,7 +753,7 @@ install_systemd_service() {
         elif has_cmd adduser; then
             adduser -S -D -H -h "$svc_data_dir" "$SERVICE_USER"
         else
-            die "Cannot create system user '${SERVICE_USER}': useradd/adduser not found."
+            die "$(t "无法创建系统用户 '${SERVICE_USER}'：未找到 useradd 或 adduser。" "Cannot create system user '${SERVICE_USER}': useradd/adduser not found.")"
         fi
     fi
 
@@ -777,8 +841,15 @@ do_uninstall() {
 }
 
 main() {
+    detect_lang
     parse_args "$@"
     detect_lang
+
+    if [ "$SHOW_HELP" -eq 1 ]; then
+        print_help
+        exit 0
+    fi
+
     set_default_paths
 
     if [ "$DO_UNINSTALL" -eq 1 ]; then
@@ -789,7 +860,7 @@ main() {
     detect_target
 
     if [ "$FORCE_INTERACTIVE" -eq 1 ]; then
-        can_interact || die "Interactive mode requested, but no TTY (/dev/tty) is available."
+        can_interact || die "$(t '已指定交互模式，但当前没有可用 TTY（/dev/tty）。' 'Interactive mode requested, but no TTY (/dev/tty) is available.')"
         run_interactive_wizard
     elif [ "$NON_INTERACTIVE" -eq 0 ] && [ "${CI:-}" != "true" ] && can_interact; then
         run_interactive_wizard
@@ -801,7 +872,7 @@ main() {
     fi
 
     if [ -n "$HTTP_PORT" ] && ! is_valid_port "$HTTP_PORT"; then
-        die "Invalid HTTP port: $HTTP_PORT (must be 1-65535)"
+        die "$(t "无效的 HTTP 端口：${HTTP_PORT}（必须在 1-65535 之间）" "Invalid HTTP port: ${HTTP_PORT} (must be 1-65535)")"
     fi
 
     resolve_version
@@ -826,7 +897,7 @@ main() {
 
     log_info "$(t '正在解压安装包...' 'Extracting package...')"
     extract_zip "$zip_path" "$extract_dir"
-    [ -f "${extract_dir}/gbcserver" ] || die "Archive is missing the gbcserver binary."
+    [ -f "${extract_dir}/gbcserver" ] || die "$(t '安装包中缺少 gbcserver 主程序文件。' 'Archive is missing the gbcserver binary.')"
 
     stop_existing_service
 

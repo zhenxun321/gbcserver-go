@@ -1057,5 +1057,17 @@ window.GBC_TRANSLATIONS_ADMIN = {
   '正在替换主程序': 'Replacing executable',
   '正在重启服务': 'Restarting service',
   '更新失败': 'Update failed',
-  '处理中': 'Processing'
+  '处理中': 'Processing',
+  'GBCPlugin 插件接口': 'GBCPlugin Endpoint',
+  '兑换插件（兼容端口）': 'Coupon Plugin (Legacy Port)',
+  '正在获取 ${tag} 校验文件...': 'Fetching checksums for ${tag}...',
+  '正在连接并下载 ${tag}...': 'Connecting and downloading ${tag}...',
+  '正在下载 ${tag}（${downloaded} / ${total} · ${percent}% · ${speed}/s）...': 'Downloading ${tag} (${downloaded} / ${total} · ${percent}% · ${speed}/s)...',
+  '正在下载 ${tag}（${downloaded} / ${total} · ${percent}%）...': 'Downloading ${tag} (${downloaded} / ${total} · ${percent}%)...',
+  '正在下载 ${tag}（已下载 ${downloaded} · ${speed}/s）...': 'Downloading ${tag} (${downloaded} downloaded · ${speed}/s)...',
+  '正在下载 ${tag}（已下载 ${downloaded}）...': 'Downloading ${tag} (${downloaded} downloaded)...',
+  '正在校验 ${tag} SHA-256...': 'Verifying SHA-256 for ${tag}...',
+  '正在解压 ${tag} 主程序...': 'Extracting ${tag} binary...',
+  '正在替换主程序至 ${tag}...': 'Replacing binary with ${tag}...',
+  '已替换至 ${tag}，正在重启服务...': 'Replaced with ${tag}, restarting service...'
 };
