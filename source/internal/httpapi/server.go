@@ -1370,6 +1370,7 @@ func (s *Server) handleUserInfo(writer http.ResponseWriter, request *http.Reques
 		"success": true, "username": profile.Username, "points": profile.Points, "joinDate": profile.JoinDate,
 		"onlineTime": profile.OnlineTime, "lastLogin": profile.LastLogin, "avatarPath": profile.AvatarPath,
 		"serverStatus": profile.ServerStatus, "serverStatuses": profile.ServerStatuses,
+		"serverOnlineTimes": profile.ServerOnlineTimes,
 	})
 }
 

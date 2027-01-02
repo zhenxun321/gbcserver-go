@@ -474,5 +474,11 @@ func (s *Server) handleAdminServerDelete(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, status, map[string]any{"success": false, "message": err.Error()})
 		return
 	}
+	if s.pluginNodes != nil {
+		s.pluginNodes.Remove(serverID)
+	}
+	if s.status != nil {
+		s.status.InvalidateTargetCache()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "服务器节点已删除", "serverId": serverID})
 }

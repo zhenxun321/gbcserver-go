@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	statusmod "gbcserver/source/internal/modules/status"
 	"gbcserver/source/internal/store"
 )
 
@@ -551,5 +552,505 @@ func TestStatusMonitorIntervalDynamicAndCacheTTLCap(t *testing.T) {
 	ttlRemaining := server.status.ResponseCacheExpiresAt().Sub(before)
 	if ttlRemaining > 6*time.Second+500*time.Millisecond {
 		t.Fatalf("响应缓存 TTL 应受限于当前采样间隔 6s，实际=%v", ttlRemaining)
+	}
+}
+
+func TestStableTargetKeyPreservesHistoryAcrossPortChangeAndMultiServerNames(t *testing.T) {
+	server, _ := testServer(t)
+	ctx := context.Background()
+	if err := server.configStore.Set(ctx, "portWebhookEnabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.configStore.Set(ctx, "portWebhookAuthEnabled", "false"); err != nil {
+		t.Fatal(err)
+	}
+	server.Config.StatusServers = []StatusServerConfig{
+		{Name: "电信线路", Host: "v4-survival.example.test", DefaultPort: 25565, RecordType: StatusRecordTypeA, ServerID: "survival"},
+		{Name: "电信线路", Host: "v4-skyblock.example.test", DefaultPort: 25566, RecordType: StatusRecordTypeA, ServerID: "skyblock"},
+	}
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	server.status.SetMonitorStateForTest(true, 0)
+
+	beforeTargets, err := server.statusTargets(ctx)
+	if err != nil || len(beforeTargets) != 2 {
+		t.Fatalf("读取初始目标失败: len=%d err=%v", len(beforeTargets), err)
+	}
+	if beforeTargets[0].Key == beforeTargets[1].Key {
+		t.Fatalf("不同子服同名线路采样 Key 不应冲突: %q", beforeTargets[0].Key)
+	}
+
+	now := time.Now().Truncate(time.Second)
+	for i := 0; i < 2; i++ {
+		if err := server.persistStatusSample(ctx, beforeTargets[0], map[string]any{"online": true, "latencyMs": int64(15)}, now.Add(-time.Duration(3-i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 通过端口 Webhook 更新 skyblock 的端口，不应影响 survival；再更新 survival 端口，Key 应保持稳定且历史保留。
+	for _, body := range []string{
+		`{"name":"电信线路","host":"v4-skyblock.example.test","serverId":"skyblock","port":39002}`,
+		`{"name":"电信线路","host":"v4-survival.example.test","serverId":"survival","port":39001}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, server.Config.WebhookPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		server.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("端口 Webhook 更新失败: code=%d body=%s", res.Code, res.Body.String())
+		}
+	}
+
+	afterTargets, err := server.statusTargets(ctx)
+	if err != nil || len(afterTargets) != 2 {
+		t.Fatalf("更新后读取目标失败: len=%d err=%v", len(afterTargets), err)
+	}
+	if afterTargets[0].Port != 39001 || afterTargets[1].Port != 39002 {
+		t.Fatalf("多服同名线路端口覆盖异常: survival=%d skyblock=%d", afterTargets[0].Port, afterTargets[1].Port)
+	}
+	if afterTargets[0].Key != beforeTargets[0].Key {
+		t.Fatalf("端口变更后稳定采样 Key 不应变化: before=%q after=%q", beforeTargets[0].Key, afterTargets[0].Key)
+	}
+
+	if err := server.persistStatusSample(ctx, afterTargets[0], map[string]any{"online": true, "latencyMs": int64(18)}, now); err != nil {
+		t.Fatal(err)
+	}
+	history, err := server.statusHistoryForTarget(ctx, afterTargets[0], now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if history.SampleCount7d != 3 || len(history.Samples) != 3 {
+		t.Fatalf("端口变更后应保留完整 3 条历史采样，实际=%+v", history)
+	}
+}
+
+func TestMultiServerAlertScopeAndPayloadIncludesServerID(t *testing.T) {
+	server, _ := testServer(t)
+	ctx := context.Background()
+	server.Config.StatusAlertAfter = 2 * time.Minute
+	server.Config.StatusAlertWebhookEnabled = true
+	server.Config.StatusAlertRecoveryEnabled = true
+	if err := server.configStore.Set(ctx, "allowPrivateAlertWebhook", "true"); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	type alertPayload struct {
+		Event    string `json:"event"`
+		ServerID string `json:"serverId"`
+		State    string `json:"state"`
+		Targets  []struct {
+			Name     string `json:"name"`
+			ServerID string `json:"serverId"`
+		} `json:"targets"`
+	}
+	var received []alertPayload
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p alertPayload
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		received = append(received, p)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer webhook.Close()
+	server.Config.StatusAlertWebhookURL = webhook.URL
+
+	// survival 全线离线，skyblock 在线：应仅对 survival 触发离线与恢复告警。
+	targets := []statusTarget{
+		{Name: "电信", Host: "s1.example.test", Port: 25565, ServerID: "survival", Online: false},
+		{Name: "移动", Host: "s2.example.test", Port: 25565, ServerID: "survival", Online: false},
+		{Name: "直连", Host: "k1.example.test", Port: 25566, ServerID: "skyblock", Online: true},
+	}
+	groups := statusmod.GroupTargetsByServer(targets)
+	if len(groups) != 2 {
+		t.Fatalf("应拆分为 2 个子服告警分组，实际=%d", len(groups))
+	}
+
+	start := time.Now().Truncate(time.Second)
+	for _, offset := range []time.Duration{0, 2 * time.Minute} {
+		for _, g := range groups {
+			event, startedAt, err := server.evaluateStatusAlertForKey(ctx, g.TargetKey, g.AllOffline, start.Add(offset))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event != "" {
+				server.dispatchStatusAlertForKey(ctx, g.TargetKey, event, startedAt, g.Targets)
+			}
+		}
+	}
+	// survival 恢复在线
+	targets[0].Online = true
+	for _, g := range statusmod.GroupTargetsByServer(targets) {
+		event, startedAt, err := server.evaluateStatusAlertForKey(ctx, g.TargetKey, g.AllOffline, start.Add(3*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event != "" {
+			server.dispatchStatusAlertForKey(ctx, g.TargetKey, event, startedAt, g.Targets)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 2 {
+		t.Fatalf("应仅对 survival 收到 1 次离线和 1 次恢复告警，实际=%d %+v", len(received), received)
+	}
+	if received[0].Event != "outage" || received[0].ServerID != "survival" || len(received[0].Targets) != 2 || received[0].Targets[0].ServerID != "survival" {
+		t.Fatalf("离线告警应携带子服 serverId 及对应线路: %+v", received[0])
+	}
+	if received[1].Event != "recovery" || received[1].ServerID != "survival" {
+		t.Fatalf("恢复告警应携带子服 serverId: %+v", received[1])
+	}
+
+	// 验证模板变量 {{serverId}} 渲染
+	rendered, _, err := buildStatusAlertWebhookPayload("outage", start, start.Add(2*time.Minute), targets[:2], `{"srv":"{{serverId}}","targets":"{{targets}}"}`)
+	if err != nil || !strings.Contains(rendered, `"srv":"survival"`) || !strings.Contains(rendered, "[survival]") {
+		t.Fatalf("模板 {{serverId}} 渲染异常: %q err=%v", rendered, err)
+	}
+}
+
+func TestAlertWebhookRetryAndClearAlertSentOnTotalFailure(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. 前两次 502/503，第 3 次 200：指数退避重试应成功。
+	var attempts int
+	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts < 3 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer flaky.Close()
+	code, usedAttempts, err := statusmod.SendAlertWebhookWithRetry(ctx, flaky.URL, http.MethodPost, "", `{"ok":true}`, "application/json", true, statusmod.WebhookRetryConfig{
+		MaxAttempts: 3,
+		BaseBackoff: 5 * time.Millisecond,
+	})
+	if err != nil || code != http.StatusOK || usedAttempts != 3 {
+		t.Fatalf("瞬时 502 应在重试后成功: code=%d attempts=%d err=%v", code, usedAttempts, err)
+	}
+
+	// 2. 400 客户端错误不应浪费重试。
+	var badReqAttempts int
+	badReq := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		badReqAttempts++
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer badReq.Close()
+	code, usedAttempts, err = statusmod.SendAlertWebhookWithRetry(ctx, badReq.URL, http.MethodPost, "", `{}`, "application/json", true, statusmod.WebhookRetryConfig{
+		MaxAttempts: 3,
+		BaseBackoff: 5 * time.Millisecond,
+	})
+	if err != nil || code != http.StatusBadRequest || usedAttempts != 1 || badReqAttempts != 1 {
+		t.Fatalf("HTTP 400 不应重试: code=%d attempts=%d hits=%d err=%v", code, usedAttempts, badReqAttempts, err)
+	}
+
+	// 3. 全部渠道失败时回滚 alert_sent_at，下轮可补发，且 LastAlertDelivery 记录可观测状态。
+	server, _ := testServer(t)
+	var failMode = true
+	var modeMu sync.Mutex
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		modeMu.Lock()
+		shouldFail := failMode
+		modeMu.Unlock()
+		if shouldFail {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer downstream.Close()
+
+	alertCfg := statusmod.AlertRuntimeConfig{
+		AlertAfter:     time.Minute,
+		WebhookEnabled: true,
+		WebhookURL:     downstream.URL,
+		WebhookMethod:  http.MethodPost,
+	}
+	targetKey := "server:survival"
+	targets := []statusTarget{{Name: "主线", Host: "s1.example.test", Port: 25565, ServerID: "survival"}}
+	t0 := time.Now().Truncate(time.Second)
+	_, _, _ = server.status.EvaluateAlertForKey(ctx, targetKey, alertCfg, false, true, t0)
+	event, startedAt, err := server.status.EvaluateAlertForKey(ctx, targetKey, alertCfg, false, true, t0.Add(time.Minute))
+	if err != nil || event != "outage" {
+		t.Fatalf("期望触发 outage，实际 event=%q err=%v", event, err)
+	}
+	res := server.status.DispatchAlert(ctx, alertCfg, event, startedAt, targets, statusmod.AlertDispatchOptions{
+		AllowPrivateWebhook: true,
+		TargetKey:           targetKey,
+		WebhookRetry:        statusmod.WebhookRetryConfig{MaxAttempts: 2, BaseBackoff: 5 * time.Millisecond},
+	})
+	if res.Delivered() || res.WebhookAttempts != 2 || res.WebhookStatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("预期投递失败并尝试 2 次，实际=%+v", res)
+	}
+	if err := server.status.ClearAlertSent(ctx, targetKey); err != nil {
+		t.Fatal(err)
+	}
+	last := server.status.LastAlertDelivery()
+	if last == nil || last.Delivered || last.ServerID != "survival" || last.WebhookStatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("LastAlertDelivery 状态异常: %+v", last)
+	}
+
+	// 下游恢复后下一轮采样应重新触发 outage 并成功投递。
+	modeMu.Lock()
+	failMode = false
+	modeMu.Unlock()
+	event, startedAt, err = server.status.EvaluateAlertForKey(ctx, targetKey, alertCfg, false, true, t0.Add(2*time.Minute))
+	if err != nil || event != "outage" {
+		t.Fatalf("回滚 alert_sent_at 后下轮应重新触发 outage，实际 event=%q err=%v", event, err)
+	}
+	res = server.status.DispatchAlert(ctx, alertCfg, event, startedAt, targets, statusmod.AlertDispatchOptions{
+		AllowPrivateWebhook: true,
+		TargetKey:           targetKey,
+		WebhookRetry:        statusmod.WebhookRetryConfig{MaxAttempts: 2, BaseBackoff: 5 * time.Millisecond},
+	})
+	if !res.Delivered() || !res.WebhookOK {
+		t.Fatalf("下游恢复后补发应成功，实际=%+v", res)
+	}
+}
+
+func TestProbeDirectSLPPingRTTAndSRVMultiRecordFailover(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	livePort := listener.Addr().(*net.TCPAddr).Port
+
+	// 启动一个支持完整 SLP Status + 0x01 Ping/Pong（带 25ms 人工延迟）的模拟 MC 服务。
+	go func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				if _, err := readStatusPacket(c); err != nil {
+					return
+				}
+				if _, err := readStatusPacket(c); err != nil {
+					return
+				}
+				jsonBody := `{"version":{"name":"Paper 1.21.8"},"players":{"online":3,"max":20},"description":{"text":"PingPongTest"}}`
+				statusPayload := append(encodeVarInt(0), encodeString(jsonBody)...)
+				if err := writeStatusPacket(c, statusPayload); err != nil {
+					return
+				}
+				pingFrame, err := readStatusPacket(c)
+				if err != nil {
+					return
+				}
+				time.Sleep(25 * time.Millisecond)
+				_ = writeStatusPacket(c, pingFrame)
+			}(conn)
+		}
+	}()
+
+	// 准备一个保证不可达的本地端口作为 Priority 10 故障记录。
+	deadListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := deadListener.Addr().(*net.TCPAddr).Port
+	_ = deadListener.Close()
+
+	server, _ := testServer(t)
+	server.Config.StatusTimeout = 2 * time.Second
+	server.Config.StatusAPIs = []StatusAPIConfig{}
+	server.Config.SRVLookup = func(_ context.Context, _, _, _ string) (string, []*net.SRV, error) {
+		// 故意乱序返回，验证按 Priority 升序排列并在首条失败时自动回退到次选 SRV 记录。
+		return "_minecraft._tcp.play.example.test.", []*net.SRV{
+			{Target: "127.0.0.1.", Port: uint16(livePort), Priority: 20, Weight: 10},
+			{Target: "127.0.0.1.", Port: uint16(deadPort), Priority: 10, Weight: 50},
+		}, nil
+	}
+
+	data := server.probeStatusTarget(context.Background(), statusTarget{
+		Name:       "多记录SRV",
+		Host:       "play.example.test",
+		RecordType: StatusRecordTypeSRV,
+		Key:        "srv:play.example.test",
+	})
+	if online, _ := data["online"].(bool); !online {
+		t.Fatalf("SRV 首条不可达时应回退至次选记录并在线，实际=%+v", data)
+	}
+	if gotPort, _ := statusIntValue(data["resolvedPort"]); gotPort != livePort {
+		t.Fatalf("应命中次选 SRV 端口 %d，实际=%d", livePort, gotPort)
+	}
+	if data["latencyMethod"] != "slp_ping" {
+		t.Fatalf("应通过 SLP 0x01 Ping/Pong 测量延迟，实际 latencyMethod=%v", data["latencyMethod"])
+	}
+	if latencyMs, ok := data["latencyMs"].(int64); !ok || latencyMs < 20 {
+		t.Fatalf("SLP Ping/Pong 真实 RTT 应 >= 20ms，实际=%v", data["latencyMs"])
+	}
+}
+
+func TestWebhookTestEndpointPluginEventsAndResponseSnippet(t *testing.T) {
+	server, db := testServer(t)
+	server.adminSessions.Put("admin-sess", "admin", time.Now().Add(time.Hour))
+	cfg := store.ConfigStore{DB: db}
+	_ = cfg.Set(context.Background(), "allowPrivateAlertWebhook", "true")
+
+	var lastEvent string
+	var statusCode = http.StatusOK
+	var respText = `{"errcode":0,"errmsg":"ok-plugin"}`
+	var mu sync.Mutex
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		lastEvent, _ = body["event"].(string)
+		code := statusCode
+		text := respText
+		mu.Unlock()
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(text))
+	}))
+	defer downstream.Close()
+	_ = cfg.Set(context.Background(), "statusAlertWebhookURL", downstream.URL)
+
+	// 1. 测试 plugin_outage 事件并返回响应摘要和耗时。
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/alert/webhook/test", strings.NewReader(`{"event":"plugin_outage"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Session", "admin-sess")
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("plugin_outage 测试应成功: code=%d body=%s", res.Code, res.Body.String())
+	}
+	var okBody map[string]any
+	_ = json.Unmarshal(res.Body.Bytes(), &okBody)
+	if okBody["responseBody"] != `{"errcode":0,"errmsg":"ok-plugin"}` {
+		t.Fatalf("测试接口应返回目标响应摘要: %+v", okBody)
+	}
+	mu.Lock()
+	gotEvent := lastEvent
+	mu.Unlock()
+	if gotEvent != "plugin_outage" {
+		t.Fatalf("下游应收到 plugin_outage 事件，实际=%q", gotEvent)
+	}
+
+	// 2. 下游返回非 2xx 错误 JSON 时，测试接口应透传响应摘要便于排障。
+	mu.Lock()
+	statusCode = http.StatusBadGateway
+	respText = `{"errcode":310000,"errmsg":"sign not match"}`
+	mu.Unlock()
+	failReq := httptest.NewRequest(http.MethodPost, "/api/admin/alert/webhook/test", strings.NewReader(`{"event":"outage"}`))
+	failReq.Header.Set("Content-Type", "application/json")
+	failReq.Header.Set("X-Admin-Session", "admin-sess")
+	failRes := httptest.NewRecorder()
+	server.ServeHTTP(failRes, failReq)
+	if failRes.Code != http.StatusBadRequest || !strings.Contains(failRes.Body.String(), "sign not match") {
+		t.Fatalf("非 2xx 时应返回目标响应摘要: code=%d body=%s", failRes.Code, failRes.Body.String())
+	}
+}
+
+func TestAlertWebhookHMACSignatureAndServerStatusMetadata(t *testing.T) {
+	server, db := testServer(t)
+	ctx := context.Background()
+	server.adminSessions.Put("admin-sess", "admin", time.Now().Add(time.Hour))
+	cfg := store.ConfigStore{DB: db}
+	_ = cfg.Set(ctx, "allowPrivateAlertWebhook", "true")
+	_ = cfg.Set(ctx, "statusAlertWebhookEnabled", "true")
+	_ = cfg.Set(ctx, "statusAlertWebhookSecret", "top-secret-hmac-key")
+
+	var gotSig, gotTS, gotBody string
+	var mu sync.Mutex
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := json.Marshal(map[string]any{})
+		_ = raw
+		buf := make([]byte, 0, 1024)
+		chunk := make([]byte, 512)
+		for {
+			n, err := r.Body.Read(chunk)
+			if n > 0 {
+				buf = append(buf, chunk[:n]...)
+			}
+			if err != nil {
+				break
+			}
+		}
+		mu.Lock()
+		gotSig = r.Header.Get("X-GBC-Signature-256")
+		gotTS = r.Header.Get("X-GBC-Timestamp")
+		gotBody = string(buf)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer downstream.Close()
+	_ = cfg.Set(ctx, "statusAlertWebhookURL", downstream.URL)
+
+	// 1. 派发告警应自动携带可验证的 HMAC-SHA256 签名头。
+	server.dispatchStatusAlertForKey(ctx, "server:survival", "outage", time.Now().Add(-time.Minute), []statusTarget{
+		{Name: "主线", Host: "s1.example.test", Port: 25565, ServerID: "survival"},
+	})
+	mu.Lock()
+	sig, tsStr, body := gotSig, gotTS, gotBody
+	mu.Unlock()
+	if sig == "" || tsStr == "" {
+		t.Fatalf("应附带 X-GBC-Signature-256 与 X-GBC-Timestamp，实际 sig=%q ts=%q", sig, tsStr)
+	}
+	var ts int64
+	if err := json.Unmarshal([]byte(tsStr), &ts); err != nil {
+		t.Fatalf("X-GBC-Timestamp 应为整数时间戳: %q", tsStr)
+	}
+	expectedSig := statusmod.SignAlertWebhookPayload("top-secret-hmac-key", ts, body)
+	if sig != expectedSig {
+		t.Fatalf("HMAC 签名不匹配: got=%q want=%q", sig, expectedSig)
+	}
+
+	// 2. /api/admin/config 应脱敏 statusAlertWebhookSecret 并返回 lastAlertDelivery。
+	cfgReq := httptest.NewRequest(http.MethodPost, "/api/admin/config", strings.NewReader(`{"action":"get"}`))
+	cfgReq.Header.Set("Content-Type", "application/json")
+	cfgReq.Header.Set("X-Admin-Session", "admin-sess")
+	cfgRes := httptest.NewRecorder()
+	server.ServeHTTP(cfgRes, cfgReq)
+	if cfgRes.Code != http.StatusOK {
+		t.Fatalf("读取配置失败: %d %s", cfgRes.Code, cfgRes.Body.String())
+	}
+	var cfgPayload struct {
+		Config map[string]any `json:"config"`
+	}
+	if err := json.Unmarshal(cfgRes.Body.Bytes(), &cfgPayload); err != nil {
+		t.Fatal(err)
+	}
+	if cfgPayload.Config["statusAlertWebhookSecretConfigured"] != true {
+		t.Fatalf("应标记 statusAlertWebhookSecretConfigured=true: %+v", cfgPayload.Config)
+	}
+	if _, leaked := cfgPayload.Config["statusAlertWebhookSecret"]; leaked {
+		t.Fatalf("不应向前端明文泄露 statusAlertWebhookSecret")
+	}
+	if cfgPayload.Config["lastAlertDelivery"] == nil {
+		t.Fatalf("应返回 lastAlertDelivery 投递状态")
+	}
+
+	// 3. /api/serverStatus 应返回 appVersion 与子服 serverName。
+	if _, err := db.Exec(`INSERT INTO servers(server_id, name, enabled, sort_order, created_at, updated_at) VALUES('survival', '生存主服', 1, 0, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	server.Config.StatusServers = []StatusServerConfig{{Name: "主线", Host: "s1.example.test", DefaultPort: 25565, ServerID: "survival"}}
+	server.status.SetMonitorStateForTest(true, 0)
+	targetKey := statusmod.BuildStableTargetKey(StatusRecordTypeA, "survival", "s1.example.test", "主线", false)
+	if err := server.persistStatusSample(ctx, statusTarget{Name: "主线", Host: "s1.example.test", Port: 25565, ServerID: "survival", Key: targetKey}, map[string]any{"online": true, "latencyMs": int64(10)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stRes := httptest.NewRecorder()
+	server.ServeHTTP(stRes, httptest.NewRequest(http.MethodPost, "/api/serverStatus", nil))
+	var stPayload struct {
+		AppVersion string `json:"appVersion"`
+		Servers    []struct {
+			ServerName string `json:"serverName"`
+		} `json:"servers"`
+	}
+	if err := json.Unmarshal(stRes.Body.Bytes(), &stPayload); err != nil {
+		t.Fatal(err)
+	}
+	if stPayload.AppVersion == "" || len(stPayload.Servers) != 1 || stPayload.Servers[0].ServerName != "生存主服" {
+		t.Fatalf("serverStatus 应返回 appVersion 与 serverName: %+v", stPayload)
 	}
 }

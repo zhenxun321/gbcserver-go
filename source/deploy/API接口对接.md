@@ -34,7 +34,7 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/publicConfig` | 可选 `X-Web-Session` | 返回 `shopEnabled`、`statusMonitorEnabled`、`announcement`（多条自定义弹出式公告：`active/count/version/items[]`，单条含 `id/version/level/displayScope/pinned/title/content/startAt/endAt`；默认 `displayScope=logged_in` 仅登录后返回，自定义 `displayScope=all` 在未登录页也返回）及网页上传大小、商品数量和请求体限制，不包含密钥。（兼容 `GET` 需开启 `allowLegacyGetApi`） |
 | `POST /api/webLogin` | 无 | 玩家网页登录。JSON `{ "username":"玩家名", "password":"口令" }`；成功返回 `success/session/username/message`。 |
 | `POST /api/webLogout` | Web session | 注销当前玩家 Web 会话。 |
-| `POST /api/userInfo` | Web session | 读取当前用户资料、积分、在线状态。Session 放在 `X-Web-Session`；可附 `username`，但必须和 session 用户相同。 |
+| `POST /api/userInfo` | Web session | 读取当前用户资料、积分、总在线时长、多服在线状态（`serverStatuses`）与分服累计在线时长（`serverOnlineTimes`）。Session 放在 `X-Web-Session`；可附 `username`，但必须和 session 用户相同。 |
 | `POST /api/sign` | Web session | 执行每日签到；用 `X-Web-Session` 传 session，可选 `username`。重复签到以 JSON `success:false` 返回。 |
 | `POST /api/signHistory` | Web session | 查询签到状态和历史。 |
 | `POST /api/leaderboard` | Web 或管理员 session | 查询积分/在线榜单（内置 20 秒预序列化缓存与 singleflight 合并）。Session 放 `X-Web-Session` 或 `X-Admin-Session`。 |
@@ -48,7 +48,7 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/security/lockouts` | 管理员 session | 查询或解除当前登录失败锁定列表（JSON `{"action":"list"}` 或 `{"action":"unlock","scope":"web|admin|all","key":"..."}`；兼容 `GET` 需开启 `allowLegacyGetApi`）。 |
 | `POST /api/admin/mail/preview` | 管理员 session | JSON `{ "scene":"register", "template":{...} }`；`template` 可省略以预览已保存模板。返回主题、HTML 和纯文本。 |
 | `POST /api/admin/mail/test` | 管理员 session | JSON `{ "to":"ops@example.com", "scene":"register", "template":{...} }`；`template` 可省略以发送已保存模板。需已启用 `mailEnabled` 并配置 SMTP。 |
-| `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery", "url":"...", "method":"POST|PUT", "headers":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存配置，发送测试告警并返回目标 HTTP 状态码。 |
+| `POST /api/admin/alert/webhook/test` | 管理员 session | JSON `{ "event":"outage|recovery|plugin_outage|plugin_recovery", "url":"...", "method":"POST|PUT", "headers":"...", "secret":"...", "outageBody":"...", "recoveryBody":"..." }`；未传字段回退已保存配置，支持 `{{serverId}}` 变量与可选 HMAC-SHA256 签名（`X-GBC-Timestamp` + `X-GBC-Signature-256`），返回目标 HTTP 状态码、`durationMs` 与 `responseBody` 摘要。 |
 | `POST /api/admin/update` | 管理员 session / API Key (`config` 仅限只读) | JSON `{ "action":"status|check|apply" }`；`status`/`check` 查询或触发 GitHub Releases 新版本检测，`apply` 执行在线下载并替换二进制自更新（超高危操作，仅限网页管理员会话，第三方 API 密钥返回 403）。 |
 | `POST /api/admin/backups/list` | 管理员 session | 列出当前数据库自动/手动热备 ZIP 文件、目录与最近错误。 |
 | `POST /api/admin/backups/create` | 管理员 session | 立即执行 SQLite `VACUUM INTO` 在线热备并打包 ZIP。 |
@@ -68,10 +68,10 @@ English: `{base}` refers to the Web/API base address.
 | `POST /api/admin/control` | 仅网页管理员 session | JSON action 可为 `reload`、`stop`、`install-autostart` 或 `uninstall-autostart`；管理式 `start` 支持网页重载、停止及当前用户自启管理（禁止 API 密钥调用）。 |
 | `POST /api/uploadAvatar` | Web session | 支持 `multipart/form-data`（`file` 或 `avatar` 字段，可选 `username`）与 JSON `{ "username":"玩家名", "avatar":"data:image/png|jpeg;base64,..." }`；Session 默认通过 `X-Web-Session` 传入（旧版 body `session` 需开启 `allowLegacyQuerySession`）。接受有效 PNG/JPG/JPEG，服务端强制缩放到最长边 256 像素并重编码，且单玩家仅保留 1 份头像文件。 |
 | `POST /api/uploadItemImage` | 管理员 session | 使用 `multipart/form-data` 的 `file` 字段上传商品图片；仅接受 PNG/JPG/JPEG，受配置上限约束并按文件签名校验。图片会缩放到最长边 512 像素并重新编码；旧版 JSON PNG/JPG/JPEG data URL 仍兼容。成功返回本地 `imageUrl`，商品记录不得填写外部图片链接。 |
-| `POST /api/serverStatus` | 无 | 返回配置线路状态（直连 TCP 优先，失败再走备用 API，并带预序列化缓存与 singleflight）；每条线路包含 `checkedAt`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `samplingIntervalMs`、`nextSampleAt`。SRV 线路返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。 |
+| `POST /api/serverStatus` | 无 | 返回配置线路状态（直连 TCP + Minecraft SLP `0x01` Ping/Pong RTT 优先，失败再走备用 API，并带预序列化缓存与 singleflight）；每条线路包含 `serverId`、`serverName`、`checkedAt`、`latencyMethod`、七天 `availabilityPercent`、`sampleCount7d` 和最近最多 60 个 `samples`；顶层包含 `appVersion`、`samplingIntervalMs`、`nextSampleAt`。SRV 线路按 RFC 2782 Priority/Weight 顺序多记录直连故障转移，返回 `recordType`、`address`、`resolvedHost`、`resolvedPort`、`resolvedViaSRV`。 |
 | `POST /ports` | 无 | 返回端口映射对象。 |
 | `POST <webhookPath>/health` | 无 | 线路端口更新 Webhook 健康探测。仅在 `portWebhookEnabled=true` 时可用，关闭时返回 404；`webhookPath` 默认 `/webhook/update-port`。 |
-| `POST <webhookPath>` | 默认密钥鉴权 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。默认开启 `portWebhookAuthEnabled=true`，需配置 `portWebhookSecret` 并在 `X-Webhook-Secret` 或 `Authorization: Bearer` 中携带。更新已有 A/AAAA 线路对应的端口；SRV 线路不接受端口更新。 |
+| `POST <webhookPath>` | 默认密钥鉴权 | 仅在 `portWebhookEnabled=true` 时可用（关闭时返回 404）。默认开启 `portWebhookAuthEnabled=true`，需配置 `portWebhookSecret` 并在 `X-Webhook-Secret` 或 `Authorization: Bearer` 中携带。支持可选 `serverId` 字段精准更新多服同名 A/AAAA 线路端口并返回 JSON 状态，状态监控运行时自动触发异步重探；SRV 线路不接受端口更新。 |
 
 English: The administrator setup endpoint accepts requests only over loopback TCP and supports an optional `totpSecret`. Use SSH port forwarding for remote setup. The TOTP begin endpoint accepts an optional custom Base32 `secret`; when omitted or empty, it generates a random secret. Rebinding requires `currentCode`. Pending secrets stay in the current admin session and are persisted only after the confirm code succeeds. Each TOTP time step can be used once. Disabling TOTP requires the administrator password and current code. Administrator login accepts `totp` only when two-factor authentication is enabled.
 
@@ -242,4 +242,17 @@ X-GBC-Plugin-Protocol: 2
 ```
 
 令牌明文只在签发时显示一次。发生泄露时立即撤销旧 `token_id` 并重新签发。白名单和兑换的数据库路径必须与正在运行的服务所用数据库一致。首次部署时先生成配置/数据库并启动一次，再签发 token；已有数据库不应通过删除文件来重置。
+
+## 多服矩阵（Multi-Server Matrix）隔离与联动契约
+
+统一控制台同时管理多个子服节点（`servers` 表）时，各接口按以下契约执行隔离或跨服共享：
+
+- **跨服共享**：玩家账号（`users`）、积分与签到（`sign_accounts` / `sign_history`）、排行榜、公告。
+- **按 `serverId` 严格隔离**：
+  - **插件鉴权与节点追踪**：每把插件令牌绑定单个 `server_id`，按节点校验 `enabled` 与可选 `allowed_cidrs`，并独立统计在线人数、版本与多 IP 冲突；删除节点时自动清理 `NodeTracker` 内存状态与 `status_alert_state`（`server:<id>`），若删除的是默认节点则在同一事务自动切换 `app_config["serverID"]` 到剩余首个节点。
+  - **玩家入服授权与分服在线时长**：`/api` `login`/`logout` 支持指定 `serverId` 或 `all`；插件 `Join`/`Logout`/`Heartbeat`/租约过期同步累加 `users.online_time_ms` 与 `user_server_stats.online_time_ms`；`/api/userInfo` 同时返回 `serverStatuses` 与 `serverOnlineTimes`。
+  - **物品目录**：`POST /items/sync` 与 `GET /api/admin/minecraft-items?serverId=<id>` 按子服隔离，未同步时回退默认目录。
+  - **商城商品与兑换码**：`serverId` 留空表示全服通用，非空表示限定子服；玩家购买限定服商品时生成的兑换码自动继承 `serverId`；插件 `/api` 核销 `useCoupon` 严格校验 `coupon.server_id` 与令牌 `server_id` 一致。
+  - **状态监控、端口更新与告警 Webhook**：不同 `serverId` 允许配置同名线路（同一 `serverId` 内禁止重名）；采样使用稳定 Key 保证端口变更不丢历史；`/webhook/update-port` 支持可选 `serverId`；状态与插件告警按子服独立触发并支持 `{{serverId}}` 变量、重试及可选 HMAC-SHA256 签名（`X-GBC-Timestamp` + `X-GBC-Signature-256`）。
+  - **便携备份互通**：`/api/admin/backups/export` 与 `import` 完整覆盖 `servers`、`server_item_catalogs`、`user_server_stats`、`shop_items`、`coupons`、`plugin_tokens`、`ports`、`status_samples` 与 `status_alert_state`。
 

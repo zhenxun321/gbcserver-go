@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gbcserver/source/internal/store"
@@ -83,45 +84,36 @@ func (s *Service) SampleTargets(ctx context.Context, targets []Target, opts Prob
 	if len(updated) < workers {
 		workers = len(updated)
 	}
-	for start := 0; start < len(updated); start += workers {
-		end := start + workers
-		if end > len(updated) {
-			end = len(updated)
-		}
-		batch := make(chan struct {
-			index int
-			data  map[string]any
-		}, end-start)
-		for index := start; index < end; index++ {
-			index := index
-			go func() {
-				probeStarted := time.Now()
-				probeCtx, cancel := context.WithTimeout(ctx, s.ProbeTimeout(updated[index], opts))
-				data := s.ProbeTargetSingleflight(probeCtx, updated[index], opts)
-				cancel()
-				if data == nil {
-					data = probeFailure(errors.New("状态检测失败"))
-				}
-				if _, ok := data["latencyMs"]; !ok {
-					data["latencyMs"] = time.Since(probeStarted).Milliseconds()
-				}
-				batch <- struct {
-					index int
-					data  map[string]any
-				}{index: index, data: data}
-			}()
-		}
-		for range end - start {
-			result := <-batch
-			results[result.index] = result.data
-		}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for index := range updated {
+		index := index
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			probeStarted := time.Now()
+			probeCtx, cancel := context.WithTimeout(ctx, s.ProbeTimeout(updated[index], opts))
+			data := s.ProbeTargetSingleflight(probeCtx, updated[index], opts)
+			cancel()
+			if data == nil {
+				data = probeFailure(errors.New("状态检测失败"))
+			}
+			if _, ok := data["latencyMs"]; !ok {
+				data["latencyMs"] = time.Since(probeStarted).Milliseconds()
+			}
+			results[index] = data
+		}()
 	}
+	wg.Wait()
 
 	checkedAt := s.now()
 	allOffline := true
 	for index, target := range updated {
 		data := results[index]
 		online, _ := data["online"].(bool)
+		updated[index].Online = online
 		if online {
 			allOffline = false
 		}
@@ -149,10 +141,17 @@ func (s *Service) SampleTargets(ctx context.Context, targets []Target, opts Prob
 	return updated, allOffline, checkedAt, nil
 }
 
-// ResolveTarget 解析探测目标；SRV 线路查询 _minecraft._tcp.<host>，A 线路直接返回原主机与端口。
-func (s *Service) ResolveTarget(ctx context.Context, target Target, opts ProbeOptions) (string, int, bool, error) {
+// ResolvedEndpoint 表示单个解析后的探测端点候选。
+type ResolvedEndpoint struct {
+	Host   string
+	Port   int
+	ViaSRV bool
+}
+
+// ResolveTargetCandidates 解析探测目标的所有候选端点；SRV 线路按 RFC 2782 Priority 升序、Weight 降序排列并去重。
+func (s *Service) ResolveTargetCandidates(ctx context.Context, target Target, opts ProbeOptions) ([]ResolvedEndpoint, error) {
 	if target.RecordType != RecordTypeSRV {
-		return target.Host, target.Port, false, nil
+		return []ResolvedEndpoint{{Host: target.Host, Port: target.Port, ViaSRV: false}}, nil
 	}
 	fallbackPort := target.Port
 	if fallbackPort < 1 || fallbackPort > 65535 {
@@ -174,6 +173,7 @@ func (s *Service) ResolveTarget(ctx context.Context, target Target, opts ProbeOp
 	}
 	_, records, err := lookup(lookupCtx, "minecraft", "tcp", queryHost)
 	if err == nil {
+		valid := make([]*net.SRV, 0, len(records))
 		for _, record := range records {
 			if record == nil {
 				continue
@@ -181,27 +181,75 @@ func (s *Service) ResolveTarget(ctx context.Context, target Target, opts ProbeOp
 			resolvedHost := strings.TrimSuffix(strings.TrimSpace(record.Target), ".")
 			resolvedPort := int(record.Port)
 			if resolvedHost != "" && resolvedPort >= 1 && resolvedPort <= 65535 {
-				return resolvedHost, resolvedPort, true, nil
+				valid = append(valid, record)
+			}
+		}
+		if len(valid) > 0 {
+			sort.SliceStable(valid, func(i, j int) bool {
+				if valid[i].Priority != valid[j].Priority {
+					return valid[i].Priority < valid[j].Priority
+				}
+				return valid[i].Weight > valid[j].Weight
+			})
+			seen := make(map[string]struct{}, len(valid))
+			candidates := make([]ResolvedEndpoint, 0, len(valid))
+			for _, record := range valid {
+				resolvedHost := strings.TrimSuffix(strings.TrimSpace(record.Target), ".")
+				resolvedPort := int(record.Port)
+				dedupKey := strings.ToLower(resolvedHost) + ":" + strconv.Itoa(resolvedPort)
+				if _, exists := seen[dedupKey]; exists {
+					continue
+				}
+				seen[dedupKey] = struct{}{}
+				candidates = append(candidates, ResolvedEndpoint{
+					Host:   resolvedHost,
+					Port:   resolvedPort,
+					ViaSRV: true,
+				})
+			}
+			if len(candidates) > 0 {
+				return candidates, nil
 			}
 		}
 		err = errors.New("SRV 记录未返回有效目标主机与端口")
 	}
-	return target.Host, fallbackPort, false, err
+	return []ResolvedEndpoint{{Host: target.Host, Port: fallbackPort, ViaSRV: false}}, err
 }
 
-// ProbeTarget 执行单线路完整探测（含 SRV 解析、TCP 直连及 A 线路第三方 API 降级）。
+// ResolveTarget 解析探测目标；SRV 线路查询 _minecraft._tcp.<host> 并返回最优候选，A 线路直接返回原主机与端口。
+func (s *Service) ResolveTarget(ctx context.Context, target Target, opts ProbeOptions) (string, int, bool, error) {
+	candidates, err := s.ResolveTargetCandidates(ctx, target, opts)
+	if len(candidates) == 0 {
+		return target.Host, target.Port, false, err
+	}
+	first := candidates[0]
+	return first.Host, first.Port, first.ViaSRV, err
+}
+
+// ProbeTarget 执行单线路完整探测（含 SRV 多记录优先回退、TCP 直连及 A 线路第三方 API 降级）。
 func (s *Service) ProbeTarget(ctx context.Context, target Target, opts ProbeOptions) map[string]any {
 	started := time.Now()
-	dialHost, dialPort, resolvedViaSRV, srvErr := s.ResolveTarget(ctx, target, opts)
+	candidates, srvErr := s.ResolveTargetCandidates(ctx, target, opts)
+	selected := candidates[0]
 	var data map[string]any
 	if target.RecordType == RecordTypeSRV {
 		handshakeHost := strings.TrimSuffix(strings.TrimSpace(target.Host), ".")
 		if strings.HasPrefix(strings.ToLower(handshakeHost), "_minecraft._tcp.") {
 			handshakeHost = handshakeHost[len("_minecraft._tcp."):]
 		}
-		data = s.ProbeDirect(ctx, dialHost, dialPort, handshakeHost, opts.Timeout)
+		for idx, candidate := range candidates {
+			if ctx.Err() != nil && idx > 0 {
+				break
+			}
+			attempt := s.ProbeDirect(ctx, candidate.Host, candidate.Port, handshakeHost, opts.Timeout)
+			selected = candidate
+			data = attempt
+			if online, _ := attempt["online"].(bool); online {
+				break
+			}
+		}
 	} else {
-		data = s.ProbeResult(ctx, dialHost, dialPort, target.Host, false, opts)
+		data = s.ProbeResult(ctx, selected.Host, selected.Port, target.Host, false, opts)
 	}
 	if data != nil {
 		if _, exists := data["latencyMs"]; !exists {
@@ -209,9 +257,9 @@ func (s *Service) ProbeTarget(ctx context.Context, target Target, opts ProbeOpti
 		}
 		data["recordType"] = target.RecordType
 		if target.RecordType == RecordTypeSRV {
-			data["resolvedHost"] = dialHost
-			data["resolvedPort"] = dialPort
-			data["resolvedViaSRV"] = resolvedViaSRV
+			data["resolvedHost"] = selected.Host
+			data["resolvedPort"] = selected.Port
+			data["resolvedViaSRV"] = selected.ViaSRV
 			if srvErr != nil {
 				if online, _ := data["online"].(bool); !online {
 					if existingErr, _ := data["error"].(string); existingErr != "" {
@@ -256,7 +304,9 @@ func (s *Service) ProbeDirect(ctx context.Context, dialHost string, dialPort int
 	}
 	address := net.JoinHostPort(dialHost, strconv.Itoa(dialPort))
 	dialer := net.Dialer{Timeout: timeout}
+	dialStarted := time.Now()
 	conn, err := dialer.DialContext(ctx, "tcp", address)
+	dialLatencyMs := time.Since(dialStarted).Milliseconds()
 	if err != nil {
 		log.Printf("[STATUS] direct dial %s failed: %v", address, err)
 		return map[string]any{"online": false, "players": map[string]int{"online": 0, "max": 0}, "version": "未知", "motd": "", "source": "direct", "error": "服务器连接失败"}
@@ -303,13 +353,50 @@ func (s *Service) ProbeDirect(ctx context.Context, dialHost string, dialPort int
 	if err := json.Unmarshal(jsonData, &payload); err != nil {
 		return probeFailure(err)
 	}
-	return map[string]any{
-		"online":  true,
-		"players": map[string]int{"online": payload.Players.Online, "max": payload.Players.Max},
-		"version": payload.Version.Name,
-		"motd":    CleanStatusText(MinecraftDescription(payload.Description)),
-		"source":  "direct",
+	latencyMs := dialLatencyMs
+	latencyMethod := "tcp_dial"
+	if pingRTT, ok := measureMinecraftPingRTT(conn); ok {
+		latencyMs = pingRTT
+		latencyMethod = "slp_ping"
 	}
+	return map[string]any{
+		"online":        true,
+		"players":       map[string]int{"online": payload.Players.Online, "max": payload.Players.Max},
+		"version":       payload.Version.Name,
+		"motd":          CleanStatusText(MinecraftDescription(payload.Description)),
+		"source":        "direct",
+		"latencyMs":     latencyMs,
+		"latencyMethod": latencyMethod,
+	}
+}
+
+// measureMinecraftPingRTT 发送 Minecraft SLP 0x01 Ping 数据包并校验 0x01 Pong 回包以测量真实 RTT。
+func measureMinecraftPingRTT(conn net.Conn) (int64, bool) {
+	var pingPacket [9]byte
+	pingPacket[0] = 1
+	token := uint64(time.Now().UnixNano())
+	binary.BigEndian.PutUint64(pingPacket[1:], token)
+	pingStarted := time.Now()
+	if err := WriteStatusPacket(conn, pingPacket[:]); err != nil {
+		return 0, false
+	}
+	pongFrame, err := ReadStatusPacket(conn)
+	if err != nil {
+		return 0, false
+	}
+	pongReader := bytes.NewReader(pongFrame)
+	packetID, err := ReadVarInt(pongReader)
+	if err != nil || packetID != 1 || pongReader.Len() != 8 {
+		return 0, false
+	}
+	var echoed [8]byte
+	if _, err := io.ReadFull(pongReader, echoed[:]); err != nil {
+		return 0, false
+	}
+	if binary.BigEndian.Uint64(echoed[:]) != token {
+		return 0, false
+	}
+	return time.Since(pingStarted).Milliseconds(), true
 }
 
 // ProbeFallback 并发请求第三方状态 API，优先返回首个 online=true 的结果，否则回退首个有效离线响应。
@@ -504,13 +591,17 @@ func ParseStatusAPIResponse(name string, payload map[string]any) (map[string]any
 
 // FormatTargetLabel 格式化单线路在告警消息中的可读标签。
 func FormatTargetLabel(target Target) string {
+	prefix := ""
+	if serverID := strings.TrimSpace(target.ServerID); serverID != "" {
+		prefix = "[" + serverID + "] "
+	}
 	if target.RecordType == RecordTypeSRV {
 		if target.ResolvedViaSRV && target.ResolvedHost != "" && target.ResolvedPort > 0 {
-			return fmt.Sprintf("%s (%s [SRV -> %s])", target.Name, target.Host, net.JoinHostPort(target.ResolvedHost, strconv.Itoa(target.ResolvedPort)))
+			return fmt.Sprintf("%s%s (%s [SRV -> %s])", prefix, target.Name, target.Host, net.JoinHostPort(target.ResolvedHost, strconv.Itoa(target.ResolvedPort)))
 		}
-		return fmt.Sprintf("%s (%s [SRV])", target.Name, target.Host)
+		return fmt.Sprintf("%s%s (%s [SRV])", prefix, target.Name, target.Host)
 	}
-	return fmt.Sprintf("%s (%s)", target.Name, net.JoinHostPort(target.Host, strconv.Itoa(target.Port)))
+	return fmt.Sprintf("%s%s (%s)", prefix, target.Name, net.JoinHostPort(target.Host, strconv.Itoa(target.Port)))
 }
 
 func statusAPITruthy(value any) bool {

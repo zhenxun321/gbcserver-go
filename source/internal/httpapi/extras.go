@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -19,10 +20,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gbcserver/source/internal/imageutil"
 	statusmod "gbcserver/source/internal/modules/status"
+	"gbcserver/source/internal/version"
 )
 
 func playerAvatarPrefix(username string) string {
@@ -396,39 +399,86 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, host := paramString(params["name"]), paramString(params["host"])
+	serverID := strings.TrimSpace(paramString(params["serverId"]))
 	port, err := strconv.Atoi(paramString(params["port"]))
 	if name == "" || host == "" || err != nil || port < 1 || port > 65535 {
 		writePlain(w, 400, "Invalid parameters")
 		return
 	}
 	matched := false
+	matchedServerID := ""
+	hostMismatch := false
 	sameHostTargets := 0
 	for _, server := range s.Config.StatusServers {
 		recordType, typeErr := NormalizeStatusRecordType(server.RecordType)
 		if typeErr == nil && recordType != StatusRecordTypeSRV && server.Host == host {
 			sameHostTargets++
 		}
-		if server.Name == name {
-			matched = true
-			if server.Host != host {
-				writePlain(w, 403, "Host mismatch")
-				return
-			}
-			if typeErr == nil && recordType == StatusRecordTypeSRV {
-				writePlain(w, 400, "SRV server uses DNS SRV resolution and does not accept port webhook updates")
-				return
-			}
+		if server.Name != name {
+			continue
 		}
+		if serverID != "" && !strings.EqualFold(strings.TrimSpace(server.ServerID), serverID) {
+			continue
+		}
+		if server.Host != host {
+			hostMismatch = true
+			continue
+		}
+		if typeErr == nil && recordType == StatusRecordTypeSRV {
+			writePlain(w, 400, "SRV server uses DNS SRV resolution and does not accept port webhook updates")
+			return
+		}
+		matched = true
+		matchedServerID = strings.TrimSpace(server.ServerID)
 	}
 	if !matched {
+		if hostMismatch {
+			writePlain(w, 403, "Host mismatch")
+			return
+		}
 		writePlain(w, 403, "Unknown server name")
 		return
 	}
-	if err := s.status.UpdatePortOverride(r.Context(), name, host, port, sameHostTargets == 1); err != nil {
+	portKey := statusPortOverrideKey(matchedServerID, name)
+	if err := s.status.UpdatePortOverride(r.Context(), portKey, host, port, sameHostTargets == 1); err != nil {
 		writePlain(w, 500, "Internal Server Error")
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	log.Printf("[PORT-WEBHOOK] updated name=%q serverId=%q host=%q port=%d remote=%s", name, matchedServerID, host, port, s.clientIP(r))
+	if s.statusMonitorRunning() && s.isStatusMonitorEnabled(r.Context()) {
+		targetKey := statusmod.BuildStableTargetKey(StatusRecordTypeA, matchedServerID, host, name, false)
+		updatedTarget := statusTarget{
+			Name:       name,
+			Host:       host,
+			Port:       port,
+			RecordType: StatusRecordTypeA,
+			ServerID:   matchedServerID,
+			Key:        targetKey,
+		}
+		go func(target statusTarget) {
+			probeCtx, cancel := context.WithTimeout(context.Background(), s.statusProbeTimeout(target))
+			defer cancel()
+			started := time.Now()
+			data := s.probeStatusTargetSingleflight(probeCtx, target)
+			if data == nil {
+				return
+			}
+			if _, ok := data["latencyMs"]; !ok {
+				data["latencyMs"] = time.Since(started).Milliseconds()
+			}
+			s.cacheStatus(target.Key, data)
+			if err := s.persistStatusSample(probeCtx, target, data, time.Now()); err != nil {
+				log.Printf("[PORT-WEBHOOK] async reprobe persist failed (%s): %v", target.Key, err)
+			}
+		}(updatedTarget)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"name":     name,
+		"host":     host,
+		"serverId": matchedServerID,
+		"port":     port,
+	})
 }
 
 func (s *Server) invalidateServerStatusResponse() {
@@ -480,11 +530,14 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 	result := make([]map[string]any, 0, len(targets))
 	now := time.Now()
 	latestCheckedAt := now.UnixMilli()
-	for _, target := range targets {
+	targetData := make([]map[string]any, len(targets))
+	targetCheckedAt := make([]int64, len(targets))
+	missingIndices := make([]int, 0)
+	for i, target := range targets {
 		var data map[string]any
 		checkedAt := int64(0)
 		if s.statusMonitorRunning() {
-			data, checkedAt, err = s.latestStatusSample(r.Context(), target.Key)
+			data, checkedAt, err = s.latestStatusSampleForTarget(r.Context(), target)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取状态历史失败"})
 				return
@@ -498,15 +551,53 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 			data = s.cachedStatus(target.Key)
 		}
 		if data == nil {
-			probeStarted := time.Now()
-			data = s.probeStatusTargetSingleflight(r.Context(), target)
-			if _, ok := data["latencyMs"]; !ok {
-				data["latencyMs"] = time.Since(probeStarted).Milliseconds()
-			}
-			s.cacheStatus(target.Key, data)
-			checkedAt = time.Now().UnixMilli()
+			missingIndices = append(missingIndices, i)
+		} else {
+			targetData[i] = data
+			targetCheckedAt[i] = checkedAt
 		}
-		history, err := s.statusHistory(r.Context(), target.Key, now)
+	}
+	if len(missingIndices) > 0 {
+		workers := statusProbeWorkers
+		if len(missingIndices) < workers {
+			workers = len(missingIndices)
+		}
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+		for _, idx := range missingIndices {
+			idx := idx
+			target := targets[idx]
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				probeStarted := time.Now()
+				data := s.probeStatusTargetSingleflight(r.Context(), target)
+				if _, ok := data["latencyMs"]; !ok {
+					data["latencyMs"] = time.Since(probeStarted).Milliseconds()
+				}
+				s.cacheStatus(target.Key, data)
+				targetData[idx] = data
+				targetCheckedAt[idx] = time.Now().UnixMilli()
+			}()
+		}
+		wg.Wait()
+	}
+	serverNames := make(map[string]string)
+	if s.DB != nil {
+		if records, listErr := s.serverStore().List(r.Context(), false); listErr == nil {
+			for _, rec := range records {
+				if name := strings.TrimSpace(rec.Name); name != "" {
+					serverNames[rec.ServerID] = name
+				}
+			}
+		}
+	}
+	for i, target := range targets {
+		data := targetData[i]
+		checkedAt := targetCheckedAt[i]
+		history, err := s.statusHistoryForTarget(r.Context(), target, now)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "读取状态历史失败"})
 			return
@@ -534,6 +625,9 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 			"checkedAt": checkedAt, "availabilityPercent": history.AvailabilityPercent,
 			"sampleCount7d": history.SampleCount7d, "samples": history.Samples,
 		}
+		if displayName := serverNames[target.ServerID]; displayName != "" {
+			item["serverName"] = displayName
+		}
 		for k, v := range data {
 			item[k] = v
 		}
@@ -544,6 +638,7 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 	samplingInterval := s.statusMonitorInterval(r.Context())
 	encoded, err := json.Marshal(map[string]any{
 		"success": true, "enabled": true, "servers": result,
+		"appVersion":         version.Current,
 		"samplingIntervalMs": samplingInterval.Milliseconds(),
 		"nextSampleAt":       latestCheckedAt + samplingInterval.Milliseconds(),
 	})

@@ -812,6 +812,7 @@
   const webhookTemplateVars = [
     ['{{event}}', '事件类型'],
     ['{{status}}', '英文状态'],
+    ['{{serverId}}', '子服节点 ID'],
     ['{{state}}', '状态摘要'],
     ['{{time}}', '发送时间'],
     ['{{outageStartedAt}}', '离线开始时间'],
@@ -826,40 +827,99 @@
     if (node) node.textContent = text ? translate(text) : '';
   }
 
-  const webhookGenericTemplates = {
-    outage: JSON.stringify({
-      event: '{{event}}',
-      status: '{{status}}',
-      state: '{{state}}',
-      time: '{{time}}',
-      outageStartedAt: '{{outageStartedAt}}',
-      targets: '{{targets}}',
-      targetList: '__TARGETS_JSON__'
-    }, null, 2).replace('"__TARGETS_JSON__"', '{{targetsJson}}'),
-    recovery: JSON.stringify({
-      event: '{{event}}',
-      status: '{{status}}',
-      state: '{{state}}',
-      time: '{{time}}',
-      outageStartedAt: '{{outageStartedAt}}',
-      recoveredAt: '{{recoveredAt}}',
-      targets: '{{targets}}',
-      targetList: '__TARGETS_JSON__'
-    }, null, 2).replace('"__TARGETS_JSON__"', '{{targetsJson}}')
+  const webhookPresetTemplates = {
+    generic: {
+      outage: JSON.stringify({
+        event: '{{event}}',
+        status: '{{status}}',
+        state: '{{state}}',
+        serverId: '{{serverId}}',
+        time: '{{time}}',
+        outageStartedAt: '{{outageStartedAt}}',
+        targets: '{{targets}}',
+        targetList: '__TARGETS_JSON__'
+      }, null, 2).replace('"__TARGETS_JSON__"', '{{targetsJson}}'),
+      recovery: JSON.stringify({
+        event: '{{event}}',
+        status: '{{status}}',
+        state: '{{state}}',
+        serverId: '{{serverId}}',
+        time: '{{time}}',
+        outageStartedAt: '{{outageStartedAt}}',
+        recoveredAt: '{{recoveredAt}}',
+        targets: '{{targets}}',
+        targetList: '__TARGETS_JSON__'
+      }, null, 2).replace('"__TARGETS_JSON__"', '{{targetsJson}}')
+    },
+    dingtalk: {
+      outage: JSON.stringify({
+        msgtype: 'markdown',
+        markdown: {
+          title: 'GBC 告警：{{state}}',
+          text: '### GBC 服务器告警\n- 状态：{{state}}\n- 子服：{{serverId}}\n- 离线开始：{{outageStartedAt}}\n- 线路：{{targets}}'
+        }
+      }, null, 2),
+      recovery: JSON.stringify({
+        msgtype: 'markdown',
+        markdown: {
+          title: 'GBC 恢复：{{state}}',
+          text: '### GBC 服务器恢复通知\n- 状态：{{state}}\n- 子服：{{serverId}}\n- 恢复时间：{{recoveredAt}}\n- 线路：{{targets}}'
+        }
+      }, null, 2)
+    },
+    feishu: {
+      outage: JSON.stringify({
+        msg_type: 'text',
+        content: {
+          text: '[GBC 告警] {{state}}\n子服：{{serverId}}\n离线开始：{{outageStartedAt}}\n线路：{{targets}}'
+        }
+      }, null, 2),
+      recovery: JSON.stringify({
+        msg_type: 'text',
+        content: {
+          text: '[GBC 恢复] {{state}}\n子服：{{serverId}}\n恢复时间：{{recoveredAt}}\n线路：{{targets}}'
+        }
+      }, null, 2)
+    },
+    wecom: {
+      outage: JSON.stringify({
+        msgtype: 'markdown',
+        markdown: {
+          content: '**[GBC 告警] {{state}}**\n> 子服：{{serverId}}\n> 离线开始：{{outageStartedAt}}\n> 线路：{{targets}}'
+        }
+      }, null, 2),
+      recovery: JSON.stringify({
+        msgtype: 'markdown',
+        markdown: {
+          content: '**[GBC 恢复] {{state}}**\n> 子服：{{serverId}}\n> 恢复时间：{{recoveredAt}}\n> 线路：{{targets}}'
+        }
+      }, null, 2)
+    },
+    discord: {
+      outage: JSON.stringify({
+        content: '**[GBC Alert] {{state}}**\nServer: `{{serverId}}`\nOutage Since: {{outageStartedAt}}\nTargets: {{targets}}'
+      }, null, 2),
+      recovery: JSON.stringify({
+        content: '**[GBC Recovery] {{state}}**\nServer: `{{serverId}}`\nRecovered At: {{recoveredAt}}\nTargets: {{targets}}'
+      }, null, 2)
+    }
   };
+  const webhookGenericTemplates = webhookPresetTemplates.generic;
 
   function fillGenericWebhookTemplates() {
+    const presetKey = document.querySelector('#webhook-template-preset')?.value || 'generic';
+    const preset = webhookPresetTemplates[presetKey] || webhookGenericTemplates;
     const outageNode = document.querySelector('#statusAlertWebhookOutageBody');
     const recoveryNode = document.querySelector('#statusAlertWebhookRecoveryBody');
     if (outageNode) {
-      outageNode.value = webhookGenericTemplates.outage;
+      outageNode.value = preset.outage;
       outageNode.dispatchEvent(new Event('input', { bubbles: true }));
     }
     if (recoveryNode) {
-      recoveryNode.value = webhookGenericTemplates.recovery;
+      recoveryNode.value = preset.recovery;
       recoveryNode.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    setWebhookTestStatus('已填入通用 JSON 模板，可按目标平台字段调整后保存。');
+    setWebhookTestStatus('已填入预设模板，可按目标平台字段调整后保存。');
   }
 
   function renderWebhookVarsBar() {
@@ -1244,6 +1304,28 @@
       webhookHeaders.placeholder = translate(values.statusAlertWebhookHeadersConfigured
         ? '已配置，留空表示不修改；清空请填 {}'
         : '支持 JSON 对象或每行 Key: Value，例如 Authorization: Bearer token（清空请填 {}）');
+    }
+    const webhookSecret = form?.querySelector('[data-key="statusAlertWebhookSecret"]');
+    if (webhookSecret) {
+      webhookSecret.placeholder = translate(values.statusAlertWebhookSecretConfigured
+        ? '已配置，留空表示不修改'
+        : '留空表示不修改；配置后自动计算 HMAC-SHA256 签名');
+    }
+    const lastDeliveryNode = document.querySelector('#webhook-last-delivery');
+    if (lastDeliveryNode) {
+      const last = values.lastAlertDelivery;
+      if (last && last.at) {
+        const ts = new Date(Number(last.at)).toLocaleString();
+        const statusPart = last.delivered
+          ? `${translate('成功')}（HTTP ${last.webhookStatusCode || 200}）`
+          : `${translate('失败')}（${last.lastError || `HTTP ${last.webhookStatusCode || 0}`}）`;
+        const serverPart = last.serverId ? ` · ${last.serverId}` : '';
+        lastDeliveryNode.textContent = `${translate('最近告警投递')}：${last.event || '-'}${serverPart} · ${statusPart} · ${ts}`;
+        lastDeliveryNode.hidden = false;
+      } else {
+        lastDeliveryNode.textContent = '';
+        lastDeliveryNode.hidden = true;
+      }
     }
     setWebhookTestStatus('');
     syncFeatureToggles();
@@ -2260,6 +2342,7 @@
     const url = document.querySelector('#statusAlertWebhookURL')?.value.trim() || '';
     const method = document.querySelector('#statusAlertWebhookMethod')?.value || 'POST';
     const headers = document.querySelector('#statusAlertWebhookHeaders')?.value || '';
+    const secret = document.querySelector('#statusAlertWebhookSecret')?.value.trim() || '';
     const outageBody = document.querySelector('#statusAlertWebhookOutageBody')?.value || '';
     const recoveryBody = document.querySelector('#statusAlertWebhookRecoveryBody')?.value || '';
     button.disabled = true;
@@ -2273,6 +2356,7 @@
           url,
           method,
           headers,
+          secret,
           outageBody,
           recoveryBody
         })

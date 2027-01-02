@@ -228,13 +228,22 @@
           });
           groups.forEach((items, key) => {
             const section = element('section', 'server-group');
-            section.appendChild(element('h3', 'server-group-title', key === '__ungrouped__' ? '通用线路' : `子服节点：${key}`));
+            const displayName = items.map(s => String(s.serverName || '').trim()).find(Boolean);
+            const groupLabel = key === '__ungrouped__'
+              ? '通用线路'
+              : (displayName ? `${displayName} (${key})` : `子服节点：${key}`);
+            section.appendChild(element('h3', 'server-group-title', groupLabel));
             items.forEach(server => section.appendChild(renderServer(server)));
             board.appendChild(section);
           });
         } else {
           data.servers.forEach(server => board.appendChild(renderServer(server)));
         }
+      }
+      const versionNode = document.getElementById('statusSystemVersion');
+      if (versionNode && data.appVersion) {
+        const ver = String(data.appVersion).trim();
+        versionNode.textContent = ver.startsWith('v') || ver.startsWith('V') ? ver : `v${ver}`;
       }
       lastCheckedAt = Math.max(0, ...data.servers.map(server => Number(server.checkedAt) || 0));
       updatedAt.textContent = lastCheckedAt ? formatTime(lastCheckedAt) : '--';

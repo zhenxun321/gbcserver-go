@@ -1381,7 +1381,7 @@
 
                         const n = document.createElement('div');
                         n.className = 'server-name';
-                        safeSetText(n, server.name);
+                        const nodeLabel = String(server.serverName || server.serverId || '').trim(); safeSetText(n, nodeLabel ? `[${nodeLabel}] ${server.name}` : server.name);
 
                         const st = document.createElement('div');
                         st.className = `server-status ${server.online ? 'status-online' : 'status-offline'}`;

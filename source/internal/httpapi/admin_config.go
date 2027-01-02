@@ -18,6 +18,7 @@ import (
 
 	"gbcserver/source/internal/logging"
 	"gbcserver/source/internal/plugin"
+	"gbcserver/source/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -50,7 +51,7 @@ var adminEditableConfigKeys = map[string]struct{}{
 	"statusMonitorEnabled": {}, "statusServers": {}, "statusAPIs": {}, "statusTimeout": {}, "statusCacheTTL": {}, "mojangEndpoint": {}, "mojangTimeout": {},
 	"statusMonitorInterval": {}, "statusAlertAfter": {}, "statusAlertEmailEnabled": {}, "statusAlertEmail": {},
 	"statusAlertWebhookEnabled": {}, "statusAlertWebhookURL": {}, "statusAlertWebhookMethod": {},
-	"statusAlertWebhookHeaders": {}, "statusAlertWebhookOutageBody": {}, "statusAlertWebhookRecoveryBody": {},
+	"statusAlertWebhookHeaders": {}, "statusAlertWebhookSecret": {}, "statusAlertWebhookOutageBody": {}, "statusAlertWebhookRecoveryBody": {},
 	"statusAlertRecoveryEnabled": {},
 }
 
@@ -121,7 +122,7 @@ var statusMonitorConfigDefaults = map[string]string{
 	"statusMonitorEnabled":        "true",
 	"statusMonitorInterval":       "1m", "statusAlertAfter": "2m", "statusAlertEmailEnabled": "false",
 	"statusAlertEmail": "", "statusAlertWebhookEnabled": "false", "statusAlertWebhookURL": "",
-	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "",
+	"statusAlertWebhookMethod": "POST", "statusAlertWebhookHeaders": "", "statusAlertWebhookSecret": "",
 	"statusAlertWebhookOutageBody": "", "statusAlertWebhookRecoveryBody": "",
 	"statusAlertRecoveryEnabled": "true",
 }
@@ -344,7 +345,7 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 	result := make(map[string]any, len(values)+4)
 	for key, value := range values {
 		switch key {
-		case "adminTOTPSecret", "mailPassword", "portWebhookSecret":
+		case "adminTOTPSecret", "mailPassword", "portWebhookSecret", "statusAlertWebhookSecret":
 			result[key+"Configured"] = strings.TrimSpace(value) != ""
 		case "statusAlertWebhookURL":
 			result["statusAlertWebhookConfigured"] = strings.TrimSpace(value) != ""
@@ -365,6 +366,11 @@ func (s *Server) adminConfigSnapshot(ctx context.Context) (map[string]any, error
 		return nil, err
 	}
 	result["adminTOTPConfigured"] = strings.TrimSpace(totpSecret) != ""
+	if s.status != nil {
+		if last := s.status.LastAlertDelivery(); last != nil {
+			result["lastAlertDelivery"] = last
+		}
+	}
 	return result, nil
 }
 
@@ -614,7 +620,10 @@ func validateAdminConfigValue(key, value string) (string, error) {
 			return "", errors.New("updateCheckAPIBase 必须是有效的 http:// 或 https:// 地址")
 		}
 		return strings.TrimRight(trimmed, "/"), nil
-	case "portWebhookSecret":
+	case "portWebhookSecret", "statusAlertWebhookSecret":
+		if len(trimmed) > 256 {
+			return "", errors.New("Webhook 密钥长度不能超过 256 个字符")
+		}
 		return trimmed, nil
 	case "mailPassword", "statusServers", "statusAPIs":
 		if key == "statusServers" || key == "statusAPIs" {
@@ -648,9 +657,18 @@ func validateStatusListJSON(key, value string) error {
 			return fmt.Errorf("%s 中的名称不能为空且不能包含换行", key)
 		}
 		if key == "statusServers" {
-			nameKey := strings.ToLower(name)
+			rawServerID, _ := entry["serverId"].(string)
+			rawServerID = strings.TrimSpace(rawServerID)
+			if rawServerID != "" {
+				validServerID, srvErr := store.ValidateServerID(rawServerID)
+				if srvErr != nil {
+					return fmt.Errorf("%s 中的 serverId 无效: %w", key, srvErr)
+				}
+				rawServerID = validServerID
+			}
+			nameKey := strings.ToLower(rawServerID) + "|" + strings.ToLower(name)
 			if _, dup := seenNames[nameKey]; dup {
-				return fmt.Errorf("%s 中的线路名称不能重复: %s", key, name)
+				return fmt.Errorf("%s 中同一服务器下的线路名称不能重复: %s", key, name)
 			}
 			seenNames[nameKey] = struct{}{}
 			host, _ := entry["host"].(string)

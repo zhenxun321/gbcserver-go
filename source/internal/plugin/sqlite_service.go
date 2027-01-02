@@ -208,7 +208,7 @@ func (s *SQLiteService) Join(ctx context.Context, serverID, username, attemptID 
 			endAt = previousLeaseExpiry.Int64
 		}
 		if endAt > previousLoginAt.Int64 {
-			if err := s.accrueOnlineTime(ctx, tx, userID, previousLoginAt.Int64, endAt); err != nil {
+			if err := s.accrueOnlineTime(ctx, tx, serverID, userID, previousLoginAt.Int64, endAt); err != nil {
 				return JoinResult{}, err
 			}
 		}
@@ -271,7 +271,7 @@ func (s *SQLiteService) Logout(ctx context.Context, serverID, username string) (
 			endAt = leaseExpiresAt.Int64
 		}
 		if endAt > loginAt.Int64 {
-			if err := s.accrueOnlineTime(ctx, tx, userID, loginAt.Int64, endAt); err != nil {
+			if err := s.accrueOnlineTime(ctx, tx, serverID, userID, loginAt.Int64, endAt); err != nil {
 				return LogoutResult{}, err
 			}
 		}
@@ -386,7 +386,7 @@ func (s *SQLiteService) Heartbeat(ctx context.Context, serverID string, username
 			continue
 		}
 		if rec.loginAt.Valid && rec.leaseExpiresAt.Int64 > rec.loginAt.Int64 {
-			if err := s.accrueOnlineTime(ctx, tx, rec.userID, rec.loginAt.Int64, rec.leaseExpiresAt.Int64); err != nil {
+			if err := s.accrueOnlineTime(ctx, tx, serverID, rec.userID, rec.loginAt.Int64, rec.leaseExpiresAt.Int64); err != nil {
 				return HeartbeatResult{}, err
 			}
 		}
@@ -486,7 +486,7 @@ func (s *SQLiteService) ExpireSessionLeases(ctx context.Context) error {
 	}
 	for _, session := range expired {
 		if session.leaseAt > session.loginAt {
-			if err := s.accrueOnlineTime(ctx, tx, session.userID, session.loginAt, session.leaseAt); err != nil {
+			if err := s.accrueOnlineTime(ctx, tx, session.serverID, session.userID, session.loginAt, session.leaseAt); err != nil {
 				return err
 			}
 		}
@@ -500,15 +500,32 @@ func (s *SQLiteService) ExpireSessionLeases(ctx context.Context) error {
 	return tx.Commit()
 }
 
-func (s *SQLiteService) accrueOnlineTime(ctx context.Context, tx *sql.Tx, userID, startAt, endAt int64) error {
+func (s *SQLiteService) accrueOnlineTime(ctx context.Context, tx *sql.Tx, serverID string, userID, startAt, endAt int64) error {
 	if endAt <= startAt {
 		return nil
 	}
+	delta := endAt - startAt
 	lastLogin := time.UnixMilli(endAt).UTC().Add(time.Duration(s.LoginTimezoneOffsetHours) * time.Hour).Format("2006-01-02 15:04:05")
-	_, err := tx.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE users SET online_time_ms = online_time_ms + ?,last_login = ?,updated_at = ? WHERE id = ?`,
-		endAt-startAt, lastLogin, endAt, userID)
-	return err
+		delta, lastLogin, endAt, userID); err != nil {
+		return err
+	}
+	trimmedServerID := strings.TrimSpace(serverID)
+	if trimmedServerID != "" {
+		// 仅当目标 server_id 已在 servers 表注册时同步累计分服在线时长，避免未注册节点的旧测试触发外键约束错误。
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO user_server_stats(user_id, server_id, online_time_ms, last_login, updated_at)
+			SELECT ?, server_id, ?, ?, ? FROM servers WHERE server_id = ?
+			ON CONFLICT(user_id, server_id) DO UPDATE SET
+				online_time_ms = online_time_ms + excluded.online_time_ms,
+				last_login = excluded.last_login,
+				updated_at = excluded.updated_at`,
+			userID, delta, lastLogin, endAt, trimmedServerID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func accountReason(status string) string {

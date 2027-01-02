@@ -26,6 +26,7 @@ const (
 // ConnectedPluginInfo 描述当前已连接 MC 插件的版本与升级状态。
 type ConnectedPluginInfo struct {
 	ServerID      string `json:"serverId"`
+	ServerName    string `json:"serverName,omitempty"`
 	ServerVersion string `json:"serverVersion,omitempty"`
 	PluginVersion string `json:"pluginVersion,omitempty"`
 	Ready         bool   `json:"ready"`
@@ -180,12 +181,23 @@ func (s *Server) enrichPluginUpdateStatus(status *UpdateCheckStatus) {
 		status.LatestPluginVersion = targetVer
 	}
 
+	serverNames := make(map[string]string)
+	if s.DB != nil {
+		if records, err := s.serverStore().List(context.Background(), false); err == nil {
+			for _, rec := range records {
+				if name := strings.TrimSpace(rec.Name); name != "" {
+					serverNames[rec.ServerID] = name
+				}
+			}
+		}
+	}
+
 	nodes := s.PluginNodes()
 	connected := make([]ConnectedPluginInfo, 0, len(nodes))
 	seenServers := make(map[string]struct{}, len(nodes))
 	hasPluginUpdate := false
 	for _, n := range nodes {
-		if n.PluginVersion == "" && n.ServerVersion == "" && !n.Ready {
+		if !n.Ready {
 			continue
 		}
 		needsUpgrade := n.PluginVersion != "" && targetVer != "" && CompareSemver(targetVer, n.PluginVersion) > 0
@@ -194,6 +206,7 @@ func (s *Server) enrichPluginUpdateStatus(status *UpdateCheckStatus) {
 		}
 		connected = append(connected, ConnectedPluginInfo{
 			ServerID:      n.ServerID,
+			ServerName:    serverNames[n.ServerID],
 			ServerVersion: n.ServerVersion,
 			PluginVersion: n.PluginVersion,
 			Ready:         n.Ready,
@@ -203,7 +216,7 @@ func (s *Server) enrichPluginUpdateStatus(status *UpdateCheckStatus) {
 	}
 	if len(connected) == 0 {
 		for _, ep := range s.pluginStatuses() {
-			if ep.PluginVersion == "" && ep.ServerVersion == "" && !ep.Ready {
+			if !ep.Ready {
 				continue
 			}
 			sid := strings.TrimSpace(s.Config.ServerID)
@@ -219,6 +232,7 @@ func (s *Server) enrichPluginUpdateStatus(status *UpdateCheckStatus) {
 			}
 			connected = append(connected, ConnectedPluginInfo{
 				ServerID:      sid,
+				ServerName:    serverNames[sid],
 				ServerVersion: ep.ServerVersion,
 				PluginVersion: ep.PluginVersion,
 				Ready:         ep.Ready,

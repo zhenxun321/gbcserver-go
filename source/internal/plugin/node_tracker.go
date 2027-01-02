@@ -281,6 +281,20 @@ func (t *NodeTracker) Record(act MCActivity) {
 	}
 }
 
+// Remove 移除已删除服务器节点的内存运行时状态，防止节点列表或更新状态残留幽灵记录。
+func (t *NodeTracker) Remove(serverID string) {
+	if t == nil {
+		return
+	}
+	serverID = strings.TrimSpace(serverID)
+	if serverID == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.nodes, serverID)
+	t.mu.Unlock()
+}
+
 // Get 返回指定 server_id 的当前状态快照。
 func (t *NodeTracker) Get(serverID string, now time.Time) (NodeStatus, bool) {
 	if t == nil {

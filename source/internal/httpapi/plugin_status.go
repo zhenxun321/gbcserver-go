@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gbcserver/source/internal/modules/status"
 	"gbcserver/source/internal/plugin"
 )
 
@@ -88,13 +89,13 @@ func (s *Server) DispatchPluginAlert(ctx context.Context, event plugin.AlertEven
 			return
 		}
 		allowPrivate := s.securityPolicy(ctx).AllowPrivateAlertWebhook
-		statusCode, err := sendStatusAlertWebhookWithPolicy(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType, allowPrivate)
+		statusCode, attempts, err := sendStatusAlertWebhookSignedWithRetry(ctx, alertCfg.WebhookURL, alertCfg.WebhookMethod, alertCfg.WebhookHeaders, body, defaultContentType, alertCfg.WebhookSecret, allowPrivate, status.WebhookRetryConfig{})
 		if err != nil {
-			log.Printf("插件监听 Webhook 告警发送失败: %v", err)
+			log.Printf("插件监听 Webhook 告警发送失败（共尝试 %d 次）: %v", attempts, err)
 			return
 		}
 		if statusCode < 200 || statusCode >= 300 {
-			log.Printf("插件监听 Webhook 告警返回 HTTP %d", statusCode)
+			log.Printf("插件监听 Webhook 告警返回 HTTP %d（共尝试 %d 次）", statusCode, attempts)
 		}
 	}
 }
@@ -209,11 +210,16 @@ func buildPluginAlertWebhookPayload(event plugin.AlertEvent, name, address, targ
 		targetSummary = fmt.Sprintf("%s: %s", targetLabel, lastError)
 	}
 
+	serverID := strings.TrimSpace(event.Endpoint.Key)
+	if serverID == "" {
+		serverID = "plugin"
+	}
 	trimmedTemplate := strings.TrimSpace(customTemplate)
 	if trimmedTemplate == "" {
 		payload := map[string]any{
 			"event":           eventName,
 			"category":        "plugin",
+			"serverId":        serverID,
 			"status":          status,
 			"state":           state,
 			"time":            now.Format(time.RFC3339),
@@ -250,6 +256,7 @@ func buildPluginAlertWebhookPayload(event plugin.AlertEvent, name, address, targ
 		"{{event}}", formatVar(eventName),
 		"{{status}}", formatVar(status),
 		"{{state}}", formatVar(state),
+		"{{serverId}}", formatVar(serverID),
 		"{{time}}", formatVar(now.Format(time.RFC3339)),
 		"{{outageStartedAt}}", formatVar(outageStartedText),
 		"{{recoveredAt}}", formatVar(recoveredAt),

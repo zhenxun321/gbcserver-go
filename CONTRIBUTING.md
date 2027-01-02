@@ -106,3 +106,24 @@ pwsh -NoProfile -File plugins/gbc-plugin-mods/build-mods.ps1   # Windows
 - [ ] `plugins/gbc-plugin/插件说明.md` 与 `GBCPlugin.java` / `config.yml` / `plugin.yml` 行为一致。
 - [ ] `source/deploy/gbcserver-go发布说明.md` 已更新为当前版本的双语更新日志与安装说明。
 - [ ] `README.md` 与 `README.en.md` 核心特性摘要与链接准确无死链。
+
+## 5. 多服矩阵（Multi-Server Matrix）覆盖清单与长期防回归规范
+
+`Gbcserver-Go` 采用**统一账号/积分 + L2 多子服业务隔离**模型。凡新增或修改以下任意子系统时，必须核对并保持对应的多服边界与回归测试：
+
+| 业务域 | 隔离模型 | 核心存储 / 键规则 | 强制不变量与防回归要点 |
+| --- | --- | --- | --- |
+| 节点生命周期（`/api/admin/servers`） | 按 `server_id` 唯一注册 | `servers`、`app_config["serverID"]`、`plugin.NodeTracker` | 至少保留 1 个节点；删除当前默认节点时须在同一事务自动切换 `app_config["serverID"]` 至剩余首个节点，同步清理 `status_alert_state`（`server:<id>`）与内存 `NodeTracker`。 |
+| 账号、积分、签到与公告 | 跨服共享 | `users`、`sign_accounts`、`sign_history` | 玩家账号与积分跨服通用；`/api/publicConfig` 暴露所有已启用节点列表与 `defaultServerId`。 |
+| 玩家授权、在线状态与分服时长 | 按 `(server_id, user_id)` 隔离 | `plugin_online_sessions`、`plugin_login_attempts`、`user_server_stats` | 玩家端支持单服或 `all` 全服授权/登出；插件 `Join`/`Logout`/`Heartbeat`/租约过期须同步累计 `users.online_time_ms` 与 `user_server_stats.online_time_ms`；`/api/userInfo` 返回 `serverStatuses` 与 `serverOnlineTimes`。 |
+| 插件通信与令牌（内网/公网） | 一服一密 + `server_id` 绑定 | `plugin_tokens`、`NodeTracker` | 鉴权校验目标节点已注册且启用、遵守节点级 `allowed_cidrs` 与多 IP 冲突检测；`/api/admin/update` 的 `connectedPlugins` 仅返回在线节点并回填 `serverName`。 |
+| 物品目录（`/api/admin/minecraft-items`） | 按 `server_id` 隔离，缺失回退默认 | `server_item_catalogs` | 各子服插件上报 `/items/sync` 写入各自目录互不覆盖；管理端按商品/兑换码所选子服切换前端缓存键。 |
+| 商城商品与兑换码 | 可选 `server_id`（空=全服通用） | `shop_items.server_id`、`coupons.server_id`、`plugin_coupon_requests(server_id, request_id)` | 购买限定服商品生成的兑换码自动继承 `server_id`；插件核销事务强制校验 `coupon.server_id == "" || coupon.server_id == principal.server_id`；管理端弹窗异步加载节点列表后须保留待回填 `serverId`。 |
+| 状态监控、测速与端口更新 | 按 `server_id` 聚合与区分同名线路 | `status_samples`（稳定 Key `line:[serverId:]<host>:<name>`）、`ports`（`[serverId::]<name>`） | 配置校验允许不同 `serverId` 存在同名线路、禁止同服重名并校验 `serverId` 格式；端口变更保留 7 天历史；`/api/serverStatus` 返回 `serverId`/`serverName`/`appVersion`，状态页与玩家面板均展示归属子服；`/webhook/update-port` 支持可选 `serverId`。 |
+| 状态与插件告警 Webhook | 按 `server:<id>` 或 `__global__` 独立追踪 | `status_alert_state.target_key` | 多服线路按子服独立触发宕机/恢复告警，单服失败不污染其他子服；状态与插件告警均支持 `{{serverId}}` 模板变量、指数退避重试、总失败回滚与可选 HMAC-SHA256（`X-GBC-Timestamp` + `X-GBC-Signature-256`）。 |
+| 跨平台便携备份（ZIP `data.json`） | 全量多服表导出/导入 | `store.portableBackupTables` | 必须包含 `servers`、`server_item_catalogs`、`user_server_stats`、`shop_items`、`coupons`、`plugin_tokens`、`ports`、`status_samples`、`status_alert_state` 等全部多服表及 `server_id` 字段。 |
+
+- **自动化回归门禁**：涉及多服矩阵或新增业务模块时，必须运行并保持以下测试套件全绿：
+  - `go test -count=1 ./internal/httpapi -run "TestMultiServerMatrix|TestAdminServers|TestPerServer|TestShopAndCouponServerIsolation|TestMultiServerAlert|TestStableTargetKey|TestUpdateStatusFiltersOfflineNodes"`
+  - `go test -count=1 ./internal/store/... ./internal/plugin/... ./internal/modules/...`
+  - `node scripts/check-i18n.cjs` 与 `node scripts/check-contracts.cjs`

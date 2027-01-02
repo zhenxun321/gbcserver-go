@@ -430,7 +430,36 @@ func (s ServerStore) Delete(ctx context.Context, serverID string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM servers WHERE server_id = ?", validID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	// 同步清理已删除节点对应的按服告警状态，避免残留孤立状态行。
+	_, _ = tx.ExecContext(ctx, "DELETE FROM status_alert_state WHERE target_key = ?", "server:"+strings.ToLower(validID))
+
+	// 若删除的正是当前默认服务器，在同一事务中将 app_config["serverID"] 自动切换到剩余首个节点。
+	var currentDefault string
+	var switchedDefault string
+	if err := tx.QueryRowContext(ctx, "SELECT value FROM app_config WHERE key = 'serverID' LIMIT 1").Scan(&currentDefault); err == nil && strings.TrimSpace(currentDefault) == validID {
+		var nextDefault string
+		if qErr := tx.QueryRowContext(ctx, `
+			SELECT server_id FROM servers
+			ORDER BY enabled DESC, sort_order ASC, created_at ASC, server_id ASC
+			LIMIT 1`).Scan(&nextDefault); qErr == nil && strings.TrimSpace(nextDefault) != "" {
+			nextDefault = strings.TrimSpace(nextDefault)
+			now := s.nowMillis()
+			if _, upErr := tx.ExecContext(ctx, `
+				INSERT INTO app_config(key, value, updated_at) VALUES('serverID', ?, ?)
+				ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+				nextDefault, now); upErr != nil {
+				return upErr
+			}
+			switchedDefault = nextDefault
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if switchedDefault != "" {
+		NewConfigStore(s.DB, s.ReadDB).applyCacheUpdates(map[string]string{"serverID": switchedDefault})
+	}
+	return nil
 }
 
 // GetItemCatalog 读取指定服务器节点的物品目录。

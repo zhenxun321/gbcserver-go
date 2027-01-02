@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,9 +31,38 @@ type Target struct {
 	RecordType     string
 	ServerID       string
 	Key            string
+	LegacyKey      string
+	Online         bool
 	ResolvedHost   string
 	ResolvedPort   int
 	ResolvedViaSRV bool
+}
+
+// BuildStableTargetKey 生成不随动态端口变更的稳定采样主键，并在多服/同名场景下保持唯一。
+func BuildStableTargetKey(recordType, serverID, host, name string, duplicateSRVHost bool) string {
+	srvID := strings.ToLower(strings.TrimSpace(serverID))
+	cleanHost := strings.ToLower(strings.TrimSpace(host))
+	cleanName := strings.TrimSpace(name)
+	if recordType == RecordTypeSRV {
+		if srvID == "" && !duplicateSRVHost {
+			return "srv:" + cleanHost
+		}
+		return "srv:" + srvID + ":" + cleanHost + ":" + cleanName
+	}
+	if srvID == "" {
+		return "line:" + cleanHost + ":" + cleanName
+	}
+	return "line:" + srvID + ":" + cleanHost + ":" + cleanName
+}
+
+// PortOverrideKey 生成 ports 表的线路覆盖键，支持多服下区分同名线路。
+func PortOverrideKey(serverID, name string) string {
+	srvID := strings.ToLower(strings.TrimSpace(serverID))
+	cleanName := strings.TrimSpace(name)
+	if srvID == "" {
+		return cleanName
+	}
+	return "srv:" + srvID + ":" + cleanName
 }
 
 // HistoryPoint 表示单次历史采样点。
@@ -103,6 +133,9 @@ type Service struct {
 	workerResetCh  chan struct{}
 	workerCancel   context.CancelFunc
 	workerDone     chan struct{}
+
+	alertDeliveryMu   sync.RWMutex
+	lastAlertDelivery *AlertDeliveryStatus
 }
 
 // NewService 创建独立的状态模块服务。
@@ -218,6 +251,16 @@ func (s *Service) PruneExpiredCache(now time.Time) int {
 	}
 	s.cacheMu.Unlock()
 	return removed
+}
+
+// InvalidateTargetCache 清空全部单线路探测内存缓存（如端口更新后立即生效）。
+func (s *Service) InvalidateTargetCache() {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	clear(s.cache)
+	s.cacheMu.Unlock()
 }
 
 // InvalidateResponseCache 失效整页状态响应 JSON 缓存。
@@ -538,38 +581,59 @@ func (s *Service) PersistSample(ctx context.Context, target Target, data map[str
 	if samplePort <= 0 {
 		samplePort = 25565
 	}
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO status_samples(server_key,server_name,host,port,online,latency_ms,status_json,checked_at)
 		VALUES(?,?,?,?,?,?,?,?)`,
 		target.Key, target.Name, target.Host, samplePort, online, latencyVal, string(payload), checkedAt.UnixMilli())
-	if err == nil {
-		if insertedID, idErr := res.LastInsertId(); idErr == nil && insertedID > 0 {
-			_, _ = s.db.ExecContext(ctx, `
-				UPDATE status_samples
-				SET status_json = '{}'
-				WHERE id = (
-					SELECT id FROM status_samples
-					WHERE server_key = ? AND id != ? AND checked_at <= ?
-					ORDER BY checked_at DESC, id DESC
-					LIMIT 1
-				) AND status_json != '{}'`,
-				target.Key, insertedID, checkedAt.UnixMilli())
-		}
-		s.InvalidateResponseCache()
+	if err != nil {
+		return err
 	}
-	return err
+	if insertedID, idErr := res.LastInsertId(); idErr == nil && insertedID > 0 {
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE status_samples
+			SET status_json = '{}'
+			WHERE id = (
+				SELECT id FROM status_samples
+				WHERE server_key = ? AND id != ? AND checked_at <= ?
+				ORDER BY checked_at DESC, id DESC
+				LIMIT 1
+			) AND status_json != '{}'`,
+			target.Key, insertedID, checkedAt.UnixMilli())
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.InvalidateResponseCache()
+	return nil
 }
 
 // LatestSample 读取指定线路最近一次持久化的完整采样结果。
 func (s *Service) LatestSample(ctx context.Context, key string) (map[string]any, int64, error) {
+	return s.LatestSampleForTarget(ctx, key, "")
+}
+
+// LatestSampleForTarget 读取指定线路最近一次持久化采样结果，并兼容平滑过渡旧版 server_key。
+func (s *Service) LatestSampleForTarget(ctx context.Context, key, legacyKey string) (map[string]any, int64, error) {
 	if s == nil || s.db == nil {
 		return nil, 0, errors.New("status service 数据库未初始化")
 	}
 	var payload string
 	var checkedAt int64
-	err := s.reader().QueryRowContext(ctx, `
-		SELECT status_json,checked_at FROM status_samples
-		WHERE server_key=? ORDER BY checked_at DESC,id DESC LIMIT 1`, key).Scan(&payload, &checkedAt)
+	var err error
+	if legacyKey != "" && legacyKey != key {
+		err = s.reader().QueryRowContext(ctx, `
+			SELECT status_json,checked_at FROM status_samples
+			WHERE server_key IN (?,?) ORDER BY checked_at DESC,id DESC LIMIT 1`, key, legacyKey).Scan(&payload, &checkedAt)
+	} else {
+		err = s.reader().QueryRowContext(ctx, `
+			SELECT status_json,checked_at FROM status_samples
+			WHERE server_key=? ORDER BY checked_at DESC,id DESC LIMIT 1`, key).Scan(&payload, &checkedAt)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, nil
 	}
@@ -585,13 +649,27 @@ func (s *Service) LatestSample(ctx context.Context, key string) (map[string]any,
 
 // History 查询指定线路近 7 天可用率与最近 60 个采样点（按时间升序返回）。
 func (s *Service) History(ctx context.Context, key string, now time.Time) (HistorySummary, error) {
+	return s.HistoryForTarget(ctx, key, "", now)
+}
+
+// HistoryForTarget 查询指定线路近 7 天可用率与最近 60 个采样点，并兼容合并旧版 server_key 历史。
+func (s *Service) HistoryForTarget(ctx context.Context, key, legacyKey string, now time.Time) (HistorySummary, error) {
 	if s == nil || s.db == nil {
 		return HistorySummary{}, errors.New("status service 数据库未初始化")
 	}
 	var total, online int
-	if err := s.reader().QueryRowContext(ctx, `
-		SELECT COUNT(*),COALESCE(SUM(online),0) FROM status_samples
-		WHERE server_key=? AND checked_at>=?`, key, now.Add(-DefaultHistoryWindow).UnixMilli()).Scan(&total, &online); err != nil {
+	windowStart := now.Add(-DefaultHistoryWindow).UnixMilli()
+	var err error
+	if legacyKey != "" && legacyKey != key {
+		err = s.reader().QueryRowContext(ctx, `
+			SELECT COUNT(*),COALESCE(SUM(online),0) FROM status_samples
+			WHERE server_key IN (?,?) AND checked_at>=?`, key, legacyKey, windowStart).Scan(&total, &online)
+	} else {
+		err = s.reader().QueryRowContext(ctx, `
+			SELECT COUNT(*),COALESCE(SUM(online),0) FROM status_samples
+			WHERE server_key=? AND checked_at>=?`, key, windowStart).Scan(&total, &online)
+	}
+	if err != nil {
 		return HistorySummary{}, err
 	}
 	summary := HistorySummary{
@@ -601,9 +679,16 @@ func (s *Service) History(ctx context.Context, key string, now time.Time) (Histo
 	if total > 0 {
 		summary.AvailabilityPercent = float64(online) * 100 / float64(total)
 	}
-	rows, err := s.reader().QueryContext(ctx, `
-		SELECT online,checked_at FROM status_samples
-		WHERE server_key=? ORDER BY checked_at DESC,id DESC LIMIT ?`, key, DefaultHistoryLimit)
+	var rows *sql.Rows
+	if legacyKey != "" && legacyKey != key {
+		rows, err = s.reader().QueryContext(ctx, `
+			SELECT online,checked_at FROM status_samples
+			WHERE server_key IN (?,?) ORDER BY checked_at DESC,id DESC LIMIT ?`, key, legacyKey, DefaultHistoryLimit)
+	} else {
+		rows, err = s.reader().QueryContext(ctx, `
+			SELECT online,checked_at FROM status_samples
+			WHERE server_key=? ORDER BY checked_at DESC,id DESC LIMIT ?`, key, DefaultHistoryLimit)
+	}
 	if err != nil {
 		return HistorySummary{}, err
 	}
@@ -626,7 +711,7 @@ func (s *Service) History(ctx context.Context, key string, now time.Time) (Histo
 	return summary, nil
 }
 
-// UpdatePortOverride 在单事务内写入端口 Webhook 覆盖记录，并在提交后失效聚合响应缓存。
+// UpdatePortOverride 在单事务内写入端口 Webhook 覆盖记录，并在提交后失效单线路与聚合响应缓存。
 func (s *Service) UpdatePortOverride(ctx context.Context, name, host string, port int, updateHostKey bool) error {
 	if s == nil || s.db == nil {
 		return errors.New("status service 未初始化")
@@ -652,6 +737,7 @@ func (s *Service) UpdatePortOverride(ctx context.Context, name, host string, por
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.InvalidateTargetCache()
 	s.InvalidateResponseCache()
 	return nil
 }

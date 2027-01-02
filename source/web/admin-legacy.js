@@ -358,7 +358,9 @@
                 modalIds.forEach(id => {
                     const select = document.getElementById(id);
                     if (!select) return;
-                    const prev = select.value;
+                    const desired = select.dataset.pendingServerId !== undefined
+                        ? String(select.dataset.pendingServerId || '').trim()
+                        : String(select.value || '').trim();
                     select.innerHTML = '';
                     const optGlobal = document.createElement('option');
                     optGlobal.value = '';
@@ -370,10 +372,28 @@
                         opt.textContent = `${srv.name || srv.serverId} (${srv.serverId})`;
                         select.appendChild(opt);
                     });
-                    if ([...select.options].some(opt => opt.value === prev)) {
-                        select.value = prev;
+                    if (desired && ![...select.options].some(opt => opt.value === desired)) {
+                        const fallbackOpt = document.createElement('option');
+                        fallbackOpt.value = desired;
+                        fallbackOpt.textContent = desired;
+                        select.appendChild(fallbackOpt);
                     }
+                    select.value = [...select.options].some(opt => opt.value === desired) ? desired : '';
+                    delete select.dataset.pendingServerId;
                 });
+            }
+
+            function setAdminModalServerValue(select, serverId) {
+                if (!select) return;
+                const target = String(serverId || '').trim();
+                select.dataset.pendingServerId = target;
+                if (target && ![...select.options].some(opt => opt.value === target)) {
+                    const opt = document.createElement('option');
+                    opt.value = target;
+                    opt.textContent = target;
+                    select.appendChild(opt);
+                }
+                select.value = target;
             }
 
             window.addEventListener('gbcserver:serversupdated', event => {
@@ -394,13 +414,13 @@
             }
 
             function onModalServerScopeChange(selectEl) {
+                if (selectEl) delete selectEl.dataset.pendingServerId;
                 const serverId = String(selectEl?.value || '').trim();
                 loadMinecraftItems({ force: true, serverId });
             }
 
             // 打开商品弹窗
             function openItemModal(item = null) {
-                ensureAdminServersLoaded();
                 currentEditingItem = item;
                 const modal = document.getElementById('item-modal');
                 const title = document.getElementById('item-modal-title');
@@ -408,6 +428,7 @@
                 if (imageUpload) imageUpload.value = '';
                 itemImageUploadPromise = null;
 
+                const serverSelect = document.getElementById('item-server-id');
                 if (item) {
                     title.textContent = '编辑商品';
                     document.getElementById('item-name').value = item.name || '';
@@ -417,8 +438,7 @@
                     document.getElementById('item-stock').value = (item.stock === null ? '' : (item.stock ?? ''));
                     document.getElementById('item-image').value = item.image || '';
                     document.getElementById('item-description').value = item.description || '';
-                    const serverSelect = document.getElementById('item-server-id');
-                    if (serverSelect) serverSelect.value = item.serverId || '';
+                    setAdminModalServerValue(serverSelect, item.serverId || '');
                 } else {
                     title.textContent = '添加商品';
                     document.getElementById('item-name').value = '';
@@ -428,12 +448,12 @@
                     document.getElementById('item-stock').value = '';
                     document.getElementById('item-image').value = '';
                     document.getElementById('item-description').value = '';
-                    const serverSelect = document.getElementById('item-server-id');
-                    if (serverSelect) serverSelect.value = '';
+                    setAdminModalServerValue(serverSelect, '');
                 }
+                ensureAdminServersLoaded();
                 updateItemImagePreview(document.getElementById('item-image').value);
                 setItemImageUploadStatus(item ? '当前图片已保存，可选择新文件替换' : '未选择图片，保存时使用默认图片');
-                const selectedServerId = document.getElementById('item-server-id')?.value || '';
+                const selectedServerId = String(item?.serverId || '').trim();
                 loadMinecraftItems({ force: selectedServerId !== latestMinecraftCatalogServerId, serverId: selectedServerId });
                 attachMinecraftItemPicker(document.getElementById('item-id'));
 
@@ -1539,7 +1559,6 @@
                     showNotification('管理员会话已过期，请重新登录', 'error');
                     return;
                 }
-                ensureAdminServersLoaded();
 
                 document.getElementById('coupon-type').value = 'item';
                 document.getElementById('coupon-expires').min = getDateInputValue(0);
@@ -1547,7 +1566,8 @@
                 document.getElementById('coupon-designated').value = '';
                 document.getElementById('coupon-one-time').value = 'true';
                 const couponServerSelect = document.getElementById('coupon-server-id');
-                if (couponServerSelect) couponServerSelect.value = '';
+                setAdminModalServerValue(couponServerSelect, '');
+                ensureAdminServersLoaded();
                 document.getElementById('coupon-item-id').value = '';
                 document.getElementById('coupon-item-amount').value = 1;
                 loadMinecraftItems();

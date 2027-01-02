@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gbcserver/source/internal/plugin"
+	"gbcserver/source/internal/store"
 	"gbcserver/source/internal/updater"
 )
 
@@ -156,5 +157,52 @@ func TestUpdateStatusEnrichesConnectedPluginVersionAndUpgradeHint(t *testing.T) 
 	stUpToDate := s.GetUpdateStatus(context.Background())
 	if stUpToDate.HasPluginUpdate {
 		t.Fatalf("expected HasPluginUpdate=false when connected plugin matches bundled %s, got %+v", stUpToDate.BundledPluginVersion, stUpToDate)
+	}
+}
+
+func TestUpdateStatusFiltersOfflineNodesAndPopulatesServerName(t *testing.T) {
+	s, _ := testServer(t)
+
+	if _, err := s.serverStore().Create(context.Background(), store.ServerRecord{
+		ServerID: "survival",
+		Name:     "生存主服",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("create survival server failed: %v", err)
+	}
+	if _, err := s.serverStore().Create(context.Background(), store.ServerRecord{
+		ServerID: "skyblock",
+		Name:     "空岛服",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("create skyblock server failed: %v", err)
+	}
+
+	now := time.Now()
+	s.pluginNodes.Record(plugin.MCActivity{
+		ServerID:                 "survival",
+		PluginVersion:            "1.1.1",
+		ServerVersion:            "Paper 1.21.4",
+		HeartbeatIntervalSeconds: 30,
+		OccurredAt:               now,
+	})
+	s.pluginNodes.Record(plugin.MCActivity{
+		ServerID:                 "skyblock",
+		PluginVersion:            "1.0.9",
+		ServerVersion:            "Paper 1.21.4",
+		HeartbeatIntervalSeconds: 30,
+		OccurredAt:               now.Add(-10 * time.Minute),
+	})
+
+	st := s.GetUpdateStatus(context.Background())
+	if !st.HasPluginUpdate {
+		t.Fatalf("expected HasPluginUpdate=true for online outdated node, got %+v", st)
+	}
+	if len(st.ConnectedPlugins) != 1 {
+		t.Fatalf("expected only 1 online connected plugin (offline node filtered), got %+v", st.ConnectedPlugins)
+	}
+	got := st.ConnectedPlugins[0]
+	if got.ServerID != "survival" || got.ServerName != "生存主服" || got.PluginVersion != "1.1.1" || !got.Ready || !got.NeedsUpgrade {
+		t.Fatalf("unexpected connected plugin info: %+v", got)
 	}
 }

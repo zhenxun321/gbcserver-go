@@ -85,14 +85,15 @@ type DeletedUser struct {
 
 // ProfileResult 描述玩家资料与跨服在线状态聚合结果。
 type ProfileResult struct {
-	Username       string
-	Points         int64
-	JoinDate       string
-	OnlineTime     int64
-	LastLogin      any
-	AvatarPath     any
-	ServerStatus   string
-	ServerStatuses map[string]string
+	Username          string
+	Points            int64
+	JoinDate          string
+	OnlineTime        int64
+	LastLogin         any
+	AvatarPath        any
+	ServerStatus      string
+	ServerStatuses    map[string]string
+	ServerOnlineTimes map[string]int64
 }
 
 // Service 封装玩家账户认证、会话签发与资料/在线状态聚合逻辑。
@@ -593,18 +594,33 @@ func (s *Service) Profile(ctx context.Context, username string) (ProfileResult, 
 		}
 		rows.Close()
 	}
+	serverOnlineTimes := make(map[string]int64)
+	if rows, qErr := s.reader().QueryContext(ctx, `
+		SELECT server_id, online_time_ms
+		FROM user_server_stats
+		WHERE user_id = ?`, userID); qErr == nil {
+		for rows.Next() {
+			var sid string
+			var ms int64
+			if rows.Scan(&sid, &ms) == nil && strings.TrimSpace(sid) != "" {
+				serverOnlineTimes[sid] = ms
+			}
+		}
+		rows.Close()
+	}
 	var avatarPath any
 	if avatar.Valid && avatar.String != "" {
 		avatarPath = "/avatars/" + filepath.Base(avatar.String)
 	}
 	return ProfileResult{
-		Username:       username,
-		Points:         points,
-		JoinDate:       joinDate,
-		OnlineTime:     onlineTime,
-		LastLogin:      checkin.DisplayLastLogin(lastLogin, s.timezoneOffsetHours),
-		AvatarPath:     avatarPath,
-		ServerStatus:   serverStatus,
-		ServerStatuses: serverStatuses,
+		Username:          username,
+		Points:            points,
+		JoinDate:          joinDate,
+		OnlineTime:        onlineTime,
+		LastLogin:         checkin.DisplayLastLogin(lastLogin, s.timezoneOffsetHours),
+		AvatarPath:        avatarPath,
+		ServerStatus:      serverStatus,
+		ServerStatuses:    serverStatuses,
+		ServerOnlineTimes: serverOnlineTimes,
 	}, nil
 }
